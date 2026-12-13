@@ -150,13 +150,17 @@ int main(int argc, char *argv[])
 		app.installTranslator(&translator);
 
 	int rc = 0;
+	const bool qa = !args.qaScript.isEmpty();
 	{
 		auto engine = std::make_unique<engine::ObsEngine>(paths::pluginConfigDir());
 		if (!engine->start(settings.profile(), &error)) {
 			log::error("[app] engine failed to start: %s", error.toUtf8().constData());
-			ui::showError(nullptr, QStringLiteral("The broadcast engine could not start"),
-				      error + QStringLiteral("\n\nLog: ") +
-					      QDir::toNativeSeparators(log::currentLogFile()));
+			// A QA run is unattended: report through the log and the exit
+			// code instead of a dialog that nobody will close.
+			if (!qa)
+				ui::showError(nullptr, QStringLiteral("The broadcast engine could not start"),
+					      error + QStringLiteral("\n\nLog: ") +
+						      QDir::toNativeSeparators(log::currentLogFile()));
 			engine->shutdown();
 			log::uninstall();
 			return 2;
@@ -165,7 +169,6 @@ int main(int argc, char *argv[])
 		Studio studio(engine.get(), &settings);
 		auto window = std::make_unique<ui::MainWindow>(&studio);
 
-		const bool qa = !args.qaScript.isEmpty();
 		if (!settings.onboardingComplete) {
 			if (qa) {
 				// Scripted runs take the dialog's defaults, but record inside the
