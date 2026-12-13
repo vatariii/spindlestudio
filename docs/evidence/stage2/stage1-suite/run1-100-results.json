@@ -1,0 +1,384 @@
+{
+    "app": "Spindle Studio 0.2.0 (26dfb1b)",
+    "failed": 0,
+    "log": "%USERPROFILE%\\AppData\\Local\\Temp\\spindle-studio-qa\\config\\logs\\spindle-2026-12-13 04-55-02.txt",
+    "passed": 12,
+    "results": [
+        {
+            "data": {
+                "autoEncoder": "obs_nvenc_h264_tex",
+                "collection": "Spindle Test",
+                "contract": "1.4",
+                "engine": "libobs 33.0.3 · Direct3D 11",
+                "gitHash": "26dfb1b",
+                "health": 2,
+                "modules": [
+                    "image-source.dll",
+                    "nv-filters.dll",
+                    "obs-browser.dll",
+                    "obs-ffmpeg.dll",
+                    "obs-filters.dll",
+                    "obs-nvenc.dll",
+                    "obs-outputs.dll",
+                    "obs-text.dll",
+                    "obs-transitions.dll",
+                    "obs-x264.dll",
+                    "rtmp-services.dll",
+                    "text-freetype2.dll",
+                    "tonearm.dll",
+                    "win-capture.dll",
+                    "win-dshow.dll",
+                    "win-wasapi.dll"
+                ],
+                "onboardingComplete": true,
+                "profile": "Spindle Test",
+                "registeredTypes": 62,
+                "scenes": [
+                    "Main",
+                    "Be right back"
+                ],
+                "upstream": "33.0.3",
+                "upstreamCommit": "f2aa9ce69caa7239ef26660b5889de4f53d9880e",
+                "version": "0.2.0",
+                "videoEncoders": [
+                    "ffmpeg_svt_av1 (av1)",
+                    "ffmpeg_aom_av1 (av1)",
+                    "obs_nvenc_h264_tex (h264, hw)",
+                    "obs_nvenc_hevc_tex (hevc, hw)",
+                    "obs_nvenc_av1_tex (av1, hw)",
+                    "obs_x264 (h264)"
+                ]
+            },
+            "detail": "Engine running with 2 scene(s)",
+            "ms": 0,
+            "status": "pass",
+            "step": "baseline"
+        },
+        {
+            "data": {
+                "files": [
+                    "run1-100-page-broadcast.png",
+                    "run1-100-page-scenes.png",
+                    "run1-100-page-audio.png",
+                    "run1-100-page-settings.png",
+                    "run1-100-page-assets.png",
+                    "run1-100-page-activity.png",
+                    "run1-100-page-automation.png",
+                    "run1-100-dialog-onboarding.png",
+                    "run1-100-dialog-migration.png"
+                ],
+                "preview": {
+                    "capture": "PrintWindow",
+                    "colourBuckets": 32,
+                    "height": 580,
+                    "meanLuma": 46.2,
+                    "stddevLuma": 65,
+                    "width": 775,
+                    "x": 517,
+                    "y": 93
+                }
+            },
+            "detail": "9 screenshot(s); preview region shows rendered content",
+            "ms": 7212,
+            "status": "pass",
+            "step": "screens"
+        },
+        {
+            "data": {
+                "afterCreate": 4,
+                "afterRemove": 2,
+                "duplicateNameError": "A source or scene named “Main” already exists.",
+                "duplicateNameRefused": true,
+                "orderIndices": [
+                    3,
+                    2,
+                    3
+                ],
+                "renamedTo": "QA scene renamed",
+                "scenesBefore": 2
+            },
+            "detail": "create, duplicate, rename, reorder and delete changed engine state",
+            "ms": 403,
+            "status": "pass",
+            "step": "scene-crud"
+        },
+        {
+            "data": {
+                "changeSignals": 2,
+                "preview": {
+                    "capture": "PrintWindow",
+                    "colourBuckets": 3,
+                    "height": 580,
+                    "meanLuma": 26.9,
+                    "stddevLuma": 12.4,
+                    "width": 775,
+                    "x": 517,
+                    "y": 93
+                },
+                "screenshot": "run1-100-scene-switched.png",
+                "switchObservedMs": 58
+            },
+            "detail": "Switched program scene and back",
+            "ms": 874,
+            "status": "pass",
+            "step": "scene-switch"
+        },
+        {
+            "data": {
+                "lock": true,
+                "orderIndices": [
+                    1,
+                    2,
+                    1
+                ],
+                "readBack": {
+                    "cropLeft": 6,
+                    "posX": 104,
+                    "posY": 940,
+                    "rotation": 3,
+                    "scaleX": 0.8999999761581421
+                },
+                "restored": true,
+                "screenshot": "run1-100-transform-applied.png",
+                "transform": true,
+                "visibility": true
+            },
+            "detail": "Visibility, lock, transform, crop and order changed engine state",
+            "ms": 551,
+            "status": "pass",
+            "step": "visibility-transform"
+        },
+        {
+            "data": {
+                "channels": 1,
+                "mixersRead": 3,
+                "monitoringRisk": "",
+                "muteApplied": true,
+                "restoredUnmuted": true,
+                "restoredVolumeDb": 0,
+                "tonePeakDbfs": -19.999469757080078,
+                "volumeDbRead": -12
+            },
+            "detail": "Meter live (peak -20.0 dBFS); mute, volume and track routing applied",
+            "ms": 2490,
+            "status": "pass",
+            "step": "audio"
+        },
+        {
+            "data": {
+                "applied": true,
+                "applyError": "",
+                "engineBase": "1280x720",
+                "invalidMessage": "Enter resolutions as WIDTHxHEIGHT with even numbers, for example 1920x1080.",
+                "invalidRejected": true,
+                "profileFps": 30,
+                "restoredBase": "1920x1080",
+                "screenshot": "run1-100-settings-720p30.png"
+            },
+            "detail": "Invalid input refused; video reset to 1280x720@30 and restored",
+            "ms": 1285,
+            "status": "pass",
+            "step": "settings"
+        },
+        {
+            "data": {
+                "bytes": 12665338,
+                "droppedFrames": 0,
+                "elapsedMs": 10072,
+                "encoder": "NVIDIA NVENC H.264",
+                "notice": "Recording saved: %USERPROFILE%\\AppData\\Local\\Temp\\spindle-studio-qa\\out\\recordings\\Spindle 2026-12-13 04-55-19.mp4",
+                "path": "%USERPROFILE%\\AppData\\Local\\Temp\\spindle-studio-qa\\out\\recordings\\Spindle 2026-12-13 04-55-19.mp4",
+                "phases": [
+                    "starting",
+                    "active",
+                    "stopping",
+                    "stopping",
+                    "inactive"
+                ],
+                "preview": {
+                    "capture": "PrintWindow",
+                    "colourBuckets": 3,
+                    "height": 542,
+                    "meanLuma": 28.2,
+                    "stddevLuma": 11.9,
+                    "width": 775,
+                    "x": 517,
+                    "y": 142
+                },
+                "screenshot": "run1-100-recording-active.png",
+                "totalFrames": 588
+            },
+            "detail": "Recorded Spindle 2026-12-13 04-55-19.mp4 (12 MB)",
+            "ms": 10536,
+            "status": "pass",
+            "step": "record"
+        },
+        {
+            "data": {
+                "error": "The recording folder “%USERPROFILE%\\AppData\\Local\\Temp\\spindle-studio-qa\\out\\not-a-folder\\recordings” does not exist and could not be created.",
+                "notice": "The recording folder “%USERPROFILE%\\AppData\\Local\\Temp\\spindle-studio-qa\\out\\not-a-folder\\recordings” does not exist and could not be created.",
+                "outputsActive": false,
+                "phase": "failed",
+                "recoveryFile": "%USERPROFILE%\\AppData\\Local\\Temp\\spindle-studio-qa\\out\\recordings\\Spindle 2026-12-13 04-55-31.mp4",
+                "screenshot": "run1-100-error-path.png"
+            },
+            "detail": "Invalid folder refused with a visible error; next recording succeeded",
+            "ms": 2697,
+            "status": "pass",
+            "step": "error-path"
+        },
+        {
+            "data": {
+                "allowRestoresUrl": true,
+                "collections": 2,
+                "fixtureSecretInLog": false,
+                "fixtureUnchanged": true,
+                "found": true,
+                "groupKept": true,
+                "heldAfterOpen": 1,
+                "heldPageBlank": true,
+                "heldWebPages": 1,
+                "historyMarked": true,
+                "importedAs": "QA import 045533",
+                "importedFileGone": true,
+                "introItemsAfterSave": [
+                    "Fixture colour",
+                    "Fixture wallpaper",
+                    "Fixture missing background",
+                    "Fixture intro video",
+                    "Fixture slideshow",
+                    "Fixture overlay",
+                    "Fixture plugin widget",
+                    "Fixture lower third",
+                    "Fixture group",
+                    "Fixture webcam"
+                ],
+                "keptFilters": 2,
+                "keptItems": 1,
+                "keptSources": 1,
+                "micFiltersAfterSave": [
+                    "noise_suppress_filter_v2",
+                    "vst_filter"
+                ],
+                "missingAssetsReported": 3,
+                "missingFiles": 3,
+                "nestedSceneKept": true,
+                "openError": "",
+                "opened": true,
+                "profiles": 1,
+                "rollbackError": "",
+                "rolledBack": true,
+                "saveError": "",
+                "saveOk": true,
+                "savedSourcesAfter": 8,
+                "savedSourcesBefore": 8,
+                "scenesLoaded": 2,
+                "secretMarkerInReport": false,
+                "sourceHashUnchanged": true,
+                "switchBackIdentical": true,
+                "switchBackOk": true,
+                "unknownFilterInGroupKept": true,
+                "unsupportedPreservedAfterSave": true,
+                "unsupportedTypes": 1
+            },
+            "detail": "Discovered, imported a copy (remote page held for review), loaded it, preserved nested scenes, groups and unknown data, A→B→A identical, rolled back",
+            "ms": 335,
+            "status": "pass",
+            "step": "migration"
+        },
+        {
+            "data": {
+                "cpuAvg": 0.31,
+                "fpsMin": 60,
+                "laggedFrames": 0,
+                "lowImpact": false,
+                "renderMsMax": 0.449,
+                "renderedFrames": 607,
+                "samples": [
+                    {
+                        "cpu": 0.3,
+                        "fps": 60,
+                        "renderMs": 0.449,
+                        "rssMB": 267
+                    },
+                    {
+                        "cpu": 0.6,
+                        "fps": 60,
+                        "renderMs": 0.245,
+                        "rssMB": 266
+                    },
+                    {
+                        "cpu": 0.3,
+                        "fps": 60,
+                        "renderMs": 0.242,
+                        "rssMB": 266
+                    },
+                    {
+                        "cpu": 0.3,
+                        "fps": 60,
+                        "renderMs": 0.247,
+                        "rssMB": 266
+                    },
+                    {
+                        "cpu": 0.3,
+                        "fps": 60,
+                        "renderMs": 0.256,
+                        "rssMB": 266
+                    },
+                    {
+                        "cpu": 0.3,
+                        "fps": 60,
+                        "renderMs": 0.258,
+                        "rssMB": 258
+                    },
+                    {
+                        "cpu": 0.2,
+                        "fps": 60,
+                        "renderMs": 0.258,
+                        "rssMB": 232
+                    },
+                    {
+                        "cpu": 0.3,
+                        "fps": 60,
+                        "renderMs": 0.257,
+                        "rssMB": 232
+                    },
+                    {
+                        "cpu": 0.3,
+                        "fps": 60,
+                        "renderMs": 0.25,
+                        "rssMB": 232
+                    },
+                    {
+                        "cpu": 0.2,
+                        "fps": 60,
+                        "renderMs": 0.255,
+                        "rssMB": 232
+                    }
+                ],
+                "targetFps": 60
+            },
+            "detail": "Idle preview held 60 fps (min 60), render max 0.449 ms",
+            "ms": 10109,
+            "status": "pass",
+            "step": "perf-sample"
+        },
+        {
+            "data": {
+                "captionPosX": 123,
+                "collection": "Spindle Test",
+                "scene": "Be right back (QA persist)",
+                "sidebarExpanded": false,
+                "transitionMs": 450
+            },
+            "detail": "Wrote persistence markers; they are checked after a restart",
+            "ms": 13,
+            "status": "pass",
+            "step": "persist-write"
+        }
+    ],
+    "skipped": 0,
+    "tag": "run1-100",
+    "totalMs": 40820,
+    "when": "2026-12-13T04:55:44"
+}

@@ -1,0 +1,28 @@
+Spindle Studio QA — tag s2-run1 — 2026-12-13T04:54:54
+[PASS] baseline (0 ms): Engine running with 2 scene(s)
+[PASS] secrets (43 ms): Credential Manager write/read/delete in the isolated QA namespace; value never in settings or log
+[PASS] redaction (23 ms): Secrets and secret-shaped values scrubbed from the log and the diagnostics export
+[PASS] twitch (1173 ms): Twitch broker offline checks: self-tests, fake events in Activity, EventSub de-duplication and age check, no tokens in settings
+[PASS] music (3148 ms): Music self-tests pass; Music page reads now playing and the Spindle queue read-only and stops reading when hidden
+[PASS] assets (2685 ms): Assets self-tests pass; a generated folder is indexed; the library lives in the app's own configuration
+[PASS] filters (1 ms): RNNoise, gate, EQ, compressor, limiter and gain added, reordered, bypassed and removed
+[PASS] test-pattern (2289 ms): Test pattern moves (4.21% of sampled preview pixels changed in 0.7 s)
+[PASS] transitions (14877 ms): 7 transition type(s) switched scenes
+[PASS] media (3566 ms): Looping MP4 and alpha WebM playing in one scene
+[PASS] browser-source (7578 ms): Browser source rendered (5 helper process(es)); control level held at 1
+[PASS] golive-sheet (1649 ms): Go Live sheet: needs a key, never shows it, says it is public, discloses Enhanced Broadcasting as not used, defaults to "Not now"; cancelled, stream stayed idle
+[PASS] stream-fail (2267 ms): Bad address and missing key refused; closed port failed visibly without showing Live
+[PASS] stream-local (14188 ms): Connecting → live → (listener killed) reconnecting → live → ended; both listener files written
+[PASS] stream-vod (8018 ms): Twitch service with VOD track (track 2) streamed to a local listener
+[PASS] record-av1 (11976 ms): Recorded Spindle 2026-12-13 04-54-09.mp4 with NVIDIA NVENC AV1
+[PASS] scene-crud (402 ms): create, duplicate, rename, reorder and delete changed engine state
+[PASS] scene-switch (906 ms): Switched program scene and back
+[PASS] audio (2497 ms): Meter live (peak -20.0 dBFS); mute, volume and track routing applied
+[PASS] settings (1295 ms): Invalid input refused; video reset to 1280x720@30 and restored
+[PASS] record (8502 ms): Recorded Spindle 2026-12-13 04-54-25.mp4 (10 MB)
+[PASS] error-path (2704 ms): Invalid folder refused with a visible error; next recording succeeded
+[PASS] migration (356 ms): Discovered, imported a copy (remote page held for review), loaded it, preserved nested scenes, groups and unknown data, A→B→A identical, rolled back
+[PASS] perf-sample (10105 ms): Idle preview held 60 fps (min 60), render max 0.673 ms
+[PASS] maximized (6341 ms): 6 pages captured maximised at 2560x1369
+[PASS] persist-write (14 ms): Wrote persistence markers; they are checked after a restart
+passed 26, failed 0, skipped 0, total 113021 ms

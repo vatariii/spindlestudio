@@ -1,0 +1,57 @@
+INFO fixtures in <scratch>/assets-selftest-20261213-045309-259
+PASS fixtures: 7 files generated
+PASS kind by extension
+PASS stable ids: id follows the normalized path
+PASS empty library
+PASS index folder only: 4 asset(s), expected 4
+PASS subfolder not read without recursion
+PASS remove folder from library: 4 reference(s) dropped
+PASS index with subfolders: 5 asset(s), expected 5
+PASS dot files and unsupported files skipped
+PASS invalid folders refused: duplicate, nested, own data, not found
+PASS every fixture indexed
+PASS kinds: png/jpg image, wav audio, html overlay
+PASS probe states: overlay needs no probe, images do
+PASS size and folder recorded
+PASS PNG size and alpha: 64x32, alpha yes
+PASS JPEG size, no alpha: 800x600, alpha no
+PASS opaque PNG, no alpha: 16x16, alpha no
+PASS WAV duration and channels (FFmpeg): 1000 ms, 2 channel(s), PCM S16LE
+PASS probe of a missing file: File not found.
+PASS image thumbnail scaled: 320x240
+PASS alpha thumbnail on checkerboard, not enlarged: 64x32
+PASS audio without cover has no thumbnail: This file has no picture.
+PASS worker thumbnail delivered
+PASS memory thumbnail cache
+PASS disk thumbnail cache: <store>/thumbs/<id>-<mtime>.jpg
+PASS failed thumbnail remembered: This file has no picture.
+PASS worker probe delivered
+PASS new generation drops queued jobs
+PASS tags normalized: Lower Third, brand
+PASS search #tag: overlay.png
+PASS search tag prefix: overlay.png
+PASS search favourites: overlay.png
+PASS search kind: nested.png, overlay.png, photo.jpg
+PASS search note text: photo.jpg
+PASS search folder: nested.png
+PASS search kind and text: tone.wav
+PASS filter counts
+PASS save
+PASS library.json readable
+PASS reload
+PASS JSON round trip: identical
+PASS damaged library backed up
+PASS rename fixture
+PASS missing detected after rename: 6 record(s), 1 missing
+PASS relink keeps user data
+PASS move fixture folder
+PASS moved folder detected: 5 missing
+PASS relink root detected
+PASS relink folder: 5 relinked, 0 not found
+PASS library folder follows the move
+PASS relinked assets keep tags, favourite and note
+PASS rescan after relink is clean
+PASS remove folder keeps files: 5 reference(s) dropped
+PASS restore fixture names
+PASS no fixture changed, added or deleted: 7 files identical (size, time, SHA-256)
+INFO assets self-test: 55 passed, 0 failed

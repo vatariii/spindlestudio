@@ -1,0 +1,8 @@
+Spindle Studio QA — tag s2-focus — 2026-12-13T05:06:01
+[PASS] baseline (0 ms): Engine running with 2 scene(s)
+[PASS] test-pattern (2297 ms): Test pattern moves (4.08% of sampled preview pixels changed in 0.7 s)
+[PASS] media (3580 ms): Looping MP4 and alpha WebM playing in one scene
+[PASS] stream-local (14165 ms): Connecting → live → (listener killed) reconnecting → live → ended; both listener files written
+[PASS] record-av1 (11942 ms): Recorded Spindle 2026-12-13 05-05-42.mp4 with NVIDIA NVENC AV1
+[PASS] record (8505 ms): Recorded Spindle 2026-12-13 05-05-52.mp4 (10 MB)
+passed 6, failed 0, skipped 0, total 43900 ms

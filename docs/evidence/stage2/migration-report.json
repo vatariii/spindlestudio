@@ -1,0 +1,131 @@
+{
+    "collections": [
+        {
+            "bytes": 32445,
+            "device_sources": [
+                "Fixture webcam (dshow_input)",
+                "Fixture game (game_capture)",
+                "Desktop Audio (wasapi_output_capture, global)",
+                "Mic/Aux (wasapi_input_capture, global)"
+            ],
+            "file": "%USERPROFILE%\\AppData\\Local\\Temp\\spindle-studio-qa-stage2\\fixture\\obs-config\\basic\\scenes\\Fixture Show.json",
+            "filters": [
+                "color_filter_v2",
+                "spindle_fixture_unknown_filter"
+            ],
+            "groups": 1,
+            "missing_files": [
+                "C:\\Spindle Fixture\\missing\\background.png",
+                "D:\\Spindle Fixture\\missing\\intro-loop.mp4",
+                "C:\\Spindle Fixture\\missing\\slides"
+            ],
+            "name": "Fixture Show",
+            "parse_error": "",
+            "parsed": true,
+            "plugin_hints": [
+                "a plugin providing the filter “spindle_fixture_unknown_filter”",
+                "a third-party plugin providing “spindle_fixture_plugin_source”"
+            ],
+            "present_files": 1,
+            "scenes": 2,
+            "source_types": {
+                "browser_source": 1,
+                "color_source": 1,
+                "dshow_input": 1,
+                "ffmpeg_source": 1,
+                "game_capture": 1,
+                "group": 1,
+                "image_source": 2,
+                "scene": 2,
+                "slideshow": 1,
+                "spindle_fixture_plugin_source": 1,
+                "text_gdiplus": 1
+            },
+            "sources": 10,
+            "unsupported_filters": [
+                "spindle_fixture_unknown_filter"
+            ],
+            "unsupported_types": [
+                "spindle_fixture_plugin_source"
+            ]
+        },
+        {
+            "bytes": 73,
+            "device_sources": [
+            ],
+            "file": "%USERPROFILE%\\AppData\\Local\\Temp\\spindle-studio-qa-stage2\\fixture\\obs-config\\basic\\scenes\\Unreadable.json",
+            "filters": [
+            ],
+            "groups": 0,
+            "missing_files": [
+            ],
+            "name": "Unreadable",
+            "parse_error": "illegal value",
+            "parsed": false,
+            "plugin_hints": [
+            ],
+            "present_files": 0,
+            "scenes": 0,
+            "source_types": {
+            },
+            "sources": 0,
+            "unsupported_filters": [
+            ],
+            "unsupported_types": [
+            ]
+        }
+    ],
+    "config_dir": "%USERPROFILE%\\AppData\\Local\\Temp\\spindle-studio-qa-stage2\\fixture\\obs-config",
+    "found": true,
+    "generated": "2026-12-13T04:54:37",
+    "notes": [
+        "Read-only scan. Stream service settings (service.json) were not opened."
+    ],
+    "profiles": [
+        {
+            "name": "Fixture 1440p60",
+            "record_encoder": {
+                "cqp": "18",
+                "multipass": "qres",
+                "preset2": "p5",
+                "profile": "main",
+                "rate_control": "CQP"
+            },
+            "settings": {
+                "AdvOut/Encoder": "obs_nvenc_h264_tex",
+                "AdvOut/RecEncoder": "obs_nvenc_av1_tex",
+                "AdvOut/RecFilePath": "D:/Spindle Fixture/Recordings",
+                "AdvOut/RecFormat2": "hybrid_mp4",
+                "AdvOut/RecTracks": "7",
+                "AdvOut/RecType": "Standard",
+                "AdvOut/Track1Bitrate": "160",
+                "AdvOut/Track2Bitrate": "160",
+                "AdvOut/Track3Bitrate": "160",
+                "AdvOut/TrackIndex": "1",
+                "AdvOut/VodTrackEnabled": "true",
+                "AdvOut/VodTrackIndex": "2",
+                "Audio/ChannelSetup": "Stereo",
+                "Audio/SampleRate": "48000",
+                "Output/Mode": "Advanced",
+                "Video/BaseCX": "2560",
+                "Video/BaseCY": "1440",
+                "Video/ColorFormat": "NV12",
+                "Video/ColorRange": "Partial",
+                "Video/ColorSpace": "709",
+                "Video/FPSCommon": "60",
+                "Video/FPSType": "0",
+                "Video/OutputCX": "2560",
+                "Video/OutputCY": "1440",
+                "Video/ScaleType": "bicubic"
+            },
+            "stream_encoder": {
+                "bf": "2",
+                "bitrate": "6000",
+                "keyint_sec": "2",
+                "preset2": "p5",
+                "rate_control": "CBR"
+            },
+            "stream_service_configured": true
+        }
+    ]
+}

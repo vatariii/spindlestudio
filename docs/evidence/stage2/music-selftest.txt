@@ -1,0 +1,62 @@
+PASS: GSMTC: no sessions chooses nothing
+PASS: GSMTC: a playing session wins over the paused current one
+PASS: GSMTC: Apple Music wins among playing sessions
+PASS: GSMTC: the session shown last stays chosen while it plays
+PASS: GSMTC: Windows' current session wins among other playing sessions
+PASS: GSMTC: with nothing playing, Windows' current session wins
+PASS: GSMTC: with nothing playing and no current session, the last one stays
+PASS: GSMTC: otherwise Apple Music is preferred
+PASS: GSMTC: Apple Music is recognised by its AUMID
+PASS: GSMTC: friendly names for known players
+PASS: GSMTC: Apple Music's "Artist - Album" (em dash) is split when the album is empty
+PASS: GSMTC: the en dash form splits too
+PASS: GSMTC: nothing is split when the app reports an album
+PASS: GSMTC: an unspaced hyphen is not split
+PASS: Now playing: progress advances only while playing, at the reported rate, within the track
+PASS: Now playing: status wording
+PASS: Spindle mapping: queued rows, Play Next confirmation and other providers
+PASS: Spindle mapping: provider names follow Spindle's display_name()
+PASS: Spindle mapping: a quarantined request needs a look and shows Spindle's reason
+PASS: Spindle mapping: an unknown status is shown as stored
+PASS: Spindle queue: default path follows Spindle's data_dir() rule
+PASS: Pipe probe: an absent pipe is reported absent
+PASS: Pipe probe: a listening pipe is reported present
+PASS: Pipe probe: the probe never connected to the pipe
+PASS: Pipe probe: a closed pipe is reported absent
+PASS: Fixture: folder created
+PASS: Fixture: Spindle 0.7.0 table created (WAL)
+PASS: Fixture: 9 fake requests written
+PASS: Reader: schema 0 database read
+PASS: Reader: SQLite reports the connection read-only with query_only on
+PASS: Reader: active requests in Spindle's order (id ascending)
+PASS: Reader: states follow Spindle's status and delivery phase
+PASS: Reader: status counts and needs-a-look count
+PASS: Reader: recent requests newest first
+PASS: Reader: requesters shown as @name, the streamer's own as "You, in Spindle"
+PASS: Reader: Play Next confirmation, clean and explicit indicators
+PASS: Reader: Spindle's last reason is carried
+PASS: Reader: Spindle's timestamps parse (microseconds, naive as UTC, offsets)
+PASS: Reader: stored values and schema-0 defaults
+PASS: Reader: an unchanged data_version does not re-read the rows
+PASS: Reader: database and WAL unchanged by reading (SHA-256 and modification time)
+PASS: Change detection: a request committed by Spindle is picked up
+PASS: Reader: no write after re-reading
+PASS: Change detection: a status change by Spindle is picked up
+PASS: Reader: still no write
+PASS: Versions: user_version 7 is reported unsupported, with no rows shown
+PASS: Reader: no write while reporting an unsupported version
+PASS: Versions: the ambiguous user_version 1 is reported unsupported
+PASS: Versions: back to 0, the queue reads again
+PASS: Reader: a reopened connection reads the rows again
+PASS: SpindleQueue: worker thread delivers the snapshot to the main thread
+PASS: Reader: database and WAL unchanged after the readers read and closed
+PASS: Fixture: schema 2 table created
+PASS: Versions: schema 2 (provider layout) is read with its provider columns
+PASS: Reader: schema 2 database unchanged by reading
+PASS: Files: a missing database is reported not installed and is never created
+PASS: Files: an unknown table layout is reported unsupported
+PASS: Files: the odd database is unchanged and no journal was created
+PASS: Files: a database without Spindle's table is reported unavailable
+PASS: Files: a file that is not a database is reported unavailable
+PASS: Files: the unreadable file is unchanged
+INFO: Music self-test: all checks passed

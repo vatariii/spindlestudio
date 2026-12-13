@@ -1,0 +1,75 @@
+{
+    "app": "Spindle Studio 0.2.0 (26dfb1b)",
+    "failed": 0,
+    "log": "%USERPROFILE%\\AppData\\Local\\Temp\\spindle-studio-qa\\config\\logs\\spindle-2026-12-13 04-55-45.txt",
+    "passed": 2,
+    "results": [
+        {
+            "data": {
+                "autoEncoder": "obs_nvenc_h264_tex",
+                "collection": "Spindle Test",
+                "contract": "1.4",
+                "engine": "libobs 33.0.3 · Direct3D 11",
+                "gitHash": "26dfb1b",
+                "health": 2,
+                "modules": [
+                    "image-source.dll",
+                    "nv-filters.dll",
+                    "obs-browser.dll",
+                    "obs-ffmpeg.dll",
+                    "obs-filters.dll",
+                    "obs-nvenc.dll",
+                    "obs-outputs.dll",
+                    "obs-text.dll",
+                    "obs-transitions.dll",
+                    "obs-x264.dll",
+                    "rtmp-services.dll",
+                    "text-freetype2.dll",
+                    "tonearm.dll",
+                    "win-capture.dll",
+                    "win-dshow.dll",
+                    "win-wasapi.dll"
+                ],
+                "onboardingComplete": true,
+                "profile": "Spindle Test",
+                "registeredTypes": 62,
+                "scenes": [
+                    "Main",
+                    "Be right back (QA persist)"
+                ],
+                "upstream": "33.0.3",
+                "upstreamCommit": "f2aa9ce69caa7239ef26660b5889de4f53d9880e",
+                "version": "0.2.0",
+                "videoEncoders": [
+                    "ffmpeg_svt_av1 (av1)",
+                    "ffmpeg_aom_av1 (av1)",
+                    "obs_nvenc_h264_tex (h264, hw)",
+                    "obs_nvenc_hevc_tex (hevc, hw)",
+                    "obs_nvenc_av1_tex (av1, hw)",
+                    "obs_x264 (h264)"
+                ]
+            },
+            "detail": "Engine running with 2 scene(s)",
+            "ms": 0,
+            "status": "pass",
+            "step": "baseline"
+        },
+        {
+            "data": {
+                "captionPosX": 123,
+                "collection": "Spindle Test",
+                "sceneFound": true,
+                "sidebarExpanded": false,
+                "transitionMs": 450
+            },
+            "detail": "Scene, transform, transition and workspace values survived a restart",
+            "ms": 5,
+            "status": "pass",
+            "step": "persist-verify"
+        }
+    ],
+    "skipped": 0,
+    "tag": "run2-restart",
+    "totalMs": 2812,
+    "when": "2026-12-13T04:55:49"
+}

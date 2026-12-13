@@ -1,0 +1,175 @@
+Spindle Studio diagnostics
+Generated 2026-12-13T09:53:04Z
+This report has stream keys, tokens, URL paths and the user folder removed.
+
+[build]
+version=0.2.0 stage=Stage 2 preview git=26dfb1b
+upstream=OBS Studio 33.0.3 (f2aa9ce69caa)
+engine=libobs 33.0.3 · Direct3D 11 contract=1.4
+os=Windows 11 Version 26H2 10.0.26300 cpu=x86_64
+modules=image-source.dll,nv-filters.dll,obs-browser.dll,obs-ffmpeg.dll,obs-filters.dll,obs-nvenc.dll,obs-outputs.dll,obs-text.dll,obs-transitions.dll,obs-x264.dll,rtmp-services.dll,text-freetype2.dll,tonearm.dll,win-capture.dll,win-dshow.dll,win-wasapi.dll
+video_encoders=ffmpeg_svt_av1(av1) ffmpeg_aom_av1(av1) obs_nvenc_h264_tex(h264,hw) obs_nvenc_hevc_tex(hevc,hw) obs_nvenc_av1_tex(av1,hw) obs_x264(h264)
+streaming_available=yes 
+
+[profile]
+video=1920x1080 -> 1920x1080 @ 60/1 NV12 709 Partial
+audio=48000 Hz Stereo
+recording=format:hybrid_mp4 encoder:auto options:{} tracks:0x1 audio:160kbps
+stream=service:twitch server:auto encoder:auto options:{} 6000kbps keyint:2s size:0x0 live:1
+stream_vod=off stream_key_saved=no
+transition=fade_transition 300ms
+
+[engine]
+fps=60.00/60.00 render_ms=0.24 lagged=0/249 skipped=0/0 cpu=0.5 rss=153MB
+stream_phase=0 last_error=
+collection_scenes=2 missing_assets=0 preserved_unavailable=0
+
+[log tail]
+04:52:59.980 [info] [app] Spindle Studio 0.2.0 (Stage 2 preview, git 26dfb1b) on upstream libobs 33.0.3 (f2aa9ce69caa7239ef26660b5889de4f53d9880e)
+04:52:59.981 [info] [app] config dir: %USERPROFILE%\AppData\Local\Temp\spindle-studio-qa-stage2\config
+04:52:59.982 [info] CPU Name: Intel(R) Core(TM) i9-14900F
+04:52:59.982 [info] CPU Speed: 1997MHz
+04:52:59.982 [info] Physical Cores: 24, Logical Cores: 32
+04:52:59.982 [info] Physical Memory: 32486MB Total, 14340MB Free
+04:52:59.982 [info] Windows Version: 10.0 Build 26300 (release: 26H2; revision: 10075; 64-bit)
+04:52:59.982 [info] Running as administrator: false
+04:52:59.982 [info] Windows 10/11 Gaming Features:
+04:52:59.982 [info] 	Game DVR: On
+04:52:59.989 [info] 	Game Mode: Probably On (no reg key set)
+04:52:59.990 [info] Sec. Software Status:
+04:52:59.991 [info] 	Microsoft Defender Antivirus: enabled (AV)
+04:52:59.992 [info] 	Windows Firewall: enabled (FW)
+04:52:59.992 [info] ---------------------------------
+04:52:59.992 [info] audio settings reset:
+	samples per sec: 48000
+	speakers:        2
+	max buffering:   960 milliseconds
+	buffering type:  dynamically increasing
+04:53:00.013 [info] ---------------------------------
+04:53:00.013 [info] Initializing D3D11...
+04:53:00.013 [info] Available Video Adapters: 
+04:53:00.021 [info] 	Adapter 0: NVIDIA GeForce RTX 4070 Ti SUPER
+04:53:00.021 [info] 	  Dedicated VRAM: 16841179136 (15.7 GiB)
+04:53:00.021 [info] 	  Shared VRAM:    17032036352 (15.9 GiB)
+04:53:00.021 [info] 	  PCI ID:         10de:2705
+04:53:00.021 [info] 	  HAGS Status:    Enabled (Default: No, Driver status: Supported)
+04:53:00.021 [info] 	  Driver Version: 32.0.16.1724
+04:53:00.021 [info] 	  output 0:
+	    name=OMEN 27qs
+	    pos={0, 0}
+	    size={2560, 1440}
+	    attached=true
+	    refresh=240
+	    bits_per_color=8
+	    space=RGB_FULL_G22_NONE_P709
+	    primaries=[r=(0.663086, 0.335938), g=(0.310547, 0.619141), b=(0.141602, 0.050781), wp=(0.313477, 0.329102)]
+	    relative_gamut_area=[709=1.107607, P3=0.816496, 2020=0.585781]
+	    sdr_white_nits=80
+	    nit_range=[min=0.035300, max=475.693604, max_full_frame=475.693604]
+	    dpi=96 (100%)
+	    id=\\?\DISPLAY#HPN3967#5&27fa2492&0&UID4353#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}
+	    alt_id=\\.\DISPLAY1
+04:53:00.022 [info] 	  output 1:
+	    name=SAMSUNG
+	    pos={-3840, -640}
+	    size={3840, 2160}
+	    attached=true
+	    refresh=60
+	    bits_per_color=8
+	    space=RGB_FULL_G22_NONE_P709
+	    primaries=[r=(0.641602, 0.330078), g=(0.301758, 0.601562), b=(0.150391, 0.060547), wp=(0.313477, 0.329102)]
+	    relative_gamut_area=[709=1.003813, P3=0.739982, 2020=0.530888]
+	    sdr_white_nits=80
+	    nit_range=[min=0.010000, max=1499.000000, max_full_frame=799.000000]
+	    dpi=144 (150%)
+	    id=\\?\DISPLAY#SAM723F#5&27fa2492&0&UID4352#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}
+	    alt_id=\\.\DISPLAY2
+04:53:00.023 [info] Loading up D3D11 on adapter NVIDIA GeForce RTX 4070 Ti SUPER (0)
+04:53:00.185 [info] D3D11 loaded successfully, feature level used: b000
+04:53:00.185 [info] DXGI increase maximum frame latency success
+04:53:00.185 [warning] Hardware-Accelerated GPU Scheduling enabled on adapter!
+04:53:00.286 [info] ---------------------------------
+04:53:00.286 [info] video settings reset:
+	base resolution:   1920x1080
+	output resolution: 1920x1080
+	downscale filter:  Bicubic
+	fps:               60/1
+	format:            NV12
+	YUV mode:          Rec. 709/Partial
+04:53:00.286 [info] NV12 texture support enabled
+04:53:00.286 [info] P010 texture support not available
+04:53:00.430 [warning] Skipping module 'aja', not on safe list
+04:53:00.452 [warning] Skipping module 'aja-output-ui', not on safe list
+04:53:00.468 [warning] Skipping module 'coreaudio-encoder', not on safe list
+04:53:00.486 [warning] Skipping module 'decklink', not on safe list
+04:53:00.503 [warning] Skipping module 'decklink-captions', not on safe list
+04:53:00.521 [warning] Skipping module 'decklink-output-ui', not on safe list
+04:53:00.541 [warning] Skipping module 'frontend-tools', not on safe list
+04:53:00.583 [error] Failed to get C:\Program Files\NVIDIA Corporation\NVIDIA Audio Effects SDK\NVAudioEffects.dll version info size
+04:53:00.584 [info] [NVIDIA Audio Effects:] NVIDIA denoiser disabled, redistributable not found or could not be loaded.
+04:53:00.584 [error] Failed to get C:\Program Files\NVIDIA Corporation\NVIDIA Video Effects\NVVideoEffects.dll version info size
+04:53:00.584 [info] [NVIDIA VIDEO FX]: FX disabled, redistributable not found or could not be loaded.
+04:53:00.633 [info] [obs-browser]: Version 2.27.6
+04:53:00.633 [info] [obs-browser]: CEF Version 150.0.7871.287 (runtime), 150.0.30-7871_obsproject.3563+gabc1ece+chromium-150.0.7871.287 (compiled)
+04:53:00.633 [error] Tried to call obs_frontend_add_event_callback with no callbacks!
+04:53:00.870 [info] [obs-nvenc] NVENC version: 13.0 (compiled) / 13.1 (driver), CUDA driver version: 13.40, AV1 supported: true
+04:53:00.908 [warning] Skipping module 'obs-qsv11', not on safe list
+04:53:00.962 [warning] Skipping module 'obs-vst', not on safe list
+04:53:00.980 [warning] Skipping module 'obs-webrtc', not on safe list
+04:53:01.001 [warning] Skipping module 'obs-websocket', not on safe list
+04:53:01.079 [warning] Skipping module 'vlc-video', not on safe list
+04:53:01.151 [info] [tonearm] loaded version 0.4.2 (build 1940a00f)
+04:53:01.151 [info]   Loaded Modules:
+04:53:01.151 [info]     tonearm.dll
+04:53:01.151 [info]     win-wasapi.dll
+04:53:01.151 [info]     win-dshow.dll
+04:53:01.151 [info]     win-capture.dll
+04:53:01.151 [info]     text-freetype2.dll
+04:53:01.151 [info]     rtmp-services.dll
+04:53:01.151 [info]     obs-x264.dll
+04:53:01.151 [info]     obs-transitions.dll
+04:53:01.151 [info]     obs-text.dll
+04:53:01.151 [info]     obs-outputs.dll
+04:53:01.151 [info]     obs-nvenc.dll
+04:53:01.151 [info]     obs-filters.dll
+04:53:01.151 [info]     obs-ffmpeg.dll
+04:53:01.151 [info]     obs-browser.dll
+04:53:01.151 [info]     nv-filters.dll
+04:53:01.151 [info]     image-source.dll
+04:53:01.155 [info] [engine] started: libobs 33.0.3 · Direct3D 11, modules: image-source.dll, nv-filters.dll, obs-browser.dll, obs-ffmpeg.dll, obs-filters.dll, obs-nvenc.dll, obs-outputs.dll, obs-text.dll, obs-transitions.dll, obs-x264.dll, rtmp-services.dll, text-freetype2.dll, tonearm.dll, win-capture.dll, win-dshow.dll, win-wasapi.dll
+04:53:01.292 [info] ---------------------------------
+04:53:01.292 [info] video settings reset:
+	base resolution:   1920x1080
+	output resolution: 1920x1080
+	downscale filter:  Bicubic
+	fps:               60/1
+	format:            NV12
+	YUV mode:          Rec. 709/Partial
+04:53:01.292 [info] NV12 texture support enabled
+04:53:01.292 [info] P010 texture support not available
+04:53:01.463 [info] [Media Source 'Test tone (1 kHz pulses)']: settings:
+	input:                   %USERPROFILE%\AppData\Local\Temp\spindle-studio-qa-stage2\config\media\spindle-test-tone.wav
+	input_format:            (null)
+	speed:                   100
+	is_looping:              yes
+	is_linear_alpha:         no
+	is_hw_decoding:          no
+	is_clear_on_media_end:   yes
+	restart_on_activate:     no
+	close_when_inactive:     no
+	full_decode:             no
+	ffmpeg_options:          
+04:53:01.476 [info] [onboarding] profile 'Spindle Test' (1920x1080@60) and collection 'Spindle Test' created
+04:53:01.616 [info] [twitch] auth state: needs-client-id
+04:53:01.618 [info] [qa] starting 26 step(s), tag s2-run1, out %USERPROFILE%\AppData\Local\Temp\spindle-studio-qa-stage2\out
+04:53:04.119 [info] [qa] step baseline
+04:53:04.119 [info] [qa] baseline: pass - Engine running with 2 scene(s)
+04:53:04.269 [info] [qa] step secrets
+04:53:04.271 [info] [secrets] stored qa/probe in the Windows Credential Manager
+04:53:04.288 [info] [secrets] removed qa/probe from the Windows Credential Manager
+04:53:04.312 [info] [qa] secrets: pass - Credential Manager write/read/delete in the isolated QA namespace; value never in settings or log
+04:53:04.462 [info] [qa] step redaction
+04:53:04.462 [info] [qa] redaction probe: [redacted]
+04:53:04.462 [info] [qa] redaction probe: key=[redacted-stream-key]
+04:53:04.462 [info] [qa] redaction probe: oauth:[redacted]
+04:53:04.462 [info] [qa] redaction probe: Authorization: Bearer [redacted]

@@ -1,0 +1,56 @@
+# ffprobe of the AV1 studio-preset recording (record-av1 step, final run)
+# file: Spindle 2026-12-13 04-54-09.mp4
+[STREAM]
+index=0
+codec_name=av1
+profile=Main
+codec_type=video
+width=2560
+height=1440
+pix_fmt=yuv420p
+color_range=tv
+color_space=bt709
+color_transfer=bt709
+color_primaries=bt709
+r_frame_rate=60/1
+bit_rate=323651
+[/STREAM]
+[STREAM]
+index=1
+codec_name=aac
+profile=LC
+codec_type=audio
+sample_rate=48000
+channels=2
+r_frame_rate=0/0
+bit_rate=159979
+[/STREAM]
+[STREAM]
+index=2
+codec_name=aac
+profile=LC
+codec_type=audio
+sample_rate=48000
+channels=2
+r_frame_rate=0/0
+bit_rate=159913
+[/STREAM]
+[STREAM]
+index=3
+codec_name=aac
+profile=LC
+codec_type=audio
+sample_rate=48000
+channels=2
+r_frame_rate=0/0
+bit_rate=159968
+[/STREAM]
+[FORMAT]
+format_name=mov,mp4,m4a,3gp,3g2,mj2
+duration=10.069000
+size=1037395
+bit_rate=824228
+[/FORMAT]
+# full decode (ffmpeg -xerror)
+decode: ok (exit 0)
+decoded video frames: 604

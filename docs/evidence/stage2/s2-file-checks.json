@@ -1,0 +1,112 @@
+{
+    "stream1":  {
+                    "video":  "h264 1280x720",
+                    "audio":  1,
+                    "seconds":  0,
+                    "videoPackets":  394,
+                    "ok":  true
+                },
+    "stream2":  {
+                    "video":  "h264 1280x720",
+                    "audio":  1,
+                    "seconds":  4.082,
+                    "videoPackets":  242,
+                    "ok":  true
+                },
+    "vod":  {
+                "video":  "h264 1280x720",
+                "audioStreamsSeenByFFmpeg":  2,
+                "note":  "The VOD track travels as Enhanced RTMP multitrack audio; ffmpeg may expose only the first track.",
+                "ok":  true
+            },
+    "av1":  {
+                "container":  "mov,mp4,m4a,3gp,3g2,mj2",
+                "video":  "av1 2560x1440 60/1 yuv420p range=tv space=bt709",
+                "audioTracks":  3,
+                "seconds":  10.069,
+                "tracks":  [
+                               {
+                                   "track":  1,
+                                   "expectedHz":  440,
+                                   "strongestHz":  440,
+                                   "levelsDb":  {
+                                                    "2500":  -54,
+                                                    "1000":  -44.4,
+                                                    "440":  -21
+                                                }
+                               },
+                               {
+                                   "track":  2,
+                                   "expectedHz":  1000,
+                                   "strongestHz":  1000,
+                                   "levelsDb":  {
+                                                    "2500":  -45.6,
+                                                    "1000":  -21,
+                                                    "440":  -44.4
+                                                }
+                               },
+                               {
+                                   "track":  3,
+                                   "expectedHz":  2500,
+                                   "strongestHz":  2500,
+                                   "levelsDb":  {
+                                                    "2500":  -21,
+                                                    "1000":  -45.6,
+                                                    "440":  -54
+                                                }
+                               }
+                           ],
+                "ok":  true
+            },
+    "av1EncoderLog":  [
+                          "04:53:09.286 [info] [assets-selftest] PASS opaque PNG, no alpha: 16x16, alpha no",
+                          "\trate_control: CBR",
+                          "\tpreset:       p5",
+                          "\tmultipass:    qres",
+                          "\tlookahead:    true (8 frames)",
+                          "\taq:           true",
+                          "\trate_control: CBR",
+                          "\tpreset:       p5",
+                          "\tmultipass:    qres",
+                          "\tlookahead:    true (8 frames)",
+                          "\taq:           true",
+                          "\trate_control: CBR",
+                          "\tpreset:       p5",
+                          "\tmultipass:    qres",
+                          "\tlookahead:    true (8 frames)",
+                          "\taq:           true",
+                          "\trate_control: CBR",
+                          "\tpreset:       p5",
+                          "\tmultipass:    qres",
+                          "\tlookahead:    true (8 frames)",
+                          "\taq:           true",
+                          "04:54:07.905 [info] [settings] studio preset applied (1440p60, AV1 CQP18 hybrid MP4 tracks 1-3, stream H.264 1080p)",
+                          "04:54:07.943 [info] [settings] output saved: format=hybrid_mp4 encoder=obs_nvenc_av1_tex overrides=6 tracks=0x7",
+                          "\trate_control: CQP",
+                          "\tcqp:          18",
+                          "\tpreset:       p5",
+                          "\tmultipass:    qres",
+                          "\tlookahead:    false (0 frames)",
+                          "\taq:           true",
+                          "04:54:09.492 [info] [recording] starting: encoder=obs_nvenc_av1_tex format=hybrid_mp4 tracks=0x7",
+                          "04:54:09.500 [info] [recording] started: %USERPROFILE%/AppData/Local/Temp/spindle-studio-qa-stage2/out/recordings-av1/Spindle 2026-12-13 04-54-09.mp4",
+                          "04:54:19.782 [info] [recording] stopped cleanly: %USERPROFILE%/AppData/Local/Temp/spindle-studio-qa-stage2/out/recordings-av1/Spindle 2026-12-13 04-54-09.mp4 (605 frames, 0 dropped)",
+                          "\trate_control: cbr",
+                          "\tpreset:       p5",
+                          "\tmultipass:    qres",
+                          "\tlookahead:    true (8 frames)",
+                          "\taq:           true",
+                          "04:54:25.763 [info] [recording] starting: encoder=obs_nvenc_h264_tex format=hybrid_mp4 tracks=0x1",
+                          "04:54:25.764 [info] [recording] started: %USERPROFILE%/AppData/Local/Temp/spindle-studio-qa-stage2/out/recordings/Spindle 2026-12-13 04-54-25.mp4",
+                          "04:54:34.117 [info] [recording] stopped cleanly: %USERPROFILE%/AppData/Local/Temp/spindle-studio-qa-stage2/out/recordings/Spindle 2026-12-13 04-54-25.mp4 (485 frames, 0 dropped)",
+                          "04:54:34.371 [error] [recording] could not start: The recording folder “%USERPROFILE%\\AppData\\Local\\Temp\\spindle-studio-qa-stage2\\out\\not-a-folder\\recordings” does not exist and could not be created.",
+                          "\trate_control: cbr",
+                          "\tpreset:       p5",
+                          "\tmultipass:    qres",
+                          "\tlookahead:    true (8 frames)",
+                          "\taq:           true",
+                          "04:54:35.172 [info] [recording] starting: encoder=obs_nvenc_h264_tex format=hybrid_mp4 tracks=0x1",
+                          "04:54:35.174 [info] [recording] started: %USERPROFILE%/AppData/Local/Temp/spindle-studio-qa-stage2/out/recordings/Spindle 2026-12-13 04-54-35.mp4",
+                          "04:54:37.019 [info] [recording] stopped cleanly: %USERPROFILE%/AppData/Local/Temp/spindle-studio-qa-stage2/out/recordings/Spindle 2026-12-13 04-54-35.mp4 (95 frames, 0 dropped)"
+                      ]
+}

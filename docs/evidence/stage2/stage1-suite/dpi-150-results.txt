@@ -1,0 +1,4 @@
+Spindle Studio QA — tag dpi-150 — 2026-12-13T04:56:14
+[PASS] baseline (0 ms): Engine running with 2 scene(s)
+[PASS] screens (7466 ms): 9 screenshot(s); preview region shows rendered content
+passed 2, failed 0, skipped 0, total 10273 ms

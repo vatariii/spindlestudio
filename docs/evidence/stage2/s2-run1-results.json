@@ -1,0 +1,734 @@
+{
+    "app": "Spindle Studio 0.2.0 (26dfb1b)",
+    "failed": 0,
+    "log": "%USERPROFILE%\\AppData\\Local\\Temp\\spindle-studio-qa-stage2\\config\\logs\\spindle-2026-12-13 04-52-59.txt",
+    "passed": 26,
+    "results": [
+        {
+            "data": {
+                "autoEncoder": "obs_nvenc_h264_tex",
+                "collection": "Spindle Test",
+                "contract": "1.4",
+                "engine": "libobs 33.0.3 · Direct3D 11",
+                "gitHash": "26dfb1b",
+                "health": 2,
+                "modules": [
+                    "image-source.dll",
+                    "nv-filters.dll",
+                    "obs-browser.dll",
+                    "obs-ffmpeg.dll",
+                    "obs-filters.dll",
+                    "obs-nvenc.dll",
+                    "obs-outputs.dll",
+                    "obs-text.dll",
+                    "obs-transitions.dll",
+                    "obs-x264.dll",
+                    "rtmp-services.dll",
+                    "text-freetype2.dll",
+                    "tonearm.dll",
+                    "win-capture.dll",
+                    "win-dshow.dll",
+                    "win-wasapi.dll"
+                ],
+                "onboardingComplete": true,
+                "profile": "Spindle Test",
+                "registeredTypes": 62,
+                "scenes": [
+                    "Main",
+                    "Be right back"
+                ],
+                "upstream": "33.0.3",
+                "upstreamCommit": "f2aa9ce69caa7239ef26660b5889de4f53d9880e",
+                "version": "0.2.0",
+                "videoEncoders": [
+                    "ffmpeg_svt_av1 (av1)",
+                    "ffmpeg_aom_av1 (av1)",
+                    "obs_nvenc_h264_tex (h264, hw)",
+                    "obs_nvenc_hevc_tex (hevc, hw)",
+                    "obs_nvenc_av1_tex (av1, hw)",
+                    "obs_x264 (h264)"
+                ]
+            },
+            "detail": "Engine running with 2 scene(s)",
+            "ms": 0,
+            "status": "pass",
+            "step": "baseline"
+        },
+        {
+            "data": {
+                "existed": true,
+                "inLog": false,
+                "inSettings": false,
+                "isolatedNamespace": true,
+                "removed": true,
+                "roundTrip": true,
+                "target": "Vatari/Spindle Studio Isolated/ac1231cafb4e/qa/probe",
+                "wrote": true
+            },
+            "detail": "Credential Manager write/read/delete in the isolated QA namespace; value never in settings or log",
+            "ms": 43,
+            "status": "pass",
+            "step": "secrets"
+        },
+        {
+            "data": {
+                "bearerInLog": false,
+                "exportHasHome": false,
+                "exportHasSecret": false,
+                "exported": true,
+                "oauthShapeInLog": false,
+                "registeredInLog": false,
+                "sanitizeDropsHome": true,
+                "sanitizeDropsPath": true,
+                "sanitizeDropsSecret": true,
+                "sanitizeKeepsHost": true,
+                "streamKeyShapeInLog": false
+            },
+            "detail": "Secrets and secret-shaped values scrubbed from the log and the diagnostics export",
+            "ms": 23,
+            "status": "pass",
+            "step": "redaction"
+        },
+        {
+            "data": {
+                "activityPage": true,
+                "broker": true,
+                "dedupFirstAccepted": true,
+                "dedupSecondAccepted": false,
+                "rowsAdded": 7,
+                "screenshot": "s2-run1-activity-fake-events.png",
+                "selfTestsFailed": 0,
+                "selfTestsPassed": 34,
+                "signedIn": false,
+                "staleAccepted": false,
+                "state": 1,
+                "tokenFieldsInSettings": false
+            },
+            "detail": "Twitch broker offline checks: self-tests, fake events in Activity, EventSub de-duplication and age check, no tokens in settings",
+            "ms": 1173,
+            "status": "pass",
+            "step": "twitch"
+        },
+        {
+            "data": {
+                "nowPlayingAvailable": true,
+                "nowPlayingHasTrack": true,
+                "nowPlayingRunning": true,
+                "nowPlayingStoppedOnHide": true,
+                "screenshot": "s2-run1-music-local-only.png",
+                "selfTestsFailed": 0,
+                "selfTestsPassed": 61,
+                "spindleRequests": 0,
+                "spindleStatus": 2,
+                "tonearmSourceAvailable": true
+            },
+            "detail": "Music self-tests pass; Music page reads now playing and the Spindle queue read-only and stops reading when hidden",
+            "ms": 3148,
+            "status": "pass",
+            "step": "music"
+        },
+        {
+            "data": {
+                "demoAssets": 4,
+                "demoFolderAdded": true,
+                "libraryFolders": 1,
+                "libraryInConfigDir": true,
+                "screenshot": "s2-run1-assets-page.png",
+                "selfTestsFailed": 0,
+                "selfTestsPassed": 55,
+                "selfTestsSkipped": 0
+            },
+            "detail": "Assets self-tests pass; a generated folder is indexed; the library lives in the app's own configuration",
+            "ms": 2685,
+            "status": "pass",
+            "step": "assets"
+        },
+        {
+            "data": {
+                "addErrors": [
+                ],
+                "added": [
+                    "QA noise_suppress_filter",
+                    "QA noise_gate_filter",
+                    "QA basic_eq_filter",
+                    "QA compressor_filter",
+                    "QA limiter_filter",
+                    "QA gain_filter"
+                ],
+                "audioFilterTypes": [
+                    "noise_suppress_filter_v2",
+                    "noise_gate_filter",
+                    "expander_filter",
+                    "upward_compressor_filter",
+                    "basic_eq_filter",
+                    "compressor_filter",
+                    "limiter_filter",
+                    "gain_filter",
+                    "invert_polarity_filter"
+                ],
+                "filtersAfterRemove": 0,
+                "gateBypassed": true,
+                "orderAfterAdd": [
+                    "QA noise_suppress_filter",
+                    "QA noise_gate_filter",
+                    "QA basic_eq_filter",
+                    "QA compressor_filter",
+                    "QA limiter_filter",
+                    "QA gain_filter"
+                ],
+                "orderAfterMove": [
+                    "QA noise_suppress_filter",
+                    "QA noise_gate_filter",
+                    "QA basic_eq_filter",
+                    "QA limiter_filter",
+                    "QA compressor_filter",
+                    "QA gain_filter"
+                ]
+            },
+            "detail": "RNNoise, gate, EQ, compressor, limiter and gain added, reordered, bypassed and removed",
+            "ms": 1,
+            "status": "pass",
+            "step": "filters"
+        },
+        {
+            "data": {
+                "added": true,
+                "changedPercent": 4.21,
+                "screenshot": "s2-run1-test-pattern.png"
+            },
+            "detail": "Test pattern moves (4.21% of sampled preview pixels changed in 0.7 s)",
+            "ms": 2289,
+            "status": "pass",
+            "step": "test-pattern"
+        },
+        {
+            "data": {
+                "transitions": [
+                    {
+                        "ok": true,
+                        "type": "fade_transition"
+                    },
+                    {
+                        "ok": true,
+                        "type": "cut_transition"
+                    },
+                    {
+                        "ok": true,
+                        "type": "swipe_transition"
+                    },
+                    {
+                        "ok": true,
+                        "type": "slide_transition"
+                    },
+                    {
+                        "ok": true,
+                        "type": "fade_to_color_transition"
+                    },
+                    {
+                        "ok": true,
+                        "type": "wipe_transition"
+                    },
+                    {
+                        "ok": true,
+                        "screenshot": "s2-run1-transition-stinger.png",
+                        "type": "obs_stinger_transition"
+                    }
+                ]
+            },
+            "detail": "7 transition type(s) switched scenes",
+            "ms": 14877,
+            "status": "pass",
+            "step": "transitions"
+        },
+        {
+            "data": {
+                "missingFiles": 0,
+                "mp4Added": true,
+                "preview": {
+                    "capture": "PrintWindow",
+                    "colourBuckets": 71,
+                    "height": 580,
+                    "meanLuma": 42.5,
+                    "stddevLuma": 66.4,
+                    "width": 775,
+                    "x": 517,
+                    "y": 93
+                },
+                "screenshot": "s2-run1-media-alpha.png",
+                "webmAdded": true
+            },
+            "detail": "Looping MP4 and alpha WebM playing in one scene",
+            "ms": 3566,
+            "status": "pass",
+            "step": "media"
+        },
+        {
+            "data": {
+                "browserHelperProcesses": 5,
+                "created": true,
+                "familyPrivateBytes": 745746432,
+                "familyProcesses": 6,
+                "levelAfterCreate": 1,
+                "levelAfterUpdate": 1,
+                "originalKept": 3,
+                "preview": {
+                    "capture": "PrintWindow",
+                    "colourBuckets": 27,
+                    "height": 580,
+                    "meanLuma": 5.4,
+                    "stddevLuma": 13,
+                    "width": 775,
+                    "x": 517,
+                    "y": 93
+                },
+                "screenshot": "s2-run1-browser-source.png"
+            },
+            "detail": "Browser source rendered (5 helper process(es)); control level held at 1",
+            "ms": 7578,
+            "status": "pass",
+            "step": "browser-source"
+        },
+        {
+            "data": {
+                "custom": {
+                    "cancelIsDefault": true,
+                    "enhancedBroadcastingDisclosed": false,
+                    "heading": "Go live on a custom server?",
+                    "keyRowSaysNotShown": true,
+                    "keyShown": false,
+                    "public": true,
+                    "screenshot": "s2-run1-golive-sheet-custom.png",
+                    "startIsDefault": false
+                },
+                "idleThroughout": true,
+                "keyInLog": false,
+                "keyInSettings": false,
+                "offeredWithKey": true,
+                "offeredWithoutKey": false,
+                "reasonWithoutKey": "No stream key is saved for the custom server (Settings › Stream).",
+                "twitch": {
+                    "cancelIsDefault": true,
+                    "enhancedBroadcastingDisclosed": true,
+                    "heading": "Go live on Twitch?",
+                    "keyRowSaysNotShown": true,
+                    "keyShown": false,
+                    "public": true,
+                    "screenshot": "s2-run1-golive-sheet-twitch.png",
+                    "startIsDefault": false
+                },
+                "twitchOfferedWithoutKey": false
+            },
+            "detail": "Go Live sheet: needs a key, never shows it, says it is public, discloses Enhanced Broadcasting as not used, defaults to \"Not now\"; cancelled, stream stayed idle",
+            "ms": 1649,
+            "status": "pass",
+            "step": "golive-sheet"
+        },
+        {
+            "data": {
+                "badUrlMessage": "The server address must start with rtmp:// or rtmps:// and name a host.",
+                "badUrlRefused": true,
+                "closedPortError": "Could not connect to the server. Check the server address, your network and any firewall.",
+                "closedPortPhases": [
+                    "validating",
+                    "connecting",
+                    "failed"
+                ],
+                "closedPortStartAccepted": true,
+                "noKeyMessage": "No stream key is saved. Add it in Settings › Stream.",
+                "noKeyRefused": true,
+                "notice": "Could not connect to the server. Check the server address, your network and any firewall.",
+                "screenshot": "s2-run1-stream-fail.png"
+            },
+            "detail": "Bad address and missing key refused; closed port failed visibly without showing Live",
+            "ms": 2267,
+            "status": "pass",
+            "step": "stream-fail"
+        },
+        {
+            "data": {
+                "adjustments": [
+                ],
+                "codec": "h264",
+                "connectMs": 0,
+                "dropped": 0,
+                "encoder": "NVIDIA NVENC H.264",
+                "endPhase": "idle",
+                "file1": {
+                    "bytes": 2097152,
+                    "path": "%USERPROFILE%\\AppData\\Local\\Temp\\spindle-studio-qa-stage2\\out\\stream\\local-1.flv"
+                },
+                "file2": {
+                    "bytes": 1323027,
+                    "path": "%USERPROFILE%\\AppData\\Local\\Temp\\spindle-studio-qa-stage2\\out\\stream\\local-2.flv"
+                },
+                "kbps": 2604,
+                "keyInLog": false,
+                "keyInSettings": false,
+                "loopbackTest": true,
+                "phases": [
+                    "validating",
+                    "connecting",
+                    "live",
+                    "reconnecting",
+                    "live",
+                    "stopping",
+                    "idle"
+                ],
+                "reconnectAttempts": 1,
+                "screenshotEnded": "s2-run1-stream-local-ended.png",
+                "screenshotLive": "s2-run1-stream-local-live.png",
+                "screenshotReconnecting": "s2-run1-stream-local-reconnecting.png",
+                "server": "rtmp://127.0.0.1:19350/live",
+                "size": "1280x720"
+            },
+            "detail": "Connecting → live → (listener killed) reconnecting → live → ended; both listener files written",
+            "ms": 14188,
+            "status": "pass",
+            "step": "stream-local"
+        },
+        {
+            "data": {
+                "adjustments": [
+                ],
+                "bytes": 2004810,
+                "encoder": "NVIDIA NVENC H.264",
+                "file": "%USERPROFILE%\\AppData\\Local\\Temp\\spindle-studio-qa-stage2\\out\\stream\\vod.flv",
+                "keyInLog": false,
+                "service": "Twitch",
+                "vodTrackActive": true
+            },
+            "detail": "Twitch service with VOD track (track 2) streamed to a local listener",
+            "ms": 8018,
+            "status": "pass",
+            "step": "stream-vod"
+        },
+        {
+            "data": {
+                "bytes": 1037395,
+                "droppedFrames": 0,
+                "encoder": "NVIDIA NVENC AV1",
+                "path": "%USERPROFILE%\\AppData\\Local\\Temp\\spindle-studio-qa-stage2\\out\\recordings-av1\\Spindle 2026-12-13 04-54-09.mp4",
+                "preview": {
+                    "capture": "PrintWindow",
+                    "colourBuckets": 13,
+                    "height": 542,
+                    "meanLuma": 26.1,
+                    "stddevLuma": 42,
+                    "width": 775,
+                    "x": 517,
+                    "y": 142
+                },
+                "screenshot": "s2-run1-record-av1-active.png",
+                "tones": [
+                    {
+                        "hz": 440,
+                        "track": 1
+                    },
+                    {
+                        "hz": 1000,
+                        "track": 2
+                    },
+                    {
+                        "hz": 2500,
+                        "track": 3
+                    }
+                ],
+                "totalFrames": 591
+            },
+            "detail": "Recorded Spindle 2026-12-13 04-54-09.mp4 with NVIDIA NVENC AV1",
+            "ms": 11976,
+            "status": "pass",
+            "step": "record-av1"
+        },
+        {
+            "data": {
+                "afterCreate": 4,
+                "afterRemove": 2,
+                "duplicateNameError": "A source or scene named “Main” already exists.",
+                "duplicateNameRefused": true,
+                "orderIndices": [
+                    3,
+                    2,
+                    3
+                ],
+                "renamedTo": "QA scene renamed",
+                "scenesBefore": 2
+            },
+            "detail": "create, duplicate, rename, reorder and delete changed engine state",
+            "ms": 402,
+            "status": "pass",
+            "step": "scene-crud"
+        },
+        {
+            "data": {
+                "changeSignals": 2,
+                "preview": {
+                    "capture": "PrintWindow",
+                    "colourBuckets": 3,
+                    "height": 542,
+                    "meanLuma": 28.2,
+                    "stddevLuma": 11.9,
+                    "width": 775,
+                    "x": 517,
+                    "y": 142
+                },
+                "screenshot": "s2-run1-scene-switched.png",
+                "switchObservedMs": 73
+            },
+            "detail": "Switched program scene and back",
+            "ms": 906,
+            "status": "pass",
+            "step": "scene-switch"
+        },
+        {
+            "data": {
+                "channels": 1,
+                "mixersRead": 3,
+                "monitoringRisk": "",
+                "muteApplied": true,
+                "restoredUnmuted": true,
+                "restoredVolumeDb": 0,
+                "tonePeakDbfs": -19.999469757080078,
+                "volumeDbRead": -12
+            },
+            "detail": "Meter live (peak -20.0 dBFS); mute, volume and track routing applied",
+            "ms": 2497,
+            "status": "pass",
+            "step": "audio"
+        },
+        {
+            "data": {
+                "applied": true,
+                "applyError": "",
+                "engineBase": "1280x720",
+                "invalidMessage": "Enter resolutions as WIDTHxHEIGHT with even numbers, for example 1920x1080.",
+                "invalidRejected": true,
+                "profileFps": 30,
+                "restoredBase": "1920x1080",
+                "screenshot": "s2-run1-settings-720p30.png"
+            },
+            "detail": "Invalid input refused; video reset to 1280x720@30 and restored",
+            "ms": 1295,
+            "status": "pass",
+            "step": "settings"
+        },
+        {
+            "data": {
+                "bytes": 10135191,
+                "droppedFrames": 0,
+                "elapsedMs": 8071,
+                "encoder": "NVIDIA NVENC H.264",
+                "notice": "Recording saved: %USERPROFILE%\\AppData\\Local\\Temp\\spindle-studio-qa-stage2\\out\\recordings\\Spindle 2026-12-13 04-54-25.mp4",
+                "path": "%USERPROFILE%\\AppData\\Local\\Temp\\spindle-studio-qa-stage2\\out\\recordings\\Spindle 2026-12-13 04-54-25.mp4",
+                "phases": [
+                    "starting",
+                    "active",
+                    "stopping",
+                    "stopping",
+                    "inactive"
+                ],
+                "preview": {
+                    "capture": "PrintWindow",
+                    "colourBuckets": 3,
+                    "height": 542,
+                    "meanLuma": 28.2,
+                    "stddevLuma": 11.9,
+                    "width": 775,
+                    "x": 517,
+                    "y": 142
+                },
+                "screenshot": "s2-run1-recording-active.png",
+                "totalFrames": 467
+            },
+            "detail": "Recorded Spindle 2026-12-13 04-54-25.mp4 (10 MB)",
+            "ms": 8502,
+            "status": "pass",
+            "step": "record"
+        },
+        {
+            "data": {
+                "error": "The recording folder “%USERPROFILE%\\AppData\\Local\\Temp\\spindle-studio-qa-stage2\\out\\not-a-folder\\recordings” does not exist and could not be created.",
+                "notice": "The recording folder “%USERPROFILE%\\AppData\\Local\\Temp\\spindle-studio-qa-stage2\\out\\not-a-folder\\recordings” does not exist and could not be created.",
+                "outputsActive": false,
+                "phase": "failed",
+                "recoveryFile": "%USERPROFILE%\\AppData\\Local\\Temp\\spindle-studio-qa-stage2\\out\\recordings\\Spindle 2026-12-13 04-54-35.mp4",
+                "screenshot": "s2-run1-error-path.png"
+            },
+            "detail": "Invalid folder refused with a visible error; next recording succeeded",
+            "ms": 2704,
+            "status": "pass",
+            "step": "error-path"
+        },
+        {
+            "data": {
+                "allowRestoresUrl": true,
+                "collections": 2,
+                "fixtureSecretInLog": false,
+                "fixtureUnchanged": true,
+                "found": true,
+                "groupKept": true,
+                "heldAfterOpen": 1,
+                "heldPageBlank": true,
+                "heldWebPages": 1,
+                "historyMarked": true,
+                "importedAs": "QA import 045437",
+                "importedFileGone": true,
+                "introItemsAfterSave": [
+                    "Fixture colour",
+                    "Fixture wallpaper",
+                    "Fixture missing background",
+                    "Fixture intro video",
+                    "Fixture slideshow",
+                    "Fixture overlay",
+                    "Fixture plugin widget",
+                    "Fixture lower third",
+                    "Fixture group",
+                    "Fixture webcam"
+                ],
+                "keptFilters": 2,
+                "keptItems": 1,
+                "keptSources": 1,
+                "micFiltersAfterSave": [
+                    "noise_suppress_filter_v2",
+                    "vst_filter"
+                ],
+                "missingAssetsReported": 3,
+                "missingFiles": 3,
+                "nestedSceneKept": true,
+                "openError": "",
+                "opened": true,
+                "profiles": 1,
+                "rollbackError": "",
+                "rolledBack": true,
+                "saveError": "",
+                "saveOk": true,
+                "savedSourcesAfter": 8,
+                "savedSourcesBefore": 8,
+                "scenesLoaded": 2,
+                "secretMarkerInReport": false,
+                "sourceHashUnchanged": true,
+                "switchBackIdentical": true,
+                "switchBackOk": true,
+                "unknownFilterInGroupKept": true,
+                "unsupportedPreservedAfterSave": true,
+                "unsupportedTypes": 1
+            },
+            "detail": "Discovered, imported a copy (remote page held for review), loaded it, preserved nested scenes, groups and unknown data, A→B→A identical, rolled back",
+            "ms": 356,
+            "status": "pass",
+            "step": "migration"
+        },
+        {
+            "data": {
+                "cpuAvg": 0.32999999999999996,
+                "fpsMin": 60,
+                "laggedFrames": 0,
+                "lowImpact": false,
+                "renderMsMax": 0.673,
+                "renderedFrames": 606,
+                "samples": [
+                    {
+                        "cpu": 0.6,
+                        "fps": 60,
+                        "renderMs": 0.673,
+                        "rssMB": 338
+                    },
+                    {
+                        "cpu": 0.7,
+                        "fps": 60,
+                        "renderMs": 0.249,
+                        "rssMB": 338
+                    },
+                    {
+                        "cpu": 0,
+                        "fps": 60,
+                        "renderMs": 0.244,
+                        "rssMB": 334
+                    },
+                    {
+                        "cpu": 0.5,
+                        "fps": 60,
+                        "renderMs": 0.248,
+                        "rssMB": 334
+                    },
+                    {
+                        "cpu": 0.5,
+                        "fps": 60,
+                        "renderMs": 0.246,
+                        "rssMB": 334
+                    },
+                    {
+                        "cpu": 0.5,
+                        "fps": 60,
+                        "renderMs": 0.252,
+                        "rssMB": 309
+                    },
+                    {
+                        "cpu": 0.5,
+                        "fps": 60,
+                        "renderMs": 0.247,
+                        "rssMB": 295
+                    },
+                    {
+                        "cpu": 0,
+                        "fps": 60,
+                        "renderMs": 0.268,
+                        "rssMB": 294
+                    },
+                    {
+                        "cpu": 0,
+                        "fps": 60,
+                        "renderMs": 0.247,
+                        "rssMB": 295
+                    },
+                    {
+                        "cpu": 0,
+                        "fps": 60,
+                        "renderMs": 0.246,
+                        "rssMB": 295
+                    }
+                ],
+                "targetFps": 60
+            },
+            "detail": "Idle preview held 60 fps (min 60), render max 0.673 ms",
+            "ms": 10105,
+            "status": "pass",
+            "step": "perf-sample"
+        },
+        {
+            "data": {
+                "devicePixelRatio": 1,
+                "screenshots": [
+                    "s2-run1-max-broadcast.png",
+                    "s2-run1-max-scenes.png",
+                    "s2-run1-max-audio.png",
+                    "s2-run1-max-assets.png",
+                    "s2-run1-max-activity.png",
+                    "s2-run1-max-settings.png"
+                ],
+                "windowSize": "2560x1369"
+            },
+            "detail": "6 pages captured maximised at 2560x1369",
+            "ms": 6341,
+            "status": "pass",
+            "step": "maximized"
+        },
+        {
+            "data": {
+                "captionPosX": 123,
+                "collection": "Spindle Test",
+                "scene": "Be right back (QA persist)",
+                "sidebarExpanded": false,
+                "transitionMs": 450
+            },
+            "detail": "Wrote persistence markers; they are checked after a restart",
+            "ms": 14,
+            "status": "pass",
+            "step": "persist-write"
+        }
+    ],
+    "skipped": 0,
+    "tag": "s2-run1",
+    "totalMs": 113021,
+    "when": "2026-12-13T04:54:54"
+}

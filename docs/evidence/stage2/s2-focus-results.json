@@ -1,0 +1,208 @@
+{
+    "app": "Spindle Studio 0.2.0 (50583b1)",
+    "failed": 0,
+    "log": "%USERPROFILE%\\AppData\\Local\\Temp\\spindle-studio-qa-stage2\\config-focus\\logs\\spindle-2026-12-13 05-05-16.txt",
+    "passed": 6,
+    "results": [
+        {
+            "data": {
+                "autoEncoder": "obs_nvenc_h264_tex",
+                "collection": "Spindle Test",
+                "contract": "1.4",
+                "engine": "libobs 33.0.3 · Direct3D 11",
+                "gitHash": "50583b1",
+                "health": 2,
+                "modules": [
+                    "image-source.dll",
+                    "nv-filters.dll",
+                    "obs-browser.dll",
+                    "obs-ffmpeg.dll",
+                    "obs-filters.dll",
+                    "obs-nvenc.dll",
+                    "obs-outputs.dll",
+                    "obs-text.dll",
+                    "obs-transitions.dll",
+                    "obs-x264.dll",
+                    "rtmp-services.dll",
+                    "text-freetype2.dll",
+                    "tonearm.dll",
+                    "win-capture.dll",
+                    "win-dshow.dll",
+                    "win-wasapi.dll"
+                ],
+                "onboardingComplete": true,
+                "profile": "Spindle Test",
+                "registeredTypes": 62,
+                "scenes": [
+                    "Main",
+                    "Be right back"
+                ],
+                "upstream": "33.0.3",
+                "upstreamCommit": "f2aa9ce69caa7239ef26660b5889de4f53d9880e",
+                "version": "0.2.0",
+                "videoEncoders": [
+                    "ffmpeg_svt_av1 (av1)",
+                    "ffmpeg_aom_av1 (av1)",
+                    "obs_nvenc_h264_tex (h264, hw)",
+                    "obs_nvenc_hevc_tex (hevc, hw)",
+                    "obs_nvenc_av1_tex (av1, hw)",
+                    "obs_x264 (h264)"
+                ]
+            },
+            "detail": "Engine running with 2 scene(s)",
+            "ms": 0,
+            "status": "pass",
+            "step": "baseline"
+        },
+        {
+            "data": {
+                "added": true,
+                "changedPercent": 4.08,
+                "screenshot": "s2-focus-test-pattern.png"
+            },
+            "detail": "Test pattern moves (4.08% of sampled preview pixels changed in 0.7 s)",
+            "ms": 2297,
+            "status": "pass",
+            "step": "test-pattern"
+        },
+        {
+            "data": {
+                "missingFiles": 0,
+                "mp4Added": true,
+                "preview": {
+                    "capture": "PrintWindow",
+                    "colourBuckets": 64,
+                    "height": 580,
+                    "meanLuma": 42.5,
+                    "stddevLuma": 66.4,
+                    "width": 775,
+                    "x": 517,
+                    "y": 93
+                },
+                "screenshot": "s2-focus-media-alpha.png",
+                "webmAdded": true
+            },
+            "detail": "Looping MP4 and alpha WebM playing in one scene",
+            "ms": 3580,
+            "status": "pass",
+            "step": "media"
+        },
+        {
+            "data": {
+                "adjustments": [
+                ],
+                "codec": "h264",
+                "connectMs": 0,
+                "dropped": 0,
+                "encoder": "NVIDIA NVENC H.264",
+                "endPhase": "idle",
+                "file1": {
+                    "bytes": 2097152,
+                    "path": "%USERPROFILE%\\AppData\\Local\\Temp\\spindle-studio-qa-stage2\\out\\stream\\local-1.flv"
+                },
+                "file2": {
+                    "bytes": 1323141,
+                    "path": "%USERPROFILE%\\AppData\\Local\\Temp\\spindle-studio-qa-stage2\\out\\stream\\local-2.flv"
+                },
+                "kbps": 2564,
+                "keyInLog": false,
+                "keyInSettings": false,
+                "loopbackTest": true,
+                "phases": [
+                    "validating",
+                    "connecting",
+                    "live",
+                    "reconnecting",
+                    "live",
+                    "stopping",
+                    "idle"
+                ],
+                "reconnectAttempts": 1,
+                "screenshotEnded": "s2-focus-stream-local-ended.png",
+                "screenshotLive": "s2-focus-stream-local-live.png",
+                "screenshotReconnecting": "s2-focus-stream-local-reconnecting.png",
+                "server": "rtmp://127.0.0.1:19350/live",
+                "size": "1280x720"
+            },
+            "detail": "Connecting → live → (listener killed) reconnecting → live → ended; both listener files written",
+            "ms": 14165,
+            "status": "pass",
+            "step": "stream-local"
+        },
+        {
+            "data": {
+                "bytes": 1034930,
+                "droppedFrames": 0,
+                "encoder": "NVIDIA NVENC AV1",
+                "path": "%USERPROFILE%\\AppData\\Local\\Temp\\spindle-studio-qa-stage2\\out\\recordings-av1\\Spindle 2026-12-13 05-05-42.mp4",
+                "preview": {
+                    "capture": "PrintWindow",
+                    "colourBuckets": 11,
+                    "height": 542,
+                    "meanLuma": 23.7,
+                    "stddevLuma": 37.2,
+                    "width": 775,
+                    "x": 517,
+                    "y": 142
+                },
+                "screenshot": "s2-focus-record-av1-active.png",
+                "tones": [
+                    {
+                        "hz": 440,
+                        "track": 1
+                    },
+                    {
+                        "hz": 1000,
+                        "track": 2
+                    },
+                    {
+                        "hz": 2500,
+                        "track": 3
+                    }
+                ],
+                "totalFrames": 591
+            },
+            "detail": "Recorded Spindle 2026-12-13 05-05-42.mp4 with NVIDIA NVENC AV1",
+            "ms": 11942,
+            "status": "pass",
+            "step": "record-av1"
+        },
+        {
+            "data": {
+                "bytes": 10111549,
+                "droppedFrames": 0,
+                "elapsedMs": 8052,
+                "encoder": "NVIDIA NVENC H.264",
+                "notice": "Recording saved: %USERPROFILE%\\AppData\\Local\\Temp\\spindle-studio-qa-stage2\\out\\recordings\\Spindle 2026-12-13 05-05-52.mp4",
+                "path": "%USERPROFILE%\\AppData\\Local\\Temp\\spindle-studio-qa-stage2\\out\\recordings\\Spindle 2026-12-13 05-05-52.mp4",
+                "phases": [
+                    "starting",
+                    "active",
+                    "stopping",
+                    "stopping",
+                    "inactive"
+                ],
+                "preview": {
+                    "capture": "PrintWindow",
+                    "colourBuckets": 3,
+                    "height": 542,
+                    "meanLuma": 28.2,
+                    "stddevLuma": 11.9,
+                    "width": 775,
+                    "x": 517,
+                    "y": 142
+                },
+                "screenshot": "s2-focus-recording-active.png",
+                "totalFrames": 466
+            },
+            "detail": "Recorded Spindle 2026-12-13 05-05-52.mp4 (10 MB)",
+            "ms": 8505,
+            "status": "pass",
+            "step": "record"
+        }
+    ],
+    "skipped": 0,
+    "tag": "s2-focus",
+    "totalMs": 43900,
+    "when": "2026-12-13T05:06:01"
+}
