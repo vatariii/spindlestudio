@@ -111,8 +111,8 @@ if ($Only.Count -gt 0) {
 }
 if (-not $ChecksOnly) {
 $steps = @('baseline', 'secrets', 'redaction', 'twitch', 'music', 'assets', 'filters', 'test-pattern', 'transitions', 'media', 'browser-source',
-	'stream-fail', 'stream-local', 'stream-vod', 'record-av1',
-	'scene-crud', 'scene-switch', 'audio', 'settings', 'record', 'error-path', 'migration', 'perf-sample', 'persist-write')
+	'golive-sheet', 'stream-fail', 'stream-local', 'stream-vod', 'record-av1',
+	'scene-crud', 'scene-switch', 'audio', 'settings', 'record', 'error-path', 'migration', 'perf-sample', 'maximized', 'persist-write')
 $codes += Invoke-Qa 's2-run1' $steps $cfg $out
 $codes += Invoke-Qa 's2-run2' @('baseline', 'persist-verify') $cfg $out
 }

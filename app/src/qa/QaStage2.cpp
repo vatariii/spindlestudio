@@ -17,6 +17,7 @@
 #include "core/SecretStore.hpp"
 #include "core/TestMedia.hpp"
 #include "ui/BroadcastPage.hpp"
+#include "ui/GoLiveDialog.hpp"
 #include "ui/MainWindow.hpp"
 #include "ui/OutputBar.hpp"
 #include "ui/SettingsPage.hpp"
@@ -28,6 +29,8 @@
 #include "twitch/TwitchSelfTest.hpp"
 #include "ui/twitch/ActivityPage.hpp"
 
+#include <QAbstractButton>
+#include <QApplication>
 #include <QDir>
 #include <QFile>
 #include <QImage>
@@ -35,7 +38,9 @@
 #include <QDateTime>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QLabel>
 #include <QLineEdit>
+#include <QPushButton>
 #include <QProcess>
 #include <QRandomGenerator>
 #include <QSaveFile>
@@ -1187,6 +1192,165 @@ void QaRunner::stepAssets()
 			  d)
 		   : fail(QStringLiteral("Assets check mismatch"), d);
 	});
+}
+
+// The Go Live sheet is the only way the UI starts a stream. This step opens
+// it and always cancels it: it never presses a start button and never calls
+// startStreaming. Checks: a stream key is required before the sheet is
+// offered; the key is never shown; the public and Twitch wording; Enhanced
+// Broadcasting is disclosed as not used; "Not now" is the default button and
+// the start button is never default; the stream stays idle throughout.
+// The custom server uses the reserved .invalid domain, and no Twitch key is
+// stored.
+void QaRunner::stepGoLiveSheet()
+{
+	BroadcastEngine *e = m_studio->engine();
+	if (!e->streamingAvailable()) {
+		fail(QStringLiteral("Streaming unavailable: ") + e->streamingUnavailableReason());
+		return;
+	}
+	const StreamConfig orig = m_studio->settings().profile().stream;
+	auto d = std::make_shared<QJsonObject>();
+	auto idleThroughout = std::make_shared<bool>(e->streamingStatus().phase == StreamPhase::Idle);
+	auto conn = std::make_shared<QMetaObject::Connection>(
+		connect(e, &BroadcastEngine::streamingStatusChanged, this, [idleThroughout](const StreamStatus &st) {
+			if (st.phase != StreamPhase::Idle)
+				*idleThroughout = false;
+		}));
+
+	// 1. Without a key the sheet is not offered.
+	StreamConfig s = orig;
+	s.service = QStringLiteral("custom");
+	s.server = QStringLiteral("rtmp://ingest.example.invalid/live");
+	m_studio->updateStreamConfig(s);
+	m_studio->removeStreamKey(QStringLiteral("custom"), nullptr);
+	QString reason;
+	(*d)[QStringLiteral("offeredWithoutKey")] = ui::GoLiveDialog::canOffer(m_studio, &reason);
+	(*d)[QStringLiteral("reasonWithoutKey")] = reason;
+
+	const QString key = throwawayKey(QStringLiteral("spindle-qa-sheet-"));
+	QString err;
+	if (!m_studio->setStreamKey(QStringLiteral("custom"), key, &err)) {
+		disconnect(*conn);
+		m_studio->updateStreamConfig(orig);
+		fail(QStringLiteral("Could not store the throwaway key: ") + err);
+		return;
+	}
+	(*d)[QStringLiteral("offeredWithKey")] = ui::GoLiveDialog::canOffer(m_studio, &reason);
+
+	// Opens the sheet, inspects it, screenshots it and cancels it.
+	auto inspect = [this, key](const QString &name) {
+		QJsonObject r;
+		auto *dlg = new ui::GoLiveDialog(m_studio, QString(), m_window);
+		dlg->setAttribute(Qt::WA_DeleteOnClose);
+		dlg->show();
+		QApplication::processEvents();
+		QStringList texts;
+		for (QLabel *l : dlg->findChildren<QLabel *>())
+			texts << l->text();
+		for (QAbstractButton *b : dlg->findChildren<QAbstractButton *>())
+			texts << b->text();
+		const QString all = texts.join(QLatin1Char('\n'));
+		r[QStringLiteral("keyShown")] = all.contains(key);
+		r[QStringLiteral("heading")] = texts.value(0);
+		r[QStringLiteral("public")] = all.contains(QLatin1String("public broadcast"));
+		r[QStringLiteral("enhancedBroadcastingDisclosed")] = all.contains(QLatin1String("Enhanced Broadcasting"));
+		r[QStringLiteral("keyRowSaysNotShown")] = all.contains(QLatin1String("(not shown)"));
+		bool startDefault = true, cancelDefault = false;
+		for (QPushButton *b : dlg->findChildren<QPushButton *>()) {
+			if (b->text() == QLatin1String("Not now"))
+				cancelDefault = b->isDefault();
+			else if (b->text().startsWith(QLatin1String("Go live")) || b->text().startsWith(QLatin1String("Start")))
+				startDefault = b->isDefault() || b->autoDefault();
+		}
+		r[QStringLiteral("startIsDefault")] = startDefault;
+		r[QStringLiteral("cancelIsDefault")] = cancelDefault;
+		r[QStringLiteral("screenshot")] = shot(dlg, name);
+		dlg->reject();
+		return r;
+	};
+
+	m_window->showPage(QStringLiteral("broadcast"));
+	after(600, [this, e, d, orig, key, conn, idleThroughout, inspect]() {
+		(*d)[QStringLiteral("custom")] = inspect(QStringLiteral("golive-sheet-custom"));
+		// 2. Twitch wording, inspected without storing a Twitch key.
+		StreamConfig t = orig;
+		t.service = QStringLiteral("twitch");
+		t.server = QStringLiteral("auto");
+		m_studio->updateStreamConfig(t);
+		QString twitchReason;
+		const bool twitchOffered = ui::GoLiveDialog::canOffer(m_studio, &twitchReason);
+		(*d)[QStringLiteral("twitchOfferedWithoutKey")] = twitchOffered;
+		after(400, [this, e, d, orig, key, conn, idleThroughout, inspect]() {
+			(*d)[QStringLiteral("twitch")] = inspect(QStringLiteral("golive-sheet-twitch"));
+			m_studio->removeStreamKey(QStringLiteral("custom"), nullptr);
+			m_studio->updateStreamConfig(orig);
+			after(500, [this, e, d, key, conn, idleThroughout]() {
+				disconnect(*conn);
+				const bool idleNow = e->streamingStatus().phase == StreamPhase::Idle;
+				(*d)[QStringLiteral("idleThroughout")] = *idleThroughout && idleNow;
+				(*d)[QStringLiteral("keyInLog")] = fileContains(log::currentLogFile(), key);
+				(*d)[QStringLiteral("keyInSettings")] = fileContains(paths::settingsFile(), key);
+				const QJsonObject c = d->value(QStringLiteral("custom")).toObject();
+				const QJsonObject tw = d->value(QStringLiteral("twitch")).toObject();
+				const bool ok = !d->value(QStringLiteral("offeredWithoutKey")).toBool() &&
+						d->value(QStringLiteral("offeredWithKey")).toBool() &&
+						!d->value(QStringLiteral("twitchOfferedWithoutKey")).toBool() &&
+						!c.value(QStringLiteral("keyShown")).toBool() &&
+						c.value(QStringLiteral("public")).toBool() &&
+						c.value(QStringLiteral("keyRowSaysNotShown")).toBool() &&
+						!c.value(QStringLiteral("startIsDefault")).toBool() &&
+						c.value(QStringLiteral("cancelIsDefault")).toBool() &&
+						tw.value(QStringLiteral("enhancedBroadcastingDisclosed")).toBool() &&
+						!tw.value(QStringLiteral("startIsDefault")).toBool() &&
+						d->value(QStringLiteral("idleThroughout")).toBool() &&
+						!d->value(QStringLiteral("keyInLog")).toBool() &&
+						!d->value(QStringLiteral("keyInSettings")).toBool();
+				ok ? pass(QStringLiteral("Go Live sheet: needs a key, never shows it, says it is public, "
+							 "discloses Enhanced Broadcasting as not used, defaults to \"Not now\"; "
+							 "cancelled, stream stayed idle"),
+					  *d)
+				   : fail(QStringLiteral("Go Live sheet check mismatch"), *d);
+			});
+		});
+	});
+}
+
+// The workspace maximised on the screen it is on (2560x1440 on the QA
+// machine): every main page is captured, then the window is restored. Music
+// is left out because it shows the real now-playing track.
+void QaRunner::stepMaximized()
+{
+	m_window->showMaximized();
+	auto pages = std::make_shared<QStringList>(QStringList{QStringLiteral("broadcast"), QStringLiteral("scenes"),
+							       QStringLiteral("audio"), QStringLiteral("assets"),
+							       QStringLiteral("activity"), QStringLiteral("settings")});
+	auto d = std::make_shared<QJsonObject>();
+	auto files = std::make_shared<QJsonArray>();
+	auto next = std::make_shared<std::function<void(int)>>();
+	*next = [this, pages, d, files, next](int i) {
+		if (i >= pages->size()) {
+			(*d)[QStringLiteral("screenshots")] = *files;
+			const QSize size = m_window->size();
+			(*d)[QStringLiteral("windowSize")] = QStringLiteral("%1x%2").arg(size.width()).arg(size.height());
+			(*d)[QStringLiteral("devicePixelRatio")] = m_window->devicePixelRatioF();
+			const bool large = size.width() >= 1920;
+			m_window->showNormal();
+			m_window->showPage(QStringLiteral("broadcast"));
+			large ? pass(QStringLiteral("%1 pages captured maximised at %2")
+					     .arg(files->size())
+					     .arg(d->value(QStringLiteral("windowSize")).toString()),
+				     *d)
+			      : fail(QStringLiteral("Window did not maximise to a large size"), *d);
+			return;
+		}
+		m_window->showPage(pages->at(i));
+		after(i == 0 ? 1500 : 700, [this, pages, files, next, i]() {
+			files->append(shot(m_window, QStringLiteral("max-") + pages->at(i)));
+			(*next)(i + 1);
+		});
+	};
+	after(800, [next]() { (*next)(0); });
 }
 
 } // namespace spindle::qa

@@ -242,6 +242,8 @@ void QaRunner::runNext()
 		{QStringLiteral("twitch"), &QaRunner::stepTwitch},
 		{QStringLiteral("music"), &QaRunner::stepMusic},
 		{QStringLiteral("assets"), &QaRunner::stepAssets},
+		{QStringLiteral("golive-sheet"), &QaRunner::stepGoLiveSheet},
+		{QStringLiteral("maximized"), &QaRunner::stepMaximized},
 	};
 	const auto fn = steps.value(m_current);
 	if (!fn) {
