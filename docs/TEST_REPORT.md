@@ -199,6 +199,42 @@ from them.
    `Videos\Spindle Studio`. QA onboarding now points it at the QA output folder, and after all
    runs that folder does not exist in the profile.
 
+## Build from a fresh clone (`develop`, 2026-12-12)
+
+The Stage 1 evidence above came from a build folder that an earlier full upstream build had already
+filled. To check that the documented steps work on their own, `develop` was cloned into a new
+folder and built with nothing reused except the verified dependency archives.
+
+**Method**
+
+1. `git clone --branch develop --recurse-submodules --shallow-submodules`. OBS Studio was fetched
+   from GitHub at `f2aa9ce` (33.0.3), with all nested submodules and a clean status.
+2. The four upstream archives were copied in from the earlier download, after each one was checked
+   against the SHA-256 pinned in upstream's `CMakePresets.json`. Upstream skips the download when
+   an archive is present, so this tests unpacking, configure and the build, not the download.
+3. `powershell -File scripts/build.ps1`, then `scripts/run-qa.ps1 -Scales "1.5"`.
+
+**What it found.** The first attempts failed, and each failure led to a fix on `develop`:
+
+| Attempt | Result | Cause and fix |
+| --- | --- | --- |
+| 1 | Built, but the exe would not start (`0xC0000135`, DLL not found) | The target built no plugins and copied no Qt or FFmpeg libraries. The target now builds them and bundles their libraries the way upstream does |
+| 2 | Started; the engine loaded no modules; QA hung on an error dialog | libobs 33 stops at the first module missing from its compiled-in list, so every enabled module must be on disk. The target now builds all of them, and the allowlist still decides what loads. In QA mode an engine failure now exits with code 2 instead of showing a dialog |
+| 3 | **Pass**, from a pristine tree (`git clean -xdff` in the clone and in every submodule) | — |
+
+**Final result (attempt 3)**
+
+| Check | Result |
+| --- | --- |
+| Configure and first build | Exit 0, no compiler errors, 4 min 55 s with `--parallel` |
+| Plugins on disk / loaded | 27 / 13. The 14 that are not allowlisted are skipped as "not on safe list"; libobs only reads their file headers and runs none of their code |
+| Full suite (`run1-100`) | **12 / 12**, including the performance check (minimum 60 fps, maximum render time 2.48 ms) |
+| Restart check / 150 % screenshots | 2 / 2 and 2 / 2 |
+| Recording | H.264 High, 1920×1080, 60/1, yuv420p, BT.709, limited range; AAC LC 48 kHz stereo. 10.08 s, all 605 frames decoded with exit 0, peak −19.9 dB. libobs logged no lagged frames and no encoder-lag repeats (it logs both only when non-zero) |
+
+This run's output stayed in the throwaway clone and is not committed, because its paths contain
+the local user folder. The committed evidence is still the Stage 1 run above.
+
 ## Top risks
 
 1. **Encoder contention.** NVENC is shared with other applications. Recordings stayed complete,
@@ -208,6 +244,8 @@ from them.
    (recipe above) before any efficiency number can be published.
 3. **In-process libobs.** A crashing plugin takes down the app, and each OBS Studio upgrade (libobs
    API, properties-view, win-capture hook logic) needs re-verification against the pinned tag.
+   The build also calls upstream's internal CMake helper `_bundle_dependencies()`, which can
+   change between tags. Configure stops with a clear message if it disappears.
 4. **Opaque preservation** is tested with one synthetic fixture. Nested scenes, groups containing
    unsupported sources, and item show/hide transitions of unknown types need more fixtures and real
    exports.

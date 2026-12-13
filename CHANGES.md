@@ -1,5 +1,38 @@
 # Changes
 
+## Unreleased (`develop`)
+
+### Build
+
+- **Fixed: a fresh clone did not produce a working app.** The Stage 1 build had worked only because
+  a full upstream build had already filled the output folder. Building from a fresh clone showed
+  three gaps:
+  - The `spindle-studio` target built no plugins, helper programs or renderer.
+  - It copied no third-party runtime libraries (Qt, FFmpeg, x264, …), so the exe could not start
+    (`0xC0000135`).
+  - libobs 33 stops loading plugins at the first one missing from its compiled-in list, so a run
+    folder with only the allowlisted plugins loaded nothing.
+
+  The target now mirrors upstream's own app target: it builds every enabled module and helper,
+  and bundles their libraries. The engine's allowlist still decides what is loaded.
+- **Fixed:** in `--qa` mode, an engine start failure opened a dialog, which left unattended runs
+  hanging. It now logs the error and exits with code 2.
+- `scripts/build.ps1` builds in parallel.
+- Verified from a pristine fresh clone of `develop`: clean build, full QA suite 12/12, and a
+  1080p60 recording checked with ffprobe. Details are in `docs/TEST_REPORT.md`.
+
+### Repository
+
+- `develop` branch for ongoing work; `main` is kept for approved stable releases.
+- Root `LICENSE` (GPL-2.0 text) and `NOTICE` (copyright, OBS Studio attribution, trademark note).
+  The headers of files adapted from OBS Studio now credit the upstream code.
+- `docs/DEPENDENCIES.md`: pinned upstream commit, package versions and SHA-256 checksums, and
+  toolchain versions.
+- `docs/BUILD.md`: exact toolchain install commands, branch choice and pin verification.
+- `CONTRIBUTING.md`: branch and review rules, licence headers, and what must never be committed.
+- A comprehensive `.gitignore` covering credentials, personal configurations, build output,
+  binaries and recordings.
+
 ## 0.1.0: Stage 1 broadcasting foundation (2026-12-12)
 
 This is the first local checkpoint. It is not a release: no installer, tag or binary is published.
