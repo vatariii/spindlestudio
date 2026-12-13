@@ -4,7 +4,7 @@
 
 | Item | Value |
 | --- | --- |
-| Spindle Studio | 0.1.0, "Stage 1 foundation", engine contract 1.2 |
+| Spindle Studio | 0.2.0, "Stage 2", engine contract 1.4 |
 | Upstream | OBS Studio **33.0.3**, commit `f2aa9ce69caa7239ef26660b5889de4f53d9880e` (git submodule `upstream/obs-studio`, unmodified) |
 | Prebuilt packages | obs-deps 2026-10-23, Qt 6.11.1, CEF 7871: downloaded and SHA-256-verified by the upstream configure |
 | Compiler | Visual Studio Build Tools 2026, MSVC **14.44**, Windows SDK **10.0.26100.0** |
@@ -78,7 +78,8 @@ and the app. The commands it runs are:
 cd upstream/obs-studio
 cmake --preset windows-x64 -B ../../build/x64 `
       -DCMAKE_PROJECT_INCLUDE=<repo>/cmake/spindle-inject.cmake `
-      -DENABLE_COMPAT_UPDATES=OFF -DENABLE_VIRTUALCAM=OFF
+      -DENABLE_COMPAT_UPDATES=OFF -DENABLE_VIRTUALCAM=OFF `
+      -DENABLE_SERVICE_UPDATES=OFF -DCOMPAT_URL=
 cd ../..
 cmake --build build/x64 --config RelWithDebInfo --target spindle-studio --parallel
 ```
@@ -96,6 +97,14 @@ Why these options:
   the Build Tools install used here. Spindle Studio does not use it.
 - `ENABLE_COMPAT_UPDATES=OFF`: skips OBS Studio's update-compatibility manifest download, which
   Spindle Studio does not use.
+- `ENABLE_SERVICE_UPDATES=OFF`: rtmp-services keeps the service list it was built with instead of
+  downloading OBS Studio's list from obsproject.com each time it loads.
+- `COMPAT_URL=` (empty): win-capture in 33.0.3 ignores `ENABLE_COMPAT_UPDATES` and requests its
+  game-capture compatibility list from this URL on every load. With no host in the URL, curl
+  rejects the request before any DNS lookup, and win-capture uses the list in its `data` folder.
+  The log shows one warning, `Remote update of URL "/v1/package.json" failed`, which is expected.
+  `scripts/build.ps1` configures an older build directory again once if its cache still holds
+  the upstream URL.
 
 After you **add a new source file**, the first build regenerates the project (the source list uses
 `CONFIGURE_DEPENDS`) and can link against the stale project. Run the build a second time.
@@ -111,6 +120,22 @@ preset and no Spindle options. For Stage 1 the unmodified tree was built first a
 33.0.3 was started in portable mode (`obs64.exe --portable`), so it used `rundir\...\config`
 instead of `%APPDATA%\obs-studio`.
 Spindle Studio was built after that from the same checkout.
+
+## Tonearm (optional, for the Music workspace overlay)
+
+Tonearm is a separate GPL-2.0-or-later project. Build it against this checkout's libobs and place
+it in Spindle Studio's own plugin folder:
+
+```powershell
+powershell -File scripts/build-tonearm.ps1 -TonearmSource "<path to tonearm-media checkout>"
+```
+
+The default source is `$env:TONEARM_SOURCE`, then `..\Tonearm Workspace\tonearm-media` next to
+this repository. The script builds out of tree in `build\tonearm` with the same compiler toolset,
+refuses to install if the Tonearm checkout changed during the build, and writes
+`spindle-plugins\64bit\tonearm.dll`, its data and `spindle-plugins\tonearm.json` (version,
+source commit, SHA-256). Without it, the Music page explains how to add the overlay and everything
+else works.
 
 ## Run
 
@@ -135,7 +160,21 @@ microphone capture stay off until you enable them. Recordings go to the folder c
 powershell -File scripts/run-qa.ps1 -OutRoot C:\SpindleQA -Scales "1.25,1.5" -Clean
 ```
 
-Runs the scripted QA (see [TEST_REPORT.md](TEST_REPORT.md)) against a copy of the synthetic OBS
-fixture, with isolated config folders, then a second launch to verify persistence, then
-screenshot runs at 125 % and 150 %. Results, screenshots and recordings are written under
-`-OutRoot`.
+Runs the Stage 1 scripted QA against a copy of the synthetic OBS fixture, with isolated config
+folders, then a second launch to verify persistence, then screenshot runs at 125 % and 150 %.
+Results, screenshots and recordings are written under `-OutRoot`.
+
+Stage 2 QA needs `ffmpeg.exe` and `ffprobe.exe` (on `PATH`, from WinGet's `Gyan.FFmpeg.Essentials`,
+or `-FFmpeg <path>`):
+
+```powershell
+powershell -File scripts/run-qa-stage2.ps1 -Clean [-BrowserFixture <local index.html>]
+powershell -File scripts/run-qa-stage2.ps1 -Only twitch,migration    # focused run
+powershell -File scripts/run-qa-stage2.ps1 -ChecksOnly               # ffprobe checks again
+```
+
+It generates its own media (alpha WebM, looping MP4, stinger), streams only to an ffmpeg listener
+on 127.0.0.1 that the app starts itself, uses an isolated config folder and Credential Manager
+namespace, and finishes with ffprobe checks of the stream files, the VOD track and the AV1
+recording (codec, size, frame rate, colour, one distinct tone per track). Nothing is sent to Twitch
+or any other service. The browser fixture URL is never written to logs or results.

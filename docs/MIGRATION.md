@@ -38,7 +38,12 @@ Select collections and confirm. For each one, `migration::importCollection()`:
 1. Copies the OBS file to Spindle Studio's `collections\<new name>.json`. It refuses, touching
    nothing, if that name exists.
 2. Hashes the source before and after (SHA-256) to prove the OBS file was not modified.
-3. Writes a manifest under `imports\` (source path and hash, destination and hash, time, id).
+3. Writes a manifest under `imports\` (source path and hash, destination and hash, time, id, and
+   how many web pages were held).
+4. **Holds remote web pages.** Every browser source whose URL is a web address (not a local file)
+   gets `about:blank` as its URL in the copy; the original URL is kept beside it in
+   `spindle_review_url`, with the host alone in `spindle_review_host`. Nothing from an imported
+   collection opens a web page before you have looked at it.
 
 Profiles are reported but **not** imported in Stage 1: Spindle Studio profiles are created by
 onboarding and edited in Settings. Encoder settings are never copied implicitly.
@@ -46,8 +51,7 @@ onboarding and edited in Settings. Encoder settings are never copied implicitly.
 ## 3. Opening an imported collection
 
 - **Unsupported data is preserved, not dropped.** libobs does not create sources of types it
-  doesn't have, such as `browser_source` while obs-browser is not loaded, or third-party plugin
-  sources. Spindle Studio therefore takes them out before loading and keeps them as JSON:
+  doesn't have, such as third-party plugin sources (or, in Stage 1, `browser_source`). Spindle Studio therefore takes them out before loading and keeps them as JSON:
   - unknown sources;
   - their scene items, with their original position in the scene;
   - unknown filters on any source, such as a VST filter on the microphone;
@@ -59,6 +63,16 @@ onboarding and edited in Settings. Encoder settings are never copied implicitly.
 - Device-bound sources load. If the device is missing, the source is inactive until you pick a
   device in its properties.
 
+### Reviewing held web pages
+
+Select a held browser source: the Inspector shows **Web page held for review** with the host it
+points to. **Load this page…** asks once more (the page will run scripts and can play audio, as it
+did in OBS) and then restores the URL. Until then the source is blank and makes no request. The
+URL itself is never written to the log, diagnostics or QA output.
+
+Page-control permissions are capped at read-only in Spindle Studio, whatever the imported
+setting says (see [ARCHITECTURE.md](ARCHITECTURE.md)).
+
 ## 4. Rollback
 
 Every import appears under **Previous imports**. Rolling back moves the imported collection to
@@ -69,8 +83,9 @@ back. Rollback is refused while that collection is open.
 
 `tests/fixtures/obs-config/` is a synthetic OBS Studio config (no real data). It includes:
 
-- a collection with a group, a colour source, an image that exists and images and media that
-  don't;
+- a collection with a group, a scene nested in another scene, a colour source, an image that
+  exists and images and media that don't;
+- an unknown filter on a source inside the group;
 - a slideshow, a `browser_source` with a fake token in its URL, and an unknown plugin source;
 - a webcam, game capture, and global desktop and mic devices with fake device ids;
 - a noise-suppression filter and a VST filter on the mic;
@@ -86,9 +101,13 @@ The QA `migration` step (on a copy of the fixture) checks:
 - after opening and saving the copy, the "Intro" scene again contains "Fixture overlay" (browser
   source) and "Fixture plugin widget" (unknown plugin) in their original order, and the mic again
   has `vst_filter`;
+- the copy holds exactly one web page (the fixture overlay): it is blank after opening, its host
+  is shown, and allowing it restores the original URL;
+- the nested scene, the group and the unknown filter inside the group survive the save;
+- the fake-secret marker never appears in the log;
 - switching back gives the original collection with identical names and UUIDs, and the same
-  number of saved sources;
+  number of saved sources (A → B → A);
 - rollback moves the file away and the history records it.
 
-Real OBS exports from a user were **not** used in Stage 1 testing. Point the dialog at an exported
+Real OBS exports from a user were **not** used in Stage 1 or Stage 2 testing. Point the dialog at an exported
 copy of your OBS config folder to try one. Nothing in it is changed.

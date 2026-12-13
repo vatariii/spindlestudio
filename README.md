@@ -1,38 +1,57 @@
 # Spindle Studio
 
 A local-first, native Windows broadcaster built on **libobs** (the engine of OBS Studio), with its own
-C++/Qt 6 workspace. This repository is **Stage 1: the broadcasting foundation**. It is a working
-local recorder and scene editor, not a production broadcaster yet.
+C++/Qt 6 workspace. This branch carries **Stage 2: broadcasting, connected services and music**. It
+is in review. It is not a production replacement for OBS Studio yet.
 
 > Spindle Studio is not affiliated with or endorsed by the OBS Project, Twitch or Apple.
 > It is free software under GPL-2.0-or-later ([LICENSE](LICENSE)), built on OBS Studio
 > ([NOTICE](NOTICE)).
 
-![Broadcast workspace](docs/screenshots/broadcast-100.png)
+![Broadcast workspace](docs/screenshots/stage2/broadcast-100.png)
 
-## What Stage 1 includes
+## What works today
 
-Which of these are tested, and how: [docs/TEST_REPORT.md](docs/TEST_REPORT.md).
+Each item's test status, and what is still blocked: [docs/TEST_REPORT.md](docs/TEST_REPORT.md).
 
-- Native program preview (libobs display) with Fit / 50 / 100 / 200 % zoom and safe-area guides
-  drawn only in the preview, never in the output.
-- Scenes: create, rename, duplicate, reorder, switch, delete (with confirmation).
-- Sources: colour, image, slideshow, media, text, display / window / game capture, video and audio
-  devices, application audio. Visibility, lock, order, transform, crop and properties change real
-  engine state.
-- Audio: live peak meters, mute, volume, monitoring with a feedback-loop guard, per-source track
-  routing and a track plan (Live mix, VOD-safe, Mic, Game, Music, Alerts).
-- Local recording (Hybrid MP4 by default, hardware encoder first), with pending, active and error
-  states, and a real performance strip (fps, render time, lagged and skipped frames, CPU, memory, disk).
-- Settings: base and output resolution, FPS, colour format, space and range, recording folder,
-  format, encoder and explicit encoder options; global audio and monitoring devices on the Audio
-  page. Nothing is changed silently.
-- Onboarding creates an isolated test profile and test scenes. It never touches OBS Studio.
-- OBS Studio migration: read-only discovery report, then import of copies with manifest, opaque
-  preservation of unsupported data, and rollback.
+**Broadcasting**
 
-Not in Stage 1: streaming / Go Live (shown as unavailable), Twitch, chat, alerts, music, automation,
-assets and insights. These pages are labelled as planned and show no fake data.
+- Native program preview with zoom and safe-area guides drawn only in the preview.
+- Scenes, sources, transforms, visibility, lock and order change real engine state.
+- Streaming to any RTMP or RTMPS server, with a state machine: the transport shows *Live* only after
+  the output reports it has started. Going live always passes a confirmation sheet; the stream key
+  stays hidden there and is stored only in the Windows Credential Manager. Nothing starts a stream
+  on its own.
+- Automatic reconnect, a separate Twitch VOD audio track, and a local test mode for checking the
+  pipeline without going public.
+- The studio recording preset: 1440p60 NVENC AV1, CQP 18, Hybrid MP4, Rec. 709 limited, with
+  tracks 1 (live mix), 2 (VOD-safe) and 3 (microphone). Streaming uses NVENC H.264.
+- Sources: browser (obs-browser), media with alpha, colour, image, text, capture, devices and
+  application audio. Transitions: cut, fade, swipe, slide, fade to colour, luma wipe and stinger.
+
+**Audio**
+
+- dBFS meters with peak hold and a clip latch.
+- Per-source filter chains: noise suppression (RNNoise), gate/expander, EQ, compressor, limiter,
+  gain.
+- Six named tracks with per-source routing.
+
+**Connected services**
+
+- Twitch sign-in with the device flow and a public Client ID (no client secret). Tokens live only
+  in the Credential Manager. EventSub with de-duplication, a bounded queue and backoff feeds the
+  Activity page. Everything runs inside the app; nothing listens on a port.
+- Music workspace: now playing from Windows media sessions, the Spindle request queue (read-only),
+  and Tonearm as a native source when its plugin is built.
+- Assets workspace for local media, with metadata read in the background.
+- Diagnostics export with secrets, user paths and URL paths removed.
+
+**Migration from OBS Studio**
+
+- Read-only discovery, then import of copies with a manifest and rollback. Unsupported data is
+  carried through untouched. Imported web pages are held until you allow each one.
+
+Chat, Alerts, Automation and Insights are labelled as upcoming stages and show no fake data.
 
 ## Build and run
 
@@ -46,9 +65,19 @@ cd build\x64\rundir\RelWithDebInfo\bin\64bit
 .\spindle-studio.exe --config-dir "$env:TEMP\spindle-try"
 ```
 
-Pinned versions and checksums: [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md). The unmodified
-upstream build and troubleshooting: [docs/BUILD.md](docs/BUILD.md).
-Scripted QA: `powershell -File scripts/run-qa.ps1 -Scales "1.25,1.5"`.
+Tonearm is optional and built separately with `scripts/build-tonearm.ps1` (see
+[docs/BUILD.md](docs/BUILD.md)). Pinned versions and checksums:
+[docs/DEPENDENCIES.md](docs/DEPENDENCIES.md).
+
+Scripted QA: `powershell -File scripts/run-qa-stage2.ps1 -Clean`. Its streaming steps connect only
+to a local ffmpeg RTMP listener.
+
+## Using it next to OBS Studio
+
+Spindle Studio keeps its own configuration folder and never writes to OBS Studio's folders, its
+installation, its graphics hook or its stream keys. To go back to OBS Studio, close Spindle Studio
+and open OBS Studio as usual; nothing needs to be undone. [docs/MIGRATION.md](docs/MIGRATION.md)
+explains what an import copies and how to roll it back.
 
 ## Branches and releases
 
@@ -65,13 +94,14 @@ reviewed and approved. Rules for changes, including what must never be committed
 
 | Document | Contents |
 | --- | --- |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Engine contract, threading, data ownership, safety boundaries |
-| [docs/BUILD.md](docs/BUILD.md) | Toolchain install, sources, build and run commands |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Engine contract, streaming state machine, connected services, safety boundaries |
+| [docs/BUILD.md](docs/BUILD.md) | Toolchain install, sources, build and run commands, Tonearm, QA |
 | [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md) | Pinned upstream commit, package checksums, toolchain versions |
-| [docs/MIGRATION.md](docs/MIGRATION.md) | OBS Studio discovery, import, preservation and rollback |
-| [docs/TEST_REPORT.md](docs/TEST_REPORT.md) | Feature status, QA evidence, measurements, risks |
-| [docs/ROADMAP.md](docs/ROADMAP.md) | Next stages and service boundaries |
-| [CHANGES.md](CHANGES.md) | Change summary for this stage |
+| [docs/MIGRATION.md](docs/MIGRATION.md) | OBS Studio discovery, import, held web pages, preservation and rollback |
+| [docs/TEST_REPORT.md](docs/TEST_REPORT.md) | Stage 2 status matrix, QA evidence, measurements, review checklist |
+| [docs/TEST_REPORT_STAGE1.md](docs/TEST_REPORT_STAGE1.md) | The Stage 1 report, kept for reference |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | What is open, and the next stages |
+| [CHANGES.md](CHANGES.md) | Change summary per stage |
 | [LICENSE](LICENSE), [NOTICE](NOTICE) | GPL-2.0 text; copyright and OBS Studio attribution |
 | [LICENSES/THIRD_PARTY.md](LICENSES/THIRD_PARTY.md) | Third-party libraries and their licences |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Branches, review, and what must never be committed |

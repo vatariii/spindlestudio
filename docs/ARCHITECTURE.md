@@ -1,114 +1,138 @@
-# Spindle Studio architecture (Stage 1)
+# Spindle Studio architecture (Stage 2)
 
 ## Shape
 
 ```
 spindle-studio.exe (C++20, Qt 6, Windows)
-├─ ui/          workspace: sidebar, Broadcast, Scenes, Audio, Settings, planned-module pages,
-│               inspector, mixer, output bar, performance strip, dialogs
-├─ app/         Studio (application state: settings, profiles, collections, save debounce),
-│               Onboarding (test profile + generated test scenes)
-├─ engine/      BroadcastEngine contract 1.2 (typed, versioned)  ◄── the only door to the engine
-│   └─ ObsEngine   in-process libobs 33.0.3 adapter: preview display, scenes, sources,
-│                  audio meters, recording output, collection load/save
-├─ migration/   read-only OBS Studio discovery, import of copies, manifests, rollback
-├─ core/        paths, bounded logging, settings storage, locally generated test media
-└─ qa/          scripted QA runner (--qa), drives the same Studio/engine/page entry points
+├─ ui/          workspace: sidebar, Broadcast, Scenes, Audio, Music, Assets, Activity, Settings,
+│               upcoming-stage pages, inspector, mixer + filter chains, transport (output bar),
+│               Go Live sheet, performance strip, dialogs
+│  ├─ music/    Music page (now playing, Spindle queue, Tonearm overlay, routing notes)
+│  ├─ assets/   Assets page (library, metadata, usage, relink)
+│  └─ twitch/   Settings › Connections account panel, Activity page
+├─ app/         Studio (settings, profiles, collections, stream keys, streaming workflow,
+│               held imported web pages), Onboarding, Diagnostics (sanitised export)
+├─ engine/      BroadcastEngine contract 1.4 (typed, versioned)  ◄── the only door to the engine
+│   └─ ObsEngine   in-process libobs 33.0.3 adapter: preview, scenes, sources, filters,
+│                  meters, recording and streaming outputs, collection load/save
+├─ twitch/      TwitchBroker: device sign-in, token store, Helix calls, EventSub client
+├─ music/       NowPlayingService (Windows media sessions), SpindleQueue (read-only SQLite)
+├─ assets/      AssetLibrary (index, hashes, licence notes, usage), MetadataWorker
+├─ migration/   read-only OBS Studio discovery, import of copies, held web pages, rollback
+├─ core/        paths, redacting log, settings, Credential Manager store, process metrics,
+│               generated test media
+└─ qa/          scripted QA runner (--qa) driving the same Studio/engine/page entry points
 ```
 
 The upstream OBS Studio checkout (`upstream/obs-studio`, tag 33.0.3) is **not modified**. Spindle
 Studio is added to the upstream CMake project from outside through `CMAKE_PROJECT_INCLUDE`
-(`cmake/spindle-inject.cmake`). A wrapper for `message_configuration()` in `cmake/hook/` calls
-`add_subdirectory(app)` once `OBS::libobs` and the `obs-studio` target exist. The app therefore
-links the exact libobs, Qt 6 and properties-view built from the pinned tag, and the upstream OBS
-Studio frontend still builds and runs on its own. The fallback (an obs-websocket shell over
-localhost) was not needed.
+(`cmake/spindle-inject.cmake`), so the app links the exact libobs, Qt 6 and properties-view built
+from the pinned tag. Stage 2 adds Qt Network (TLS through the Schannel backend) and turns the
+rtmp-services update check off (`ENABLE_SERVICE_UPDATES=OFF`), so loading that module makes no
+network request. Upstream win-capture ignores `ENABLE_COMPAT_UPDATES=OFF` and requests its
+compatibility list on every load, so the build also sets an empty `COMPAT_URL`: the request
+fails inside curl before any DNS lookup and the bundled list is used. With the default
+configuration a launch opens no network connection; Twitch traffic starts only after the owner
+signs in, and a stream only after a confirmed Go Live.
 
 ## Engine contract
 
 `app/src/engine/BroadcastEngine.hpp` and `EngineTypes.hpp` define the boundary between the
-workspace and any engine adapter:
+workspace and any engine adapter.
 
-- **Versioned.** Contract major 1, minor 2 (`kContractMajor/kContractMinor`). 1.1 added
-  `registeredTypeIds()`, 1.2 added `preservedData()`. Minor versions only add.
-- **Typed.** Plain value types (`SceneInfo`, `SceneItemInfo`, `ItemTransform`, `AudioChannelInfo`,
-  `OutputStatus`, `EngineStats`, `MissingAsset`, `PreservedData`, ...). The UI never sees `obs_*`
-  pointers. Sources, scenes and items are addressed by UUID and item id.
+- **Versioned.** Contract 1.4. 1.1 added `registeredTypeIds()`, 1.2 `preservedData()`, 1.3
+  streaming (`StreamConfig`, `StreamStatus`, `StreamPhase`), 1.4 filters and source settings.
+  Minor versions only add.
+- **Typed.** Plain value types; the UI never sees `obs_*` pointers. Sources, scenes and items are
+  addressed by UUID and item id.
 - **Thread rule.** Every method is called on the Qt main thread and every signal is emitted on it.
-  The adapter marshals libobs callbacks (signal handlers, output events, volmeter callbacks) to
-  the main thread.
-- **Non-blocking.** No method waits on network or the render, audio or encoder threads. Starting
-  and stopping a recording is asynchronous (`OutputPhase`: Inactive → Starting → Active →
-  Stopping → Inactive / Failed), and the UI shows each phase.
-- **Engine-specific editors** (source properties, encoder options) are hosted through
-  `SettingsEditor` and `ObsPropertiesDialog` (upstream properties-view). Only explicitly changed
-  encoder options are stored. Nothing is silently defaulted or rewritten.
+  libobs callbacks (signals, output events, volmeters) are marshalled to the main thread.
+- **Non-blocking.** No method waits on the network or on the render, audio or encoder threads.
+
+### Streaming state machine
+
+`StreamPhase`: Idle → Validating → Connecting → **Live** → (Reconnecting ⇄ Live) → Stopping → Idle,
+or → Failed. **Live is set only when libobs reports that the output started**, never when the
+button is pressed. Reconnecting happens only after a disconnect while Live; every other stop code
+is a failure with a plain-language reason. Nothing starts a stream except a confirmed user action
+in the Go Live sheet (destination, encoder, bitrate, resolution, tracks; the key is never shown).
+A stream to 127.0.0.1 is labelled **LOCAL TEST**. Stream keys live in the Windows Credential
+Manager (`stream/twitch`, `stream/custom`) and are registered with the log redactor while in use.
+
+Twitch **Enhanced Broadcasting** (multiple encodes with platform-chosen settings) lives in OBS
+Studio's frontend, behind an interface Spindle Studio cannot use without that frontend. It is
+therefore **not offered**, and Settings › Stream says so. The Twitch VOD track uses libobs'
+multitrack RTMP output (track 2 by default).
+
+### Recording preset
+
+Settings › Output offers the studio preset as one confirmed action: canvas 2560×1440 at 60 fps,
+NV12, Rec. 709, limited range; recording NVENC AV1, CQP 18, preset P5, quarter-resolution
+multipass, look-ahead off, adaptive quantisation on, Hybrid MP4, tracks 1–3; streaming NVENC H.264
+at 6000 kbps scaled to 1920×1080. It refuses, and says why, if the NVENC encoders are missing.
 
 ## Real-time paths
 
-- **No routine GPU readback.** The preview is a libobs display (`obs_display`) drawing the
-  program into a native child window; guides (selection, safe areas) are drawn into that display
-  only, never into the program texture. QA screenshots use `PrintWindow` on the window, outside the
-  render pipeline.
-- **Meters** (`ObsAudioMeter`): the libobs volmeter callback runs on the audio thread and only
-  stores atomics. The mixer polls them at 30 Hz (10 Hz in low-impact mode). Nothing allocates or
-  locks on the audio thread.
-- **Bounded, coalesced events.** Scene-item, transform and audio-state changes from libobs threads
-  are coalesced per key (`m_pendingItemRefresh`, `m_pendingTransform`, `m_pendingAudio`), so a
-  burst becomes one UI refresh and the queue can't grow without limit.
-- **Bounded logs.** At most 10 files of 32 MB each. Collection saves are debounced (1.5 s) and
-  written atomically (`obs_data_save_json_safe` with a `.bak`, retried on sharing violations).
-- **Performance strip** shows only engine data: active fps, average render time, lagged frames
-  (render), skipped frames (encoder lag), process CPU, resident memory, free disk on the recording
-  volume, base → output resolution.
+- **No routine GPU readback.** The preview is a libobs display; guides are drawn only into it.
+  QA screenshots use `PrintWindow`.
+- **Meters:** the volmeter callback stores atomics; the mixer polls at 30 Hz (10 Hz in low-impact
+  mode), holds peaks and latches clipping (≥ −0.5 dBFS) for 3 s.
+- **Bounded, coalesced events** from libobs threads; bounded logs (10 files × 32 MB); debounced,
+  atomic collection saves.
+- **Performance strip:** fps, render time, lagged and skipped frames, and CPU and memory for the
+  whole process family (Spindle Studio plus its browser helpers), with a per-process tooltip.
+  GPU load is not measured.
+
+## Connected services
+
+| Service | Stage 2 shape |
+| --- | --- |
+| Twitch broker | **In process** (`twitch/TwitchBroker`). There is no IPC, listener or local server, so nothing outside the process can talk to it. OAuth device code flow with a **public** Client ID that the user registers: no client secret exists anywhere. Tokens are kept only in the Windows Credential Manager (`twitch/oauth`), validated at start and hourly, refreshed about 5 minutes before expiry, and revoked on sign-out. Scopes are requested per feature group the user ticks. |
+| EventSub | TLS WebSocket to `wss://eventsub.wss.twitch.tv/ws`, written on `QSslSocket`. Message-id de-duplication (last 1000), a 10-minute age check, keepalive timeout, `session_reconnect`, exponential backoff (1 s … 60 s, ±20 % jitter), a bounded queue of 500 with a drop counter, and revocation handling. Events feed Activity, which keeps the last 200 in memory only. |
+| Now playing | `music/NowPlayingService` reads Windows media sessions (GSMTC) on its own thread. Play/pause/next/previous are sent only when the user clicks them. |
+| Spindle | `music/SpindleQueue` opens Spindle's `requests.db` **read-only** on a worker thread while the Music page is visible. Spindle stays the only writer: Spindle Studio never sends chat replies, skips tracks or changes the queue. |
+| Tonearm | Built from its own repository by `scripts/build-tonearm.ps1` into `spindle-plugins\` beside `bin\`, and loaded as a native libobs module (the `tonearm_now_playing` source) only because its name is on Spindle Studio's plugin allowlist. Never loaded from OBS Studio's plugin folders. |
+| Assets | A local index of files the user adds: content hash, size, type, dimensions or duration, licence note, and usage across collections. Files are referenced in place, never moved or uploaded. |
 
 ## Collections and data ownership
 
-- Spindle Studio state lives in `%APPDATA%\Vatari\Spindle Studio` (or `--config-dir`):
-  `settings.json` (workspace, profiles, schema version 1), `collections\*.json`, `logs\`,
-  `imports\` (migration manifests), `media\` (generated test card and tone).
-- `%APPDATA%\obs-studio` is only ever **read** by migration discovery. QA verifies this by hash.
-- **Unsupported data is carried through, not dropped.** libobs refuses to create sources of
-  unregistered types, so on load `stripUnavailable()` removes unknown sources, their scene items,
-  unknown filters and unknown global devices from the data. It keeps them as JSON with their
-  owner and original index. On save, `restoreUnavailable()` puts them back in place. The UI lists
-  them as "kept unchanged, not loaded" (contract 1.2 `preservedData()`).
-- **Switching collections** follows OBS Studio's `ClearSceneData` sequence: release engine
-  references, remove all sources, pump posted events, wait for libobs' destroy queue, then verify
-  that nothing is left. If something is still alive (a leaked reference), loading and saving are
-  locked until restart, so a half-cleared state can never overwrite a collection file. A
-  switch is refused if the current collection can't be saved first.
+- State lives in `%APPDATA%\Vatari\Spindle Studio` (or `--config-dir`): `settings.json`,
+  `collections\`, `logs\`, `imports\`, `media\` and the asset index. Secrets are never stored
+  there.
+- `%APPDATA%\obs-studio`, `%ProgramData%\obs-studio-hook` and the OBS Studio install are only ever
+  **read**. QA hashes them before and after.
+- **Unsupported data is carried through.** Unknown sources, items, filters and devices are kept as
+  JSON and written back in place on save (contract 1.2 `preservedData()`).
+- **Imported web pages are held.** A browser source imported from OBS keeps its remote URL in
+  `spindle_review_url` and shows `about:blank` until the user chooses *Load this page…* in the
+  Inspector. Local HTML files are not held.
+- **Switching collections** follows OBS Studio's `ClearSceneData` sequence and fails closed if a
+  source leaks.
 
 ## Modules and capture safety
 
-Only an allowlist of core modules is loaded: image-source, obs-ffmpeg, obs-nvenc, obs-x264,
+Core modules loaded from the allowlist: image-source, obs-ffmpeg, obs-nvenc, obs-x264,
 obs-outputs, obs-filters, obs-transitions, win-dshow, win-wasapi, obs-text, text-freetype2,
-nv-filters. Modules that need the OBS Studio frontend, open network listeners (obs-websocket,
-obs-browser) or are outside Stage 1 are not loaded. They are still built and present on disk,
-because libobs 33 stops loading at the first module missing from its compiled-in list. libobs
-skips them as "not on safe list" without running their code. `win-capture` is loaded only when its
-graphics-hook installer is a guaranteed no-op. On load it copies hook DLLs into
-`%ProgramData%\obs-studio-hook`, which belongs to the user's OBS Studio install, so it is loaded
-only if the files there already exist and are at least as new, and never when elevated.
+nv-filters, **rtmp-services** and **obs-browser**. Optional Spindle plugins, from
+`spindle-plugins\` only: **tonearm**. Everything else upstream builds (obs-websocket, obs-webrtc,
+frontend-tools, scripting, vst, decklink, aja, vlc) is skipped by libobs as "not on safe list"
+without running its code.
 
-## Safety boundaries in Stage 1
+- **obs-browser** runs CEF helpers as child processes, with its cache in Spindle Studio's own
+  module config folder. Without OBS Studio's frontend, page-control levels above 1 can crash the
+  host, so the level is clamped to 1 (read-only) on create and on every update.
+- **win-capture** is loaded only when its graphics-hook installer is a guaranteed no-op (the files
+  in `%ProgramData%\obs-studio-hook` already exist and are at least as new), and never when
+  elevated. Spindle Studio does not bypass anti-cheat or protected capture.
 
-- No streaming output exists. Go Live is a disabled control labelled Stage 2.
-- No accounts, OAuth, tokens or stream keys are read, stored or logged. Migration never opens
-  `service.json`, reads only allow-listed profile keys, and skips any key that looks sensitive.
-- No network listeners. No browser sources, no HTML or script execution, no shell actions.
-- Monitoring of desktop or application audio captures is refused (feedback loop).
-- Destructive actions (delete scene, remove source, remove collection, rollback) ask first.
+## Safety boundaries in Stage 2
 
-## Future service boundaries (design only, nothing implemented)
-
-| Service | Boundary |
-| --- | --- |
-| Twitch broker | Separate process. OAuth device-code or PKCE (no embedded client secret), tokens only in Windows Credential Manager, EventSub over WebSocket. Talks to the app over authenticated loopback IPC (named pipe with an ACL or loopback socket with a per-session token and origin check). Never puts tokens in overlay URLs or logs. |
-| Event bus | Typed, versioned events (`chat.message`, `channel.points.redeem`, `stream.state`, ...). Bounded queues with drop counters, never on the render or audio threads. |
-| Storage | SQLite for history, analytics and automation state. Secrets never stored there. |
-| Automation Studio / Kerlo Bot | Rules over the event bus with an explicit action allowlist. No arbitrary shell actions by default. Broadcaster-affecting actions (scene switch while live, stop stream) need explicit consent per rule. Channel-points rules map redemptions to allowlisted actions. |
-| Overlays (Liquid Glass Messages, Enchantments) | Rendered from typed data, not from chat-supplied HTML. If a browser surface is used, it is a sandboxed local page with a strict CSP, a per-session token not in the URL, and no wildcard privileged `postMessage`. |
-| Tonearm, Spindle (music) | Stay independent releases and integrate through the event bus and documented IPC, not linked into this process. |
-| Plugin API | libobs plugins plus a narrower Spindle plugin contract, versioned like `BroadcastEngine`. |
-| Insights | Reads only measured data (engine stats, output stats, event history). |
+- No stream starts without a confirmed Go Live. QA streams only to an ffmpeg listener on
+  127.0.0.1, with throwaway keys in an isolated credential namespace.
+- No secrets in settings, SQLite, logs, screenshots, Git or overlay URLs. The log redacts
+  registered secrets and key-, token- and bearer-shaped values; the diagnostics export also strips
+  URL paths, the home folder and the account name.
+- No network listeners and no arbitrary shell actions. Twitch channel settings and rewards are
+  never changed.
+- Destructive actions ask first. Monitoring of desktop or application capture is refused
+  (feedback loop).

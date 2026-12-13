@@ -26,6 +26,13 @@ identify the upstream code and file formats that Spindle Studio builds on and im
 The OBS Studio submodule is unmodified. Spindle Studio adds its application through a CMake
 project include (`cmake/spindle-inject.cmake`) instead of patching upstream files.
 
+## Separate projects Spindle Studio builds against or reads
+
+| Project | Licence | Relationship |
+| --- | --- | --- |
+| Tonearm | GPL-2.0-or-later | Built from its own repository by `scripts/build-tonearm.ps1` and loaded as a libobs module from `spindle-plugins\`. Not vendored; its licence files travel with the built module |
+| Spindle | the Spindle project's own licence | Its request database is read read-only. No Spindle code is included |
+
 ## Libraries in a Windows build
 
 The OBS Project's prebuilt dependency packages (`obs-deps 2026-10-23`, `obs-deps-qt6 2026-10-23`)

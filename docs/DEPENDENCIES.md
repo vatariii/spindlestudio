@@ -83,14 +83,33 @@ skips every other module as "not on safe list" without running any of its code.
 - `image-source`, `obs-ffmpeg`, `obs-nvenc`, `obs-x264`, `obs-outputs`, `obs-filters`,
   `obs-transitions`
 - `win-dshow`, `win-wasapi`, `obs-text`, `text-freetype2`, `nv-filters`
-- `win-capture`, only when the shared game-capture hook check passes
+- `rtmp-services` (Stage 2; built with `ENABLE_SERVICE_UPDATES=OFF`, so no update request) and
+  `obs-browser` (Stage 2; CEF 7871, page-control level clamped to read-only)
+- `win-capture`, only when the shared game-capture hook check passes. Built with an empty
+  `COMPAT_URL`, because OBS Studio 33.0.3's win-capture ignores `ENABLE_COMPAT_UPDATES=OFF` and
+  would otherwise fetch its compatibility list from obsproject.com on every load. It uses the list
+  bundled in its `data` folder.
+- Optional, from Spindle Studio's own `spindle-plugins\` folder only: `tonearm` (built by
+  `scripts/build-tonearm.ps1`; see below)
 - Renderer: `libobs-d3d11`. Helper programs: `obs-ffmpeg-mux`, `obs-nvenc-test`, `obs-x264-test`,
   `obs-amf-test`, and the 32- and 64-bit `graphics-hook`, `get-graphics-offsets` and
   `inject-helper`
 
-Never loaded: `obs-browser`, `obs-websocket`, `obs-webrtc`, `rtmp-services`, `obs-vst`,
-`frontend-tools`, `obs-scripting`, `decklink`, `aja`, `vlc-video` and the remaining upstream
-plugins.
+Never loaded: `obs-websocket`, `obs-webrtc`, `obs-vst`, `frontend-tools`, `obs-scripting`,
+`decklink`, `aja`, `vlc-video` and the remaining upstream plugins.
+
+## Stage 2 additions
+
+| Dependency | Version | Licence | How it is used |
+| --- | --- | --- | --- |
+| Qt Network (from obs-deps-qt6) | 6.11.1 | as Qt above | HTTPS to `id.twitch.tv` and `api.twitch.tv`; TLS through Qt's Schannel backend plugin, which the build copies |
+| Tonearm | 0.4.2, built from the owner's checkout (the commit is recorded in `spindle-plugins\tonearm.json`) | GPL-2.0-or-later | Separate project, not vendored. `scripts/build-tonearm.ps1` builds it against this libobs; its `LICENSE` and `NOTICE.md` are copied next to its data |
+| Windows Runtime (`windowsapp`) | Windows SDK 10.0.26100.0 | system library | Windows media session (now playing) through C++/WinRT headers from the SDK |
+| SQLite (`winsqlite3`) | the copy that ships with Windows | system library (public domain) | Reading Spindle's `requests.db` read-only |
+| Windows Credential Manager (`advapi32`) | system | system library | Stream keys and Twitch tokens |
+
+No new third-party source code is vendored in Stage 2. The QA script uses FFmpeg and ffprobe from
+the machine (`Gyan.FFmpeg.Essentials` via WinGet); they are test tools, not part of the build.
 
 Keeping unused plugins off disk entirely would mean configuring upstream with them disabled
 (`ENABLE_BROWSER=OFF` and similar). That changes the compiled-in module list, so it is planned as

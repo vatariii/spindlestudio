@@ -1,6 +1,86 @@
 # Changes
 
-## Unreleased (`develop`)
+## 0.2.0: Stage 2 broadcasting, connected services and music (`develop`, in review)
+
+Not a release: no installer, tag or binary is published. Test status for every item, and what is
+still blocked, is in [docs/TEST_REPORT.md](docs/TEST_REPORT.md).
+
+### Streaming and recording (`app/src/engine`)
+
+- Engine contract 1.4. Streaming to RTMP/RTMPS with a state machine (idle, validating, connecting,
+  live, reconnecting, stopping, failed). The transport shows *Live* only after the output reports
+  it has started.
+- A Go Live sheet confirms every stream. The key is never shown there and is stored only in the
+  Windows Credential Manager. A local test mode streams to a listener on this computer only.
+- Automatic reconnect with a set number of retries; a Twitch VOD track; NVENC H.264 for streaming.
+- The studio recording preset: 1440p60 NV12 Rec. 709 limited, NVENC AV1 CQP 18, P5, quarter-resolution
+  multipass, look-ahead off, AQ on, Hybrid MP4, tracks 1–3.
+- Filter chains: noise suppression (RNNoise), gate/expander, EQ, compressor, limiter, gain.
+- Transitions: cut, fade, swipe, slide, fade to colour, luma wipe and stinger.
+- obs-browser and rtmp-services join the module allowlist. A separate, allow-listed
+  `spindle-plugins` folder loads Tonearm when it is built.
+- Twitch Enhanced Broadcasting is not offered: it depends on OBS Studio's frontend. The app says
+  so instead of pretending.
+
+### Connected services
+
+- **Twitch** (`app/src/twitch`): device-flow sign-in with a public Client ID and no client secret;
+  tokens only in the Credential Manager, validated at start and hourly, refreshed before expiry.
+  EventSub over WebSocket with de-duplication, a bounded queue, a message-age limit and backoff
+  with jitter. An Activity page shows follows, subs, cheers, raids, chat and redemptions. It all
+  runs in process; no port is opened.
+- **Music** (`app/src/music`): now playing from Windows media sessions, the Spindle request queue
+  read-only, and Tonearm as a native source. The page reads nothing while it is hidden.
+- **Assets** (`app/src/assets`): a library of local media with metadata read in the background.
+- **Diagnostics:** an export chosen by the user, with secrets, the user folder and URL paths and
+  queries removed.
+
+### Security (`app/src/core`)
+
+- `SecretStore` on the Windows Credential Manager; secrets never reach settings files, SQLite,
+  logs or screenshots.
+- Log redaction of registered secrets and anything shaped like a stream key or token.
+- Process-family metrics (the app plus its browser helpers).
+
+### Workspace (`app/src/ui`)
+
+- New palette and type scale, a broadcast control centre with a transport bar, and grouped
+  Settings (General, Stream, Output, Audio, Video, Transitions, Hotkeys, Connections, Advanced with
+  diagnostics, About).
+- Audio page with dBFS meters, peak hold, clip latch and filter editing.
+- Music and Assets are full workspaces. Chat, Alerts, Automation and Insights are labelled as
+  upcoming stages.
+- The transport shows recording paths relative to the home folder.
+
+### Migration (`app/src/migration`)
+
+- Imported web pages are held: the remote URL is set aside and the source shows a blank page
+  until the user allows it in the Inspector.
+- The round-trip fixture now has a nested scene, a group, and an unknown filter inside a group.
+
+### Quality
+
+- `scripts/run-qa-stage2.ps1`: streaming only to a local ffmpeg RTMP listener, recordings and
+  stream captures checked with ffprobe and per-track test tones, a Go Live sheet check that always
+  cancels, Twitch, music, assets and migration steps, 1440p captures, and a restart run. `-Only`
+  runs a focused subset.
+- `scripts/build-tonearm.ps1` builds Tonearm from its own checkout without changing it.
+- Bugs found by QA and fixed:
+  - The end-stream control's icon was invisible on its red fill.
+  - The transport showed the full user folder in the recording path.
+  - Assets: the header showed the index path, the empty-state text was clipped, the Details panel
+    overflowed, and icons on primary buttons were invisible.
+  - The Go Live sheet spread spare height between its rows.
+  - The audio QA step measured a scene with no tone source.
+  - Two self-test expectations were wrong (an RFC 6455 handshake value, and the error code for
+    an absent named pipe); the code under test was correct.
+  - Every launch opened an HTTPS connection to obsproject.com: upstream win-capture ignores
+    `ENABLE_COMPAT_UPDATES=OFF` and fetches its compatibility list anyway. `scripts/build.ps1`
+    now also configures an empty `COMPAT_URL`, so the request fails before any DNS lookup and the
+    list bundled with the app is used. Found by the launch check; a launch now opens no
+    connection and no listening socket.
+
+## After 0.1.0: build and repository fixes
 
 ### Build
 
