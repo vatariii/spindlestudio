@@ -42,6 +42,10 @@ private:
 	QLabel *m_state;
 	QLabel *m_size;
 	QLabel *m_lockedNote;
+	QFrame *m_review;
+	QLabel *m_reviewText;
+	QPushButton *m_allowPage;
+	QString m_sourceUuid;
 	QDoubleSpinBox *m_posX;
 	QDoubleSpinBox *m_posY;
 	QDoubleSpinBox *m_scaleX;

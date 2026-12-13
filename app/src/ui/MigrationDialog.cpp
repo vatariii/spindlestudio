@@ -192,6 +192,7 @@ void MigrationDialog::importSelected()
 		return;
 
 	QStringList done, failed;
+	int held = 0;
 	for (int idx : chosen) {
 		const CollectionReport &c = m_report.collections[idx];
 		QString target = c.name + QStringLiteral(" (from OBS)");
@@ -199,8 +200,10 @@ void MigrationDialog::importSelected()
 			target = QStringLiteral("%1 (from OBS %2)").arg(c.name).arg(n);
 		ImportRecord record;
 		QString error;
-		if (importCollection(c, target, &record, &error))
+		if (importCollection(c, target, &record, &error)) {
 			done << target;
+			held += record.heldWebPages;
+		}
 		else
 			failed << QStringLiteral("%1: %2").arg(c.name, error);
 	}
@@ -211,6 +214,10 @@ void MigrationDialog::importSelected()
 		message += QStringLiteral("Imported: %1. Open them from the Scenes page; missing media and devices are "
 					  "listed in the report.")
 				   .arg(done.join(QStringLiteral(", ")));
+	if (held > 0)
+		message += QStringLiteral(" %1 web page(s) from browser sources stay blank until you review them: select "
+					  "the source and choose “Load this page…” in the Inspector.")
+				   .arg(held);
 	if (!failed.isEmpty())
 		message += QStringLiteral(" Not imported: %1").arg(failed.join(QStringLiteral("; ")));
 	m_status->setText(message.trimmed());

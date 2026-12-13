@@ -13,6 +13,7 @@
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QUrl>
 
 namespace spindle::migration {
 
@@ -241,6 +242,27 @@ QString recordToText(const ImportRecord &r)
 
 } // namespace
 
+bool holdRemoteBrowserUrl(QJsonObject &source)
+{
+	const QString type = source.value(QStringLiteral("versioned_id")).toString(source.value(QStringLiteral("id")).toString());
+	if (!type.startsWith(QLatin1String("browser_source")))
+		return false;
+	QJsonObject settings = source.value(QStringLiteral("settings")).toObject();
+	if (settings.value(QStringLiteral("is_local_file")).toBool())
+		return false;
+	const QString url = settings.value(QStringLiteral("url")).toString().trimmed();
+	if (url.isEmpty() || url.compare(QLatin1String("about:blank"), Qt::CaseInsensitive) == 0)
+		return false;
+	const QUrl parsed(url);
+	if (parsed.isLocalFile())
+		return false;
+	settings.insert(QLatin1String(kReviewUrlKey), url);
+	settings.insert(QLatin1String(kReviewHostKey), parsed.host().isEmpty() ? QStringLiteral("(no host)") : parsed.host());
+	settings.insert(QStringLiteral("url"), QStringLiteral("about:blank"));
+	source.insert(QStringLiteral("settings"), settings);
+	return true;
+}
+
 bool isSensitiveKey(const QString &key)
 {
 	static const QRegularExpression re(QStringLiteral("key|token|pass|secret|auth|url|cookie|bearer"),
@@ -452,6 +474,19 @@ bool importCollection(const CollectionReport &source, const QString &targetName,
 	meta.insert(QStringLiteral("imported_at"), QDateTime::currentDateTime().toString(Qt::ISODate));
 	copy.insert(QStringLiteral("spindle"), meta);
 
+	// Remote pages wait for review (see holdRemoteBrowserUrl).
+	int held = 0;
+	QJsonArray sources = copy.value(QStringLiteral("sources")).toArray();
+	for (qsizetype i = 0; i < sources.size(); ++i) {
+		QJsonObject src = sources.at(i).toObject();
+		if (holdRemoteBrowserUrl(src)) {
+			sources.replace(i, src);
+			++held;
+		}
+	}
+	if (held)
+		copy.insert(QStringLiteral("sources"), sources);
+
 	QSaveFile out(dest);
 	if (!out.open(QIODevice::WriteOnly))
 		return fail(QStringLiteral("The collection could not be written: %1").arg(out.errorString()));
@@ -473,6 +508,7 @@ bool importCollection(const CollectionReport &source, const QString &targetName,
 	r.destFile = QDir::toNativeSeparators(dest);
 	r.destSha256 = sha256File(dest);
 	r.manifestPath = QDir(importDir).filePath(QStringLiteral("manifest.json"));
+	r.heldWebPages = held;
 	const QJsonObject manifest{{"schema", 1},
 				   {"id", r.id},
 				   {"when", r.when.toString(Qt::ISODate)},
@@ -485,6 +521,7 @@ bool importCollection(const CollectionReport &source, const QString &targetName,
 				   {"dest_sha256", r.destSha256},
 				   {"unsupported_types", QJsonArray::fromStringList(source.unsupportedTypes)},
 				   {"missing_files", QJsonArray::fromStringList(source.missingFiles)},
+				   {"held_web_pages", held},
 				   {"rolled_back", false}};
 	QSaveFile mf(r.manifestPath);
 	if (mf.open(QIODevice::WriteOnly)) {
@@ -493,7 +530,7 @@ bool importCollection(const CollectionReport &source, const QString &targetName,
 	}
 	if (record)
 		*record = r;
-	log::info("[migration] imported %s", recordToText(r).toUtf8().constData());
+	log::info("[migration] imported %s; %d web page(s) held for review", recordToText(r).toUtf8().constData(), held);
 	return true;
 }
 

@@ -86,6 +86,23 @@ InspectorPanel::InspectorPanel(Studio *studio, QWidget *parent) : QFrame(parent)
 	lay->addWidget(m_name);
 	lay->addWidget(m_type);
 	lay->addWidget(m_state);
+
+	// Imported web page waiting for review (never loaded automatically).
+	m_review = panel(editor, "Card");
+	auto *reviewLay = new QVBoxLayout(m_review);
+	reviewLay->setContentsMargins(12, 10, 12, 10);
+	reviewLay->setSpacing(6);
+	auto *reviewTitle = label(QStringLiteral("Web page held for review"), "PanelTitle", m_review);
+	setTone(reviewTitle, QStringLiteral("warn"));
+	m_reviewText = label(QString(), "Hint", m_review);
+	m_reviewText->setWordWrap(true);
+	m_reviewText->setTextFormat(Qt::PlainText);
+	m_allowPage = button(QStringLiteral("Load this page…"), QString(), m_review);
+	reviewLay->addWidget(reviewTitle);
+	reviewLay->addWidget(m_reviewText);
+	reviewLay->addWidget(m_allowPage, 0, Qt::AlignLeft);
+	m_review->hide();
+	lay->addWidget(m_review);
 	lay->addWidget(divider(editor));
 
 	auto *grid = new QGridLayout;
@@ -157,6 +174,22 @@ InspectorPanel::InspectorPanel(Studio *studio, QWidget *parent) : QFrame(parent)
 	connect(m_fit, &QPushButton::clicked, this, [this]() { m_studio->engine()->fitItemToScreen(m_scene, m_item); });
 	connect(m_reset, &QPushButton::clicked, this,
 		[this]() { m_studio->engine()->resetItemTransform(m_scene, m_item); });
+	connect(m_allowPage, &QPushButton::clicked, this, [this]() {
+		QString host;
+		if (m_sourceUuid.isEmpty() || !m_studio->isHeldWebPage(m_sourceUuid, &host))
+			return;
+		if (!confirm(window(), QStringLiteral("Load imported web page"),
+			     QStringLiteral("This browser source came from an OBS import. Its page on %1 has not been "
+					    "opened yet.\n\nLoading it lets the page run scripts and play audio inside your "
+					    "scenes, as it did in OBS. Load it now?")
+				     .arg(host),
+			     QStringLiteral("Load page"), false))
+			return;
+		QString err;
+		if (!m_studio->allowHeldWebPage(m_sourceUuid, &err))
+			showError(window(), QStringLiteral("Page not loaded"), err);
+		reload();
+	});
 	connect(m_props, &QPushButton::clicked, this,
 		[this]() { m_studio->engine()->openItemProperties(window(), m_scene, m_item); });
 
@@ -209,6 +242,15 @@ void InspectorPanel::reload()
 	if (info.unavailableType)
 		state << QStringLiteral("Type unavailable in this build");
 	m_state->setText(state.join(QStringLiteral(" · ")));
+	m_sourceUuid = info.sourceUuid;
+	QString heldHost;
+	const bool held = info.typeId.startsWith(QLatin1String("browser_source")) &&
+			  m_studio->isHeldWebPage(info.sourceUuid, &heldHost);
+	if (held)
+		m_reviewText->setText(QStringLiteral("Imported from OBS. The page on %1 stays blank until you choose to "
+						     "load it.")
+					      .arg(heldHost));
+	m_review->setVisible(held);
 
 	m_posX->setValue(t.posX);
 	m_posY->setValue(t.posY);

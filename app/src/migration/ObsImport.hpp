@@ -78,7 +78,16 @@ struct ImportRecord {
 	QString destSha256;
 	bool rolledBack = false;
 	QString manifestPath;
+	int heldWebPages = 0; // remote browser-source URLs held for review
 };
+
+// Imported browser sources never open a remote page before the user has
+// reviewed it: the URL moves to kReviewUrlKey (with the host alone in
+// kReviewHostKey for display) and the source shows about:blank until
+// Studio::allowHeldWebPage puts it back. Local files are not held.
+inline constexpr const char *kReviewUrlKey = "spindle_review_url";
+inline constexpr const char *kReviewHostKey = "spindle_review_host";
+bool holdRemoteBrowserUrl(QJsonObject &source);
 
 // availableTypeIds: everything the running engine can load (see
 // BroadcastEngine::registeredTypeIds).
