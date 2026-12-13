@@ -11,6 +11,7 @@
 #include <QObject>
 #include <QStringList>
 #include <QTimer>
+#include <QVector>
 
 namespace spindle {
 
@@ -51,6 +52,31 @@ public:
 	void stopRecording();
 	QString lastRecordingPath() const { return m_lastRecording; }
 
+	// Streaming ---------------------------------------------------------------
+	// Keys live only in the Windows Credential Manager ("stream/<service>").
+	static QString streamKeyName(const QString &service);
+	bool hasStreamKey(const QString &service) const;
+	bool setStreamKey(const QString &service, const QString &key, QString *error);
+	bool removeStreamKey(const QString &service, QString *error);
+	void updateStreamConfig(const engine::StreamConfig &config);
+	// Only ever called from an explicit, confirmed user action.
+	bool startStreaming(QString *error);
+	void stopStreaming();
+	void cancelStreaming();
+
+	// Imported web pages held for review --------------------------------------
+	// Browser sources imported from OBS keep their remote URL aside until the
+	// user allows it (see migration::holdRemoteBrowserUrl).
+	struct HeldWebPage {
+		QString uuid;
+		QString name;
+		QString host;
+	};
+	QVector<HeldWebPage> heldWebPages() const;
+	bool isHeldWebPage(const QString &sourceUuid, QString *host = nullptr) const;
+	// Explicit user action only: restores the URL, which loads the page.
+	bool allowHeldWebPage(const QString &sourceUuid, QString *error);
+
 	// Called once on shutdown.
 	void finalSave();
 
@@ -58,6 +84,7 @@ signals:
 	void collectionsChanged();
 	void activeCollectionChanged(const QString &name);
 	void profileChanged();
+	void streamKeyChanged(const QString &service);
 	void notify(const QString &level, const QString &text);
 
 private:

@@ -38,12 +38,18 @@ $dirty = git -C $src status --porcelain --ignore-submodules=dirty
 if ($dirty) { Write-Warning "upstream/obs-studio has local changes:`n$dirty" }
 
 $cache = Join-Path $build 'CMakeCache.txt'
-if ($Reconfigure -or -not (Test-Path $cache)) {
+# A cache made before a flag above was added is configured again once.
+$stale = (-not $UpstreamOnly) -and (Test-Path $cache) -and
+	(Select-String -Path $cache -SimpleMatch -Quiet 'ENABLE_SERVICE_UPDATES:BOOL=ON')
+if ($Reconfigure -or $stale -or -not (Test-Path $cache)) {
 	$flags = @('--preset', 'windows-x64', '-B', $build)
 	if (-not $UpstreamOnly) {
 		# VIRTUALCAM needs the x86 ATL libraries; COMPAT_UPDATES would fetch
 		# OBS Studio's update manifests. Neither is part of Spindle Studio.
-		$flags += @("-DCMAKE_PROJECT_INCLUDE=$inject", '-DENABLE_COMPAT_UPDATES=OFF', '-DENABLE_VIRTUALCAM=OFF')
+		# SERVICE_UPDATES would make rtmp-services download OBS Studio's
+		# service list from obsproject.com every time the module loads.
+		$flags += @("-DCMAKE_PROJECT_INCLUDE=$inject", '-DENABLE_COMPAT_UPDATES=OFF', '-DENABLE_VIRTUALCAM=OFF',
+			'-DENABLE_SERVICE_UPDATES=OFF')
 	}
 	Push-Location $src
 	try { Invoke-Checked 'configure' { cmake @flags } } finally { Pop-Location }

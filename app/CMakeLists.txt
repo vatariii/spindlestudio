@@ -7,14 +7,14 @@
 cmake_minimum_required(VERSION 3.28...3.30)
 
 set(SPINDLE_STUDIO_VERSION_MAJOR 0)
-set(SPINDLE_STUDIO_VERSION_MINOR 1)
+set(SPINDLE_STUDIO_VERSION_MINOR 2)
 set(SPINDLE_STUDIO_VERSION_PATCH 0)
 set(SPINDLE_STUDIO_VERSION
     "${SPINDLE_STUDIO_VERSION_MAJOR}.${SPINDLE_STUDIO_VERSION_MINOR}.${SPINDLE_STUDIO_VERSION_PATCH}"
 )
-set(SPINDLE_STUDIO_STAGE "Stage 1 foundation")
+set(SPINDLE_STUDIO_STAGE "Stage 2 preview")
 
-find_package(Qt6 REQUIRED Core Gui Widgets Svg)
+find_package(Qt6 REQUIRED Core Gui Widgets Svg Network)
 
 if(NOT TARGET OBS::properties-view)
   add_subdirectory("${CMAKE_SOURCE_DIR}/shared/properties-view" "${CMAKE_BINARY_DIR}/shared/properties-view")
@@ -47,6 +47,8 @@ configure_file(cmake/spindle-studio.rc.in "${CMAKE_CURRENT_BINARY_DIR}/generated
 file(GLOB_RECURSE spindle_sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
      "${CMAKE_CURRENT_SOURCE_DIR}/src/*.hpp"
 )
+# TEMP-INTEGRATION: modules under construction are excluded until integrated.
+list(FILTER spindle_sources EXCLUDE REGEX "/src/(ui/)?(assets)/")
 
 add_executable(spindle-studio WIN32)
 add_executable(Spindle::studio ALIAS spindle-studio)
@@ -67,7 +69,8 @@ target_include_directories(
 
 target_link_libraries(
   spindle-studio
-  PRIVATE OBS::libobs OBS::frontend-api OBS::properties-view Qt::Core Qt::Gui Qt::Widgets Qt::Svg dwmapi version advapi32
+  PRIVATE OBS::libobs OBS::frontend-api OBS::properties-view Qt::Core Qt::Gui Qt::Widgets Qt::Svg Qt::Network dwmapi version advapi32
+          credui
 )
 
 target_compile_definitions(
@@ -122,3 +125,21 @@ if(NOT COMMAND _bundle_dependencies)
   )
 endif()
 _bundle_dependencies(spindle-studio)
+
+# HTTPS (Twitch sign-in and API) goes through Qt Network, which needs a TLS
+# backend plugin. Upstream bundles only the Qt plugins obs-studio uses, and
+# that list has no tls folder, so copy the Windows Schannel backend here.
+if(TARGET Qt6::QSchannelBackendPlugin)
+  add_custom_command(
+    TARGET spindle-studio
+    POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${OBS_OUTPUT_DIR}/$<CONFIG>/${OBS_EXECUTABLE_DESTINATION}/tls"
+    COMMAND
+      "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:Qt6::QSchannelBackendPlugin>"
+      "${OBS_OUTPUT_DIR}/$<CONFIG>/${OBS_EXECUTABLE_DESTINATION}/tls/"
+    COMMENT "Copy the Qt Schannel TLS backend"
+    VERBATIM
+  )
+else()
+  message(WARNING "spindle-studio: Qt6::QSchannelBackendPlugin not found; HTTPS will not work at runtime.")
+endif()

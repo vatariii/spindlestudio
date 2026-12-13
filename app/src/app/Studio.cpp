@@ -3,7 +3,9 @@
 
 #include "core/Log.hpp"
 #include "core/Paths.hpp"
+#include "core/SecretStore.hpp"
 #include "core/TestMedia.hpp"
+#include "migration/ObsImport.hpp"
 
 #include <QDateTime>
 #include <QDir>
@@ -11,6 +13,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
+#include <QSet>
 
 namespace spindle {
 
@@ -47,6 +50,29 @@ Studio::Studio(BroadcastEngine *engine, AppSettings *settings, QObject *parent)
 				    QStringLiteral("Recording saved: %1").arg(QDir::toNativeSeparators(s.path)));
 		} else if (s.phase == OutputPhase::Failed) {
 			emit notify(QStringLiteral("error"), s.lastError);
+		}
+	});
+
+	connect(engine, &BroadcastEngine::streamingStatusChanged, this, [this](const StreamStatus &s) {
+		switch (s.phase) {
+		case StreamPhase::Live:
+			// Replaces any earlier stream error still on screen.
+			if (s.reconnectAttempts > 0)
+				emit notify(QStringLiteral("info"), QStringLiteral("Stream reconnected."));
+			else
+				emit notify(QStringLiteral("info"),
+					    s.loopbackTest ? QStringLiteral("Local test stream connected (on this computer, not public).")
+							   : QStringLiteral("You are live on %1.").arg(s.serviceName));
+			break;
+		case StreamPhase::Reconnecting:
+			emit notify(QStringLiteral("warn"),
+				    QStringLiteral("Connection lost. Reconnecting (attempt %1)…").arg(s.reconnectAttempts));
+			break;
+		case StreamPhase::Failed:
+			emit notify(QStringLiteral("error"), s.lastError);
+			break;
+		default:
+			break;
 		}
 	});
 }
@@ -363,10 +389,135 @@ void Studio::stopRecording()
 	m_engine->stopRecording();
 }
 
+QString Studio::streamKeyName(const QString &service)
+{
+	return QStringLiteral("stream/") + (service == QLatin1String("custom") ? QStringLiteral("custom") : QStringLiteral("twitch"));
+}
+
+bool Studio::hasStreamKey(const QString &service) const
+{
+	return secrets::exists(streamKeyName(service));
+}
+
+bool Studio::setStreamKey(const QString &service, const QString &key, QString *error)
+{
+	const QString trimmed = key.trimmed();
+	if (trimmed.isEmpty()) {
+		if (error)
+			*error = QStringLiteral("The stream key is empty.");
+		return false;
+	}
+	if (trimmed.contains(QLatin1Char(' ')) || trimmed.size() > 512) {
+		if (error)
+			*error = QStringLiteral("That does not look like a stream key (it contains spaces or is too long).");
+		return false;
+	}
+	log::registerSecret(trimmed);
+	if (!secrets::write(streamKeyName(service), trimmed.toUtf8(), error))
+		return false;
+	log::info("[studio] stream key saved for %s", service.toUtf8().constData());
+	emit streamKeyChanged(service);
+	return true;
+}
+
+bool Studio::removeStreamKey(const QString &service, QString *error)
+{
+	if (!secrets::remove(streamKeyName(service), error))
+		return false;
+	log::info("[studio] stream key removed for %s", service.toUtf8().constData());
+	emit streamKeyChanged(service);
+	return true;
+}
+
+void Studio::updateStreamConfig(const StreamConfig &config)
+{
+	m_settings->profile().stream = config;
+	saveSettings();
+	emit profileChanged();
+}
+
+bool Studio::startStreaming(QString *error)
+{
+	const StreamConfig &config = m_settings->profile().stream;
+	QString readError;
+	std::optional<QByteArray> key = secrets::read(streamKeyName(config.service), &readError);
+	if (!key || key->isEmpty()) {
+		if (error)
+			*error = readError.isEmpty() ? QStringLiteral("No stream key is saved. Add it in Settings › Stream.")
+						     : readError;
+		return false;
+	}
+	QString keyText = QString::fromUtf8(*key);
+	key->fill('\0');
+	const bool ok = m_engine->startStreaming(config, keyText, error);
+	keyText.fill(QChar(0));
+	keyText.clear();
+	return ok;
+}
+
+void Studio::stopStreaming()
+{
+	m_engine->stopStreaming();
+}
+
+void Studio::cancelStreaming()
+{
+	m_engine->cancelStreaming();
+}
+
 void Studio::finalSave()
 {
 	saveCollectionNow();
 	saveSettings();
+}
+
+bool Studio::isHeldWebPage(const QString &sourceUuid, QString *host) const
+{
+	const QJsonObject o = QJsonDocument::fromJson(m_engine->sourceSettingsJson(sourceUuid).toUtf8()).object();
+	const QString url = o.value(QLatin1String(migration::kReviewUrlKey)).toString();
+	if (url.isEmpty())
+		return false;
+	if (host)
+		*host = o.value(QLatin1String(migration::kReviewHostKey)).toString();
+	return true;
+}
+
+QVector<Studio::HeldWebPage> Studio::heldWebPages() const
+{
+	QVector<HeldWebPage> out;
+	QSet<QString> seen;
+	for (const engine::SceneInfo &scene : m_engine->scenes()) {
+		for (const engine::SceneItemInfo &item : m_engine->sceneItems(scene.uuid)) {
+			if (!item.typeId.startsWith(QLatin1String("browser_source")) || seen.contains(item.sourceUuid))
+				continue;
+			seen.insert(item.sourceUuid);
+			QString host;
+			if (isHeldWebPage(item.sourceUuid, &host))
+				out.append({item.sourceUuid, item.name, host});
+		}
+	}
+	return out;
+}
+
+bool Studio::allowHeldWebPage(const QString &sourceUuid, QString *error)
+{
+	const QJsonObject o = QJsonDocument::fromJson(m_engine->sourceSettingsJson(sourceUuid).toUtf8()).object();
+	const QString url = o.value(QLatin1String(migration::kReviewUrlKey)).toString();
+	if (url.isEmpty()) {
+		if (error)
+			*error = QStringLiteral("This source has no page waiting for review.");
+		return false;
+	}
+	// obs_source_update merges, so the review keys are cleared rather than removed.
+	const QJsonObject patch{{QStringLiteral("url"), url},
+				{QLatin1String(migration::kReviewUrlKey), QString()},
+				{QLatin1String(migration::kReviewHostKey), QString()}};
+	if (!m_engine->updateSourceSettings(sourceUuid, QString::fromUtf8(QJsonDocument(patch).toJson(QJsonDocument::Compact)),
+					    error))
+		return false;
+	log::info("[studio] imported web page allowed by the user (source %s)", sourceUuid.toUtf8().constData());
+	markDirty();
+	return true;
 }
 
 } // namespace spindle

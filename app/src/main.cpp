@@ -16,9 +16,11 @@
 #include "core/AppSettings.hpp"
 #include "core/Log.hpp"
 #include "core/Paths.hpp"
+#include "core/SecretStore.hpp"
 #include "engine/ObsEngine.hpp"
 #include "engine/ObsTranslator.hpp"
 #include "qa/QaRunner.hpp"
+#include "twitch/TwitchBroker.hpp"
 #include "ui/MainWindow.hpp"
 #include "ui/OnboardingDialog.hpp"
 #include "ui/Theme.hpp"
@@ -126,6 +128,17 @@ int main(int argc, char *argv[])
 		return 1;
 	}
 
+	// A separate configuration folder (QA runs, tests) gets its own
+	// credential namespace, so it never reads or replaces the real stream
+	// key or Twitch sign-in.
+	if (!args.configDir.isEmpty() || !args.qaScript.isEmpty()) {
+		const QByteArray tag = QCryptographicHash::hash(QDir::cleanPath(paths::configDir()).toLower().toUtf8(),
+								QCryptographicHash::Sha1)
+					       .toHex()
+					       .left(12);
+		secrets::setNamespace(QStringLiteral("Vatari/Spindle Studio Isolated/") + QString::fromLatin1(tag));
+	}
+
 	InstanceLock lock(paths::configDir());
 	if (!lock.owned()) {
 		ui::showError(nullptr, QStringLiteral("Spindle Studio is already running"),
@@ -153,6 +166,7 @@ int main(int argc, char *argv[])
 	const bool qa = !args.qaScript.isEmpty();
 	{
 		auto engine = std::make_unique<engine::ObsEngine>(paths::pluginConfigDir());
+		engine->setBrowserHardwareAcceleration(settings.browserHwAccel);
 		if (!engine->start(settings.profile(), &error)) {
 			log::error("[app] engine failed to start: %s", error.toUtf8().constData());
 			// A QA run is unattended: report through the log and the exit
@@ -167,6 +181,20 @@ int main(int argc, char *argv[])
 		}
 
 		Studio studio(engine.get(), &settings);
+
+		// Twitch broker: public Client ID only (no secret); tokens live in
+		// the Windows Credential Manager. start() only re-validates a saved
+		// sign-in; it never begins a new one.
+		twitch::TwitchBroker twitchBroker;
+		twitchBroker.setClientId(settings.twitchClientId);
+		QObject::connect(&twitchBroker, &twitch::TwitchBroker::clientIdChanged, &studio,
+				 [&studio](const QString &id) {
+					 if (studio.settings().twitchClientId == id)
+						 return;
+					 studio.settings().twitchClientId = id;
+					 studio.saveSettings();
+				 });
+
 		auto window = std::make_unique<ui::MainWindow>(&studio);
 
 		if (!settings.onboardingComplete) {
@@ -199,6 +227,7 @@ int main(int argc, char *argv[])
 
 		window->restoreWorkspace();
 		window->show();
+		twitchBroker.start();
 
 		std::unique_ptr<qa::QaRunner> runner;
 		if (qa) {
@@ -213,6 +242,7 @@ int main(int argc, char *argv[])
 		window->saveWorkspace();
 		studio.finalSave();
 		runner.reset();
+		twitchBroker.shutdown();
 		window.reset();
 		engine->shutdown();
 	}
