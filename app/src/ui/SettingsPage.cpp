@@ -2,11 +2,13 @@
 #include "ui/SettingsPage.hpp"
 
 #include "BuildInfo.hpp"
+#include "app/Diagnostics.hpp"
 #include "app/Studio.hpp"
 #include "core/Log.hpp"
 #include "core/Paths.hpp"
 #include "ui/Icons.hpp"
 #include "ui/MainWindow.hpp"
+#include "ui/Theme.hpp"
 #include "ui/Widgets.hpp"
 
 #include <QCheckBox>
@@ -19,14 +21,17 @@
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QHBoxLayout>
+#include <QInputDialog>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QScrollArea>
 #include <QSpinBox>
+#include <QStackedWidget>
 #include <QUrl>
 #include <QVBoxLayout>
 
@@ -43,9 +48,10 @@ QFrame *card(QWidget *parent, const QString &title, const QString &hint, QVBoxLa
 {
 	auto *c = panel(parent, "Card");
 	auto *lay = new QVBoxLayout(c);
-	lay->setContentsMargins(18, 16, 18, 16);
-	lay->setSpacing(10);
-	lay->addWidget(label(title, "SectionTitle", c));
+	lay->setContentsMargins(20, 18, 20, 18);
+	lay->setSpacing(12);
+	if (!title.isEmpty())
+		lay->addWidget(label(title, "SectionTitle", c));
 	if (!hint.isEmpty()) {
 		auto *h = label(hint, "Muted", c);
 		h->setWordWrap(true);
@@ -58,8 +64,8 @@ QFrame *card(QWidget *parent, const QString &title, const QString &hint, QVBoxLa
 QFormLayout *form()
 {
 	auto *f = new QFormLayout;
-	f->setHorizontalSpacing(14);
-	f->setVerticalSpacing(8);
+	f->setHorizontalSpacing(18);
+	f->setVerticalSpacing(10);
 	f->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
 	f->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
 	return f;
@@ -100,32 +106,757 @@ QLabel *formLabel(const QString &text, QWidget *buddy, QWidget *parent)
 	return l;
 }
 
+QString encoderSummary(BroadcastEngine *engine, const QString &chosen, const QString &json, const QString &autoLabel)
+{
+	int overrides = 0;
+	if (!json.isEmpty())
+		overrides = QJsonDocument::fromJson(json.toUtf8()).object().size();
+	QString which;
+	if (chosen.isEmpty())
+		which = autoLabel;
+	else
+		which = engine->resolveVideoEncoder(chosen).isEmpty() ? QStringLiteral("%1 is not available").arg(chosen)
+								     : chosen;
+	return overrides ? QStringLiteral("%1 · %2 changed option(s)").arg(which).arg(overrides)
+			 : QStringLiteral("%1 · encoder defaults").arg(which);
+}
+
+const char *const kPresetAv1 = "obs_nvenc_av1_tex";
+const char *const kPresetH264 = "obs_nvenc_h264_tex";
+
+QString transitionName(const QString &id)
+{
+	static const QHash<QString, QString> names = {
+		{"fade_transition", "Fade"},
+		{"cut_transition", "Cut"},
+		{"swipe_transition", "Swipe"},
+		{"slide_transition", "Slide"},
+		{"fade_to_color_transition", "Fade to colour"},
+		{"wipe_transition", "Luma wipe"},
+		{"obs_stinger_transition", "Stinger (video file)"},
+	};
+	return names.value(id, id);
+}
+
 } // namespace
 
 SettingsPage::SettingsPage(Studio *studio, MainWindow *window, QWidget *parent)
-	: QScrollArea(parent),
+	: QWidget(parent),
 	  m_studio(studio),
 	  m_window(window)
 {
-	setWidgetResizable(true);
-	setFrameShape(QFrame::NoFrame);
-	auto *content = new QWidget(this);
-	auto *lay = new QVBoxLayout(content);
-	lay->setContentsMargins(28, 24, 28, 24);
-	lay->setSpacing(16);
-	auto *titleRow = new QHBoxLayout;
-	titleRow->addWidget(label(QStringLiteral("Settings"), "PageTitle", content));
-	m_profileChip = chip(QString(), QStringLiteral("accent"), content);
-	titleRow->addWidget(m_profileChip);
-	titleRow->addStretch(1);
-	lay->addLayout(titleRow);
+	auto *root = new QHBoxLayout(this);
+	root->setContentsMargins(0, 0, 0, 0);
+	root->setSpacing(0);
 
-	// --- Video -------------------------------------------------------------
+	auto *navPanel = new QFrame(this);
+	navPanel->setObjectName(QStringLiteral("SettingsNav"));
+	navPanel->setFixedWidth(232);
+	auto *navLay = new QVBoxLayout(navPanel);
+	navLay->setContentsMargins(16, 22, 12, 16);
+	navLay->setSpacing(10);
+	navLay->addWidget(label(QStringLiteral("Settings"), "PageTitle", navPanel));
+	m_profileChip = chip(QString(), QStringLiteral("accent"), navPanel);
+	navLay->addWidget(m_profileChip, 0, Qt::AlignLeft);
+	m_nav = new QListWidget(navPanel);
+	m_nav->setObjectName(QStringLiteral("SettingsNavList"));
+	m_nav->setAccessibleName(QStringLiteral("Settings sections"));
+	m_nav->setFrameShape(QFrame::NoFrame);
+	m_nav->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+	navLay->addWidget(m_nav, 1);
+	root->addWidget(navPanel);
+
+	m_stack = new QStackedWidget(this);
+	root->addWidget(m_stack, 1);
+
+	buildGeneral();
+	buildStream();
+	buildOutput();
+	buildAudio();
+	buildVideo();
+	buildTransitions();
+	buildHotkeys();
+	buildConnections();
+	buildAdvanced();
+	buildAbout();
+
+	connect(m_nav, &QListWidget::currentRowChanged, m_stack, &QStackedWidget::setCurrentIndex);
+	m_nav->setCurrentRow(1); // Stream
+
+	connect(studio->engine(), &BroadcastEngine::recordingStatusChanged, this, &SettingsPage::updateOutputLock);
+	connect(studio->engine(), &BroadcastEngine::streamingStatusChanged, this, &SettingsPage::updateOutputLock);
+	connect(studio->engine(), &BroadcastEngine::videoConfigChanged, this, &SettingsPage::refreshStatus);
+	connect(studio, &Studio::streamKeyChanged, this, &SettingsPage::updateStreamKeyState);
+	connect(studio, &Studio::profileChanged, this, [this]() {
+		if (m_selfUpdate)
+			refreshStatus();
+		else
+			loadFromProfile(); // profile replaced elsewhere (onboarding, Audio page)
+	});
+	loadFromProfile();
+}
+
+QWidget *SettingsPage::addSection(const QString &id, const QString &title, const QString &subtitle,
+				  QVBoxLayout **body)
+{
+	auto *scroll = new QScrollArea(m_stack);
+	scroll->setWidgetResizable(true);
+	scroll->setFrameShape(QFrame::NoFrame);
+	auto *content = new QWidget(scroll);
+	auto *lay = new QVBoxLayout(content);
+	lay->setContentsMargins(32, 26, 32, 28);
+	lay->setSpacing(16);
+	lay->addWidget(label(title, "PageTitle", content));
+	if (!subtitle.isEmpty()) {
+		auto *s = label(subtitle, "Muted", content);
+		s->setWordWrap(true);
+		lay->addWidget(s);
+	}
+	content->setMaximumWidth(1040);
+	auto *outer = new QWidget(scroll);
+	auto *outerLay = new QHBoxLayout(outer);
+	outerLay->setContentsMargins(0, 0, 0, 0);
+	outerLay->addWidget(content, 1);
+	outerLay->addStretch(0);
+	scroll->setWidget(outer);
+	m_stack->addWidget(scroll);
+	m_nav->addItem(title);
+	m_sectionIds.append(id);
+	*body = lay;
+	return content;
+}
+
+void SettingsPage::showSection(const QString &id)
+{
+	const int i = m_sectionIds.indexOf(id);
+	if (i >= 0)
+		m_nav->setCurrentRow(i);
+}
+
+// --- General ----------------------------------------------------------------
+
+void SettingsPage::buildGeneral()
+{
+	QVBoxLayout *lay = nullptr;
+	QWidget *content = addSection(QStringLiteral("general"), QStringLiteral("General"),
+				      QStringLiteral("Workspace behaviour and appearance."), &lay);
+	QVBoxLayout *wsLay = nullptr;
+	auto *wsCard = card(content, QStringLiteral("Workspace"), QString(), &wsLay);
+	m_lowImpact = new QCheckBox(QStringLiteral("Low-impact mode — refresh meters at 10 Hz and statistics every 2 s. "
+						   "Never changes stream or recording quality."),
+				    wsCard);
+	wsLay->addWidget(m_lowImpact);
+	auto *resetLayout = button(QStringLiteral("Reset window layout"), QString(), wsCard);
+	resetLayout->setToolTip(QStringLiteral("Restores the default panel sizes and window size the next time Spindle "
+					       "Studio starts"));
+	wsLay->addWidget(resetLayout, 0, Qt::AlignLeft);
+	lay->addWidget(wsCard);
+
+	QVBoxLayout *apLay = nullptr;
+	auto *apCard = card(content, QStringLiteral("Appearance"), QString(), &apLay);
+	auto *motion = label(QStringLiteral("Spindle Studio uses one dark theme with the Segoe UI Variable system font. "
+					    "Motion is limited to short state changes; there is no decorative "
+					    "animation, so the Windows reduced-motion preference is always respected. "
+					    "Interface scaling follows the Windows display scale (100–200%)."),
+			     "Hint", apCard);
+	motion->setWordWrap(true);
+	apLay->addWidget(motion);
+	lay->addWidget(apCard);
+	lay->addStretch(1);
+
+	connect(m_lowImpact, &QCheckBox::toggled, this, [this](bool on) {
+		m_studio->settings().workspace.lowImpactMode = on;
+		m_window->applyLowImpact(on);
+		m_studio->saveSettings();
+	});
+	connect(resetLayout, &QPushButton::clicked, this, [this]() {
+		auto &ws = m_studio->settings().workspace;
+		ws.splitters.clear();
+		ws.windowGeometry.clear();
+		ws.windowState.clear();
+		m_studio->saveSettings();
+		emit m_studio->notify(QStringLiteral("info"),
+				      QStringLiteral("The default layout is used the next time Spindle Studio starts."));
+	});
+}
+
+// --- Stream -----------------------------------------------------------------
+
+void SettingsPage::buildStream()
+{
+	QVBoxLayout *lay = nullptr;
+	QWidget *content =
+		addSection(QStringLiteral("stream"), QStringLiteral("Stream"),
+			   QStringLiteral("Where and how the program is broadcast. Saved settings are used for the next "
+					  "stream; a running stream is never changed. Going live always asks first."),
+			   &lay);
+	BroadcastEngine *engine = m_studio->engine();
+
+	if (!engine->streamingAvailable()) {
+		QVBoxLayout *naLay = nullptr;
+		auto *na = card(content, QStringLiteral("Streaming unavailable"), engine->streamingUnavailableReason(),
+				&naLay);
+		lay->addWidget(na);
+	}
+
+	// Destination ------------------------------------------------------------
+	QVBoxLayout *dLay = nullptr;
+	auto *dest = card(content, QStringLiteral("Destination"), QString(), &dLay);
+	auto *df = form();
+	m_service = new QComboBox(dest);
+	m_service->setAccessibleName(QStringLiteral("Streaming service"));
+	m_service->addItem(QStringLiteral("Twitch"), QStringLiteral("twitch"));
+	m_service->addItem(QStringLiteral("Custom RTMP / RTMPS server"), QStringLiteral("custom"));
+	m_twitchServer = new QComboBox(dest);
+	m_twitchServer->setAccessibleName(QStringLiteral("Twitch ingest server"));
+	for (const IngestServer &s : engine->ingestServers(QStringLiteral("twitch")))
+		m_twitchServer->addItem(s.name, s.url);
+	m_customServer = new QLineEdit(dest);
+	m_customServer->setAccessibleName(QStringLiteral("Custom server address"));
+	m_customServer->setPlaceholderText(QStringLiteral("rtmp://host/app  or  rtmps://host:443/app"));
+	df->addRow(formLabel(QStringLiteral("Service"), m_service, dest), m_service);
+	auto *twitchLabel = formLabel(QStringLiteral("Ingest server"), m_twitchServer, dest);
+	df->addRow(twitchLabel, m_twitchServer);
+	auto *customLabel = formLabel(QStringLiteral("Server"), m_customServer, dest);
+	df->addRow(customLabel, m_customServer);
+	m_twitchRows[0] = twitchLabel;
+	m_twitchRows[1] = m_twitchServer;
+	m_customRows[0] = customLabel;
+	m_customRows[1] = m_customServer;
+
+	auto *keyRow = new QHBoxLayout;
+	m_keyState = label(QString(), "Value", dest);
+	m_setKey = button(QStringLiteral("Set stream key…"), QString(), dest);
+	m_setKey->setIcon(icon(QStringLiteral("key")));
+	m_removeKey = button(QStringLiteral("Remove"), QStringLiteral("ghost"), dest);
+	keyRow->addWidget(m_keyState, 1);
+	keyRow->addWidget(m_setKey);
+	keyRow->addWidget(m_removeKey);
+	df->addRow(label(QStringLiteral("Stream key"), "Muted", dest), keyRow);
+	dLay->addLayout(df);
+	auto *keyHint = label(QStringLiteral("Stream keys are stored only in Windows Credential Manager for your Windows "
+					     "account — never in settings files, scene collections, logs or exports. With "
+					     "a connected Twitch account you can fetch the key in Connections."),
+			      "Hint", dest);
+	keyHint->setWordWrap(true);
+	dLay->addWidget(keyHint);
+	lay->addWidget(dest);
+
+	// Video ------------------------------------------------------------------
+	QVBoxLayout *vLay = nullptr;
+	auto *video = card(content, QStringLiteral("Stream video"),
+			   QStringLiteral("Twitch accepts H.264 for ordinary RTMP streams. CBR with a 2-second keyframe "
+					  "interval is Twitch's guidance; 1080p60 at 6000 kbps is its recommended maximum "
+					  "for most channels."),
+			   &vLay);
+	auto *vf = form();
+	m_streamEncoder = new QComboBox(video);
+	m_streamEncoder->setAccessibleName(QStringLiteral("Stream video encoder"));
+	m_streamEncoder->addItem(QStringLiteral("Automatic — hardware H.264 first"), QString());
+	for (const EncoderTypeInfo &e : engine->videoEncoders())
+		m_streamEncoder->addItem(QStringLiteral("%1 · %2%3%4")
+						 .arg(e.displayName, e.codec.toUpper(),
+						      e.hardware ? QStringLiteral(" · hardware") : QString(),
+						      e.codec == QLatin1String("h264") ? QString()
+										: QStringLiteral(" · not for Twitch")),
+					 e.id);
+	auto *encRow = new QHBoxLayout;
+	m_streamEncoderSummary = label(QString(), "Hint", video);
+	m_streamEncoderOptions = button(QStringLiteral("Encoder options…"), QString(), video);
+	encRow->addWidget(m_streamEncoderSummary, 1);
+	encRow->addWidget(m_streamEncoderOptions);
+	m_videoBitrate = new QSpinBox(video);
+	m_videoBitrate->setRange(500, 100000);
+	m_videoBitrate->setSingleStep(250);
+	m_videoBitrate->setSuffix(QStringLiteral(" kbps"));
+	m_videoBitrate->setAccessibleName(QStringLiteral("Video bitrate"));
+	m_keyframe = new QSpinBox(video);
+	m_keyframe->setRange(1, 10);
+	m_keyframe->setSuffix(QStringLiteral(" s"));
+	m_keyframe->setAccessibleName(QStringLiteral("Keyframe interval"));
+	m_streamSize = new QComboBox(video);
+	m_streamSize->setAccessibleName(QStringLiteral("Stream resolution"));
+	m_streamSize->addItem(QStringLiteral("Same as the canvas output"), QStringLiteral("0x0"));
+	for (const char *r : {"1920x1080", "1600x900", "1280x720", "852x480"})
+		m_streamSize->addItem(QStringLiteral("%1 (GPU scaled)").arg(QLatin1String(r)), QLatin1String(r));
+	m_serviceLimits = new QCheckBox(QStringLiteral("Let the service apply its published limits (bitrate cap, keyframe "
+						       "interval) — changes are shown, never silent"),
+					video);
+	vf->addRow(formLabel(QStringLiteral("Encoder"), m_streamEncoder, video), m_streamEncoder);
+	vf->addRow(label(QString(), nullptr, video), encRow);
+	vf->addRow(formLabel(QStringLiteral("Bitrate"), m_videoBitrate, video), m_videoBitrate);
+	vf->addRow(formLabel(QStringLiteral("Keyframe interval"), m_keyframe, video), m_keyframe);
+	vf->addRow(formLabel(QStringLiteral("Resolution"), m_streamSize, video), m_streamSize);
+	vf->addRow(label(QString(), nullptr, video), m_serviceLimits);
+	vLay->addLayout(vf);
+	lay->addWidget(video);
+
+	// Audio ------------------------------------------------------------------
+	QVBoxLayout *aLay = nullptr;
+	auto *audio = card(content, QStringLiteral("Stream audio"),
+			   QStringLiteral("Mixer tracks are assigned per source in the Audio workspace. The Twitch VOD "
+					  "track sends a second audio track that Twitch uses for VODs and clips instead "
+					  "of the live mix — for example the live mix without music. Excluding music from "
+					  "VODs does not grant any right to stream that music."),
+			   &aLay);
+	auto *af = form();
+	m_liveTrack = new QComboBox(audio);
+	m_liveTrack->setAccessibleName(QStringLiteral("Live audio track"));
+	m_vodTrackIndex = new QComboBox(audio);
+	m_vodTrackIndex->setAccessibleName(QStringLiteral("Twitch VOD audio track"));
+	for (int t = 0; t < 6; ++t) {
+		m_liveTrack->addItem(QStringLiteral("Track %1").arg(t + 1), t);
+		m_vodTrackIndex->addItem(QStringLiteral("Track %1").arg(t + 1), t);
+	}
+	m_vodTrack = new QCheckBox(QStringLiteral("Send a Twitch VOD track"), audio);
+	auto *vodRow = new QHBoxLayout;
+	vodRow->addWidget(m_vodTrack);
+	vodRow->addWidget(m_vodTrackIndex);
+	vodRow->addStretch(1);
+	m_streamAudioBitrate = new QComboBox(audio);
+	for (int kbps : {96, 128, 160, 192, 256, 320})
+		m_streamAudioBitrate->addItem(QStringLiteral("%1 kbps AAC").arg(kbps), kbps);
+	af->addRow(formLabel(QStringLiteral("Live mix"), m_liveTrack, audio), m_liveTrack);
+	af->addRow(label(QStringLiteral("VOD track"), "Muted", audio), vodRow);
+	af->addRow(formLabel(QStringLiteral("Audio bitrate"), m_streamAudioBitrate, audio), m_streamAudioBitrate);
+	aLay->addLayout(af);
+	lay->addWidget(audio);
+
+	// Connection -------------------------------------------------------------
+	QVBoxLayout *cLay = nullptr;
+	auto *conn = card(content, QStringLiteral("Connection"),
+			  QStringLiteral("When the connection drops, Spindle Studio retries with a growing delay. "
+					 "End stream stops retrying at once."),
+			  &cLay);
+	auto *cf = form();
+	m_retries = new QSpinBox(conn);
+	m_retries->setRange(0, 100);
+	m_retries->setSpecialValueText(QStringLiteral("Do not reconnect"));
+	m_retryDelay = new QSpinBox(conn);
+	m_retryDelay->setRange(1, 60);
+	m_retryDelay->setSuffix(QStringLiteral(" s first delay"));
+	cf->addRow(formLabel(QStringLiteral("Reconnect attempts"), m_retries, conn), m_retries);
+	cf->addRow(formLabel(QStringLiteral("Retry delay"), m_retryDelay, conn), m_retryDelay);
+	cLay->addLayout(cf);
+	lay->addWidget(conn);
+
+	// Enhanced Broadcasting disclosure ---------------------------------------
+	QVBoxLayout *eLay = nullptr;
+	auto *eb = card(content, QStringLiteral("Twitch Enhanced Broadcasting"),
+			QStringLiteral("Not available in Spindle Studio. In OBS Studio 33 this feature (several video "
+				       "renditions sent at once) is part of OBS Studio's own application, not of the "
+				       "libobs engine or its plugins, and its configuration service is not a documented "
+				       "public API. Spindle Studio streams one rendition (the settings above) and does "
+				       "not imitate another application to obtain it."),
+			&eLay);
+	eLay->addWidget(chip(QStringLiteral("Single rendition"), QStringLiteral("planned"), eb), 0, Qt::AlignLeft);
+	lay->addWidget(eb);
+
+	auto *buttons = new QHBoxLayout;
+	m_streamState = label(QString(), "Hint", content);
+	m_streamState->setWordWrap(true);
+	m_saveStream = button(QStringLiteral("Save stream settings"), QStringLiteral("primary"), content);
+	buttons->addWidget(m_streamState, 1);
+	buttons->addWidget(m_saveStream);
+	lay->addLayout(buttons);
+	lay->addStretch(1);
+
+	connect(m_service, &QComboBox::currentIndexChanged, this, &SettingsPage::updateStreamForm);
+	connect(m_vodTrack, &QCheckBox::toggled, this, &SettingsPage::updateStreamForm);
+	connect(m_streamEncoder, &QComboBox::currentIndexChanged, this, [this]() {
+		if (m_streamEncoder->currentData().toString() != m_studio->settings().profile().stream.videoEncoderId)
+			m_streamEncoderJson.clear();
+		else
+			m_streamEncoderJson = m_studio->settings().profile().stream.videoEncoderSettingsJson;
+		updateStreamForm();
+	});
+	connect(m_streamEncoderOptions, &QPushButton::clicked, this, [this]() {
+		editEncoderOptions(m_streamEncoder, &m_streamEncoderJson, QStringLiteral("Stream encoder options"));
+		updateStreamForm();
+	});
+	connect(m_saveStream, &QPushButton::clicked, this, [this]() {
+		QString error;
+		if (!saveStreamFromForm(&error))
+			showError(this, QStringLiteral("Stream settings not saved"), error);
+	});
+	connect(m_setKey, &QPushButton::clicked, this, [this]() {
+		const QString service = m_service->currentData().toString();
+		bool ok = false;
+		const QString key = QInputDialog::getText(this, QStringLiteral("Stream key"),
+							  service == QLatin1String("twitch")
+								  ? QStringLiteral("Paste your Twitch stream key (Creator "
+										   "Dashboard › Settings › Stream). It is "
+										   "saved to Windows Credential Manager.")
+								  : QStringLiteral("Paste the stream key for the custom server. "
+										   "It is saved to Windows Credential "
+										   "Manager."),
+							  QLineEdit::Password, QString(), &ok);
+		if (!ok || key.trimmed().isEmpty())
+			return;
+		QString error;
+		if (!m_studio->setStreamKey(service, key, &error))
+			showError(this, QStringLiteral("Stream key not saved"), error);
+	});
+	connect(m_removeKey, &QPushButton::clicked, this, [this]() {
+		const QString service = m_service->currentData().toString();
+		if (!confirm(this, QStringLiteral("Remove the stream key?"),
+			     QStringLiteral("The key is deleted from Windows Credential Manager. You can add it again at "
+					    "any time."),
+			     QStringLiteral("Remove key")))
+			return;
+		QString error;
+		if (!m_studio->removeStreamKey(service, &error))
+			showError(this, QStringLiteral("Stream key not removed"), error);
+	});
+}
+
+void SettingsPage::updateStreamForm()
+{
+	const bool twitch = m_service->currentData().toString() == QLatin1String("twitch");
+	for (QWidget *w : m_twitchRows)
+		if (w)
+			w->setVisible(twitch);
+	for (QWidget *w : m_customRows)
+		if (w)
+			w->setVisible(!twitch);
+	m_vodTrack->setEnabled(twitch);
+	m_vodTrack->setToolTip(twitch ? QString()
+				      : QStringLiteral("The VOD track is a Twitch feature; it is not sent to custom servers."));
+	m_vodTrackIndex->setEnabled(twitch && m_vodTrack->isChecked());
+	m_streamEncoderSummary->setText(encoderSummary(m_studio->engine(), m_streamEncoder->currentData().toString(),
+						       m_streamEncoderJson,
+						       QStringLiteral("Automatic chooses NVENC H.264 when present")));
+	m_streamEncoderOptions->setEnabled(!m_streamEncoder->currentData().toString().isEmpty());
+	updateStreamKeyState();
+}
+
+void SettingsPage::updateStreamKeyState()
+{
+	const QString service = m_service->currentData().toString();
+	const bool has = m_studio->hasStreamKey(service);
+	m_keyState->setText(has ? QStringLiteral("Saved in Windows Credential Manager") : QStringLiteral("Not set"));
+	setTone(m_keyState, has ? QStringLiteral("ok") : QStringLiteral("warn"));
+	m_setKey->setText(has ? QStringLiteral("Replace…") : QStringLiteral("Set stream key…"));
+	m_removeKey->setEnabled(has);
+}
+
+bool SettingsPage::saveStreamFromForm(QString *error)
+{
+	ProfileConfig p = m_studio->settings().profile();
+	StreamConfig s = p.stream;
+	s.service = m_service->currentData().toString();
+	if (s.service == QLatin1String("twitch")) {
+		s.server = m_twitchServer->currentData().toString();
+		if (s.server.isEmpty())
+			s.server = QStringLiteral("auto");
+	} else {
+		const QString server = m_customServer->text().trimmed();
+		const QUrl url(server);
+		const QString scheme = url.scheme().toLower();
+		if (!url.isValid() || url.host().isEmpty() ||
+		    (scheme != QLatin1String("rtmp") && scheme != QLatin1String("rtmps"))) {
+			if (error)
+				*error = QStringLiteral("Enter a server address that starts with rtmp:// or rtmps:// and "
+							"names a host.");
+			return false;
+		}
+		if (!url.userInfo().isEmpty() || url.hasQuery()) {
+			if (error)
+				*error = QStringLiteral("Put credentials in the stream key, not in the server address "
+							"(the address is shown on screen and in logs).");
+			return false;
+		}
+		s.server = server;
+	}
+	s.videoEncoderId = m_streamEncoder->currentData().toString();
+	s.videoEncoderSettingsJson = s.videoEncoderId.isEmpty() ? QString() : m_streamEncoderJson;
+	s.videoBitrateKbps = m_videoBitrate->value();
+	s.keyframeSec = m_keyframe->value();
+	s.audioBitrateKbps = m_streamAudioBitrate->currentData().toInt();
+	const QStringList size = m_streamSize->currentData().toString().split(QLatin1Char('x'));
+	s.scaledWidth = size.value(0).toUInt();
+	s.scaledHeight = size.value(1).toUInt();
+	if (s.scaledWidth && (s.scaledWidth > p.video.outputWidth || s.scaledHeight > p.video.outputHeight)) {
+		if (error)
+			*error = QStringLiteral("The stream resolution cannot be larger than the canvas output (%1×%2).")
+					 .arg(p.video.outputWidth)
+					 .arg(p.video.outputHeight);
+		return false;
+	}
+	s.liveTrack = m_liveTrack->currentData().toInt();
+	s.vodTrack = s.service == QLatin1String("twitch") && m_vodTrack->isChecked();
+	s.vodTrackIndex = m_vodTrackIndex->currentData().toInt();
+	if (s.vodTrack && s.vodTrackIndex == s.liveTrack) {
+		if (error)
+			*error = QStringLiteral("The VOD track must be a different mixer track than the live mix.");
+		return false;
+	}
+	s.reconnectRetries = m_retries->value();
+	s.reconnectDelaySec = m_retryDelay->value();
+	s.applyServiceLimits = m_serviceLimits->isChecked();
+	m_selfUpdate = true;
+	m_studio->updateStreamConfig(s);
+	m_selfUpdate = false;
+	log::info("[settings] stream saved: service=%s encoder=%s %d kbps keyint=%ds size=%ux%u live=%d vod=%s",
+		  s.service.toUtf8().constData(), s.videoEncoderId.isEmpty() ? "auto" : s.videoEncoderId.toUtf8().constData(),
+		  s.videoBitrateKbps, s.keyframeSec, s.scaledWidth, s.scaledHeight, s.liveTrack + 1,
+		  s.vodTrack ? QByteArray::number(s.vodTrackIndex + 1).constData() : "off");
+	emit m_studio->notify(QStringLiteral("info"), QStringLiteral("Stream settings saved. They apply to the next stream."));
+	return true;
+}
+
+// --- Output -----------------------------------------------------------------
+
+void SettingsPage::buildOutput()
+{
+	QVBoxLayout *lay = nullptr;
+	QWidget *content = addSection(QStringLiteral("output"), QStringLiteral("Output"),
+				      QStringLiteral("Local recording. Encoder options use the encoder's own defaults unless "
+						     "you change them; only the options you change are stored."),
+				      &lay);
+
+	QVBoxLayout *pLay = nullptr;
+	auto *preset = card(content, QStringLiteral("Studio preset"),
+			    QStringLiteral("2560×1440 at 60 fps (NV12, Rec. 709 limited, SDR). Recording: NVENC AV1, CQP "
+					   "18, preset P5, quarter-resolution multipass, look-ahead off, adaptive "
+					   "quantisation on, Hybrid MP4, tracks 1–3. Stream: NVENC H.264 CBR 6000 kbps, "
+					   "keyframe 2 s, GPU-scaled to 1920×1080, live mix on track 1 and the Twitch VOD "
+					   "track on track 2. Applied only when you press the button, and only if this "
+					   "computer has the encoders."),
+			    &pLay);
+	auto *presetRow = new QHBoxLayout;
+	m_presetState = label(QString(), "Hint", preset);
+	m_presetState->setWordWrap(true);
+	m_presetButton = button(QStringLiteral("Apply studio preset…"), QStringLiteral("primary"), preset);
+	presetRow->addWidget(m_presetState, 1);
+	presetRow->addWidget(m_presetButton);
+	pLay->addLayout(presetRow);
+	lay->addWidget(preset);
+
+	QVBoxLayout *outLay = nullptr;
+	auto *outCard = card(content, QStringLiteral("Recording"), QString(), &outLay);
+	auto *of = form();
+	auto *folderRow = new QHBoxLayout;
+	m_folder = new QLineEdit(outCard);
+	m_folder->setAccessibleName(QStringLiteral("Recording folder"));
+	auto *browse = button(QStringLiteral("Browse…"), QString(), outCard);
+	folderRow->addWidget(m_folder, 1);
+	folderRow->addWidget(browse);
+	m_format = new QComboBox(outCard);
+	m_format->setAccessibleName(QStringLiteral("Recording format"));
+	m_format->addItem(QStringLiteral("Hybrid MP4 — playable even after a crash"), QStringLiteral("hybrid_mp4"));
+	m_format->addItem(QStringLiteral("Hybrid MOV"), QStringLiteral("hybrid_mov"));
+	m_format->addItem(QStringLiteral("Matroska (MKV)"), QStringLiteral("mkv"));
+	m_format->addItem(QStringLiteral("MPEG-4 (MP4)"), QStringLiteral("mp4"));
+	m_format->addItem(QStringLiteral("QuickTime (MOV)"), QStringLiteral("mov"));
+	m_format->addItem(QStringLiteral("Flash Video (FLV)"), QStringLiteral("flv"));
+	m_filename = new QLineEdit(outCard);
+	m_filename->setAccessibleName(QStringLiteral("File name format"));
+	m_encoder = new QComboBox(outCard);
+	m_encoder->setAccessibleName(QStringLiteral("Video encoder"));
+	m_encoder->addItem(QStringLiteral("Automatic — hardware first"), QString());
+	for (const EncoderTypeInfo &e : m_studio->engine()->videoEncoders())
+		m_encoder->addItem(QStringLiteral("%1 · %2%3")
+					   .arg(e.displayName, e.codec.toUpper(),
+						e.hardware ? QStringLiteral(" · hardware") : QString()),
+				   e.id);
+	auto *encRow = new QHBoxLayout;
+	m_encoderSummary = label(QString(), "Hint", outCard);
+	m_encoderOptions = button(QStringLiteral("Encoder options…"), QString(), outCard);
+	m_encoderReset = button(QStringLiteral("Use defaults"), QStringLiteral("ghost"), outCard);
+	encRow->addWidget(m_encoderSummary, 1);
+	encRow->addWidget(m_encoderReset);
+	encRow->addWidget(m_encoderOptions);
+	m_audioBitrate = new QComboBox(outCard);
+	m_audioBitrate->setAccessibleName(QStringLiteral("Audio bitrate"));
+	for (int kbps : {96, 128, 160, 192, 256, 320})
+		m_audioBitrate->addItem(QStringLiteral("%1 kbps AAC").arg(kbps), kbps);
+	auto *tracksRow = new QHBoxLayout;
+	tracksRow->setSpacing(12);
+	for (int t = 0; t < 6; ++t) {
+		m_tracks[t] = new QCheckBox(QString::number(t + 1), outCard);
+		m_tracks[t]->setAccessibleName(QStringLiteral("Record audio track %1").arg(t + 1));
+		tracksRow->addWidget(m_tracks[t]);
+	}
+	tracksRow->addStretch(1);
+	of->addRow(formLabel(QStringLiteral("Folder"), m_folder, outCard), folderRow);
+	of->addRow(formLabel(QStringLiteral("Format"), m_format, outCard), m_format);
+	of->addRow(formLabel(QStringLiteral("File name"), m_filename, outCard), m_filename);
+	of->addRow(formLabel(QStringLiteral("Video encoder"), m_encoder, outCard), m_encoder);
+	of->addRow(label(QString(), nullptr, outCard), encRow);
+	of->addRow(formLabel(QStringLiteral("Audio"), m_audioBitrate, outCard), m_audioBitrate);
+	of->addRow(label(QStringLiteral("Recorded tracks"), "Muted", outCard), tracksRow);
+	outLay->addLayout(of);
+	auto *trackHint = label(QStringLiteral("Each checked mixer track becomes a separate audio track in the file. "
+					       "Suggested routing: track 1 live mix, track 2 Twitch VOD (no music), "
+					       "track 3 local recording."),
+				"Hint", outCard);
+	trackHint->setWordWrap(true);
+	outLay->addWidget(trackHint);
+	auto *outButtons = new QHBoxLayout;
+	m_outputState = label(QString(), "Hint", outCard);
+	m_outputState->setWordWrap(true);
+	m_saveOutput = button(QStringLiteral("Save output settings"), QStringLiteral("primary"), outCard);
+	outButtons->addWidget(m_outputState, 1);
+	outButtons->addWidget(m_saveOutput);
+	outLay->addLayout(outButtons);
+	lay->addWidget(outCard);
+	lay->addStretch(1);
+
+	connect(m_presetButton, &QPushButton::clicked, this, [this]() {
+		QString error;
+		if (!applyStudioPreset(&error) && !error.isEmpty())
+			showError(this, QStringLiteral("Studio preset not applied"), error);
+	});
+	connect(m_saveOutput, &QPushButton::clicked, this, [this]() {
+		QString error;
+		if (!saveOutputFromForm(&error))
+			showError(this, QStringLiteral("Output settings not saved"), error);
+	});
+	connect(browse, &QPushButton::clicked, this, [this]() {
+		const QString dir = QFileDialog::getExistingDirectory(this, QStringLiteral("Recording folder"), m_folder->text());
+		if (!dir.isEmpty())
+			m_folder->setText(QDir::toNativeSeparators(dir));
+	});
+	connect(m_encoder, &QComboBox::currentIndexChanged, this, [this]() {
+		// Options belong to one encoder; switching encoders starts from its defaults.
+		if (m_encoder->currentData().toString() != m_studio->settings().profile().recording.videoEncoderId)
+			m_encoderJson.clear();
+		else
+			m_encoderJson = m_studio->settings().profile().recording.videoEncoderSettingsJson;
+		updateEncoderSummary();
+	});
+	connect(m_encoderOptions, &QPushButton::clicked, this, [this]() {
+		editEncoderOptions(m_encoder, &m_encoderJson, QStringLiteral("Recording encoder options"));
+		updateEncoderSummary();
+	});
+	connect(m_encoderReset, &QPushButton::clicked, this, [this]() {
+		m_encoderJson.clear();
+		updateEncoderSummary();
+	});
+}
+
+bool SettingsPage::applyStudioPreset(QString *error, bool askFirst)
+{
+	BroadcastEngine *engine = m_studio->engine();
+	if (engine->outputsActive()) {
+		if (error)
+			*error = QStringLiteral("Stop recording and streaming before changing the video setup.");
+		return false;
+	}
+	const QVector<EncoderTypeInfo> encoders = engine->videoEncoders();
+	auto has = [&encoders](const char *id) {
+		return std::any_of(encoders.begin(), encoders.end(),
+				   [id](const EncoderTypeInfo &e) { return e.id == QLatin1String(id); });
+	};
+	QStringList missing;
+	if (!has(kPresetAv1))
+		missing << QStringLiteral("NVENC AV1 (needs an NVIDIA RTX 40-series or newer GPU and driver)");
+	if (!has(kPresetH264))
+		missing << QStringLiteral("NVENC H.264");
+	if (!missing.isEmpty()) {
+		if (error)
+			*error = QStringLiteral("This computer does not provide: %1. Nothing was changed; choose "
+						"encoders manually below.")
+					 .arg(missing.join(QStringLiteral("; ")));
+		return false;
+	}
+	if (askFirst && !confirm(this, QStringLiteral("Apply the studio preset?"),
+		     QStringLiteral("Video becomes 2560×1440 at 60 fps. Recording uses NVENC AV1 CQP 18 in Hybrid MP4 "
+				    "with tracks 1–3. The stream uses NVENC H.264 at 6000 kbps scaled to 1080p, with "
+				    "the Twitch VOD track on track 2. Your recording folder, file names and stream "
+				    "key are kept."),
+		     QStringLiteral("Apply preset"), false))
+		return false;
+
+	ProfileConfig p = m_studio->settings().profile();
+	VideoConfig v = p.video;
+	v.baseWidth = v.outputWidth = 2560;
+	v.baseHeight = v.outputHeight = 1440;
+	v.fpsNum = 60;
+	v.fpsDen = 1;
+	v.colorFormat = QStringLiteral("NV12");
+	v.colorSpace = QStringLiteral("709");
+	v.colorRange = QStringLiteral("Partial");
+	m_selfUpdate = true;
+	const bool videoOk = m_studio->applyVideo(v, error);
+	m_selfUpdate = false;
+	if (!videoOk)
+		return false;
+
+	p = m_studio->settings().profile();
+	p.recording.format = QStringLiteral("hybrid_mp4");
+	p.recording.videoEncoderId = QLatin1String(kPresetAv1);
+	p.recording.videoEncoderSettingsJson =
+		QStringLiteral(R"({"rate_control":"CQP","cqp":18,"preset":"p5","multipass":"qres","lookahead":false,"adaptive_quantization":true})");
+	p.recording.tracks = 0x7;
+	p.stream.videoEncoderId = QLatin1String(kPresetH264);
+	p.stream.videoEncoderSettingsJson =
+		QStringLiteral(R"({"preset":"p5","multipass":"qres","lookahead":false,"adaptive_quantization":true})");
+	p.stream.videoBitrateKbps = 6000;
+	p.stream.keyframeSec = 2;
+	p.stream.scaledWidth = 1920;
+	p.stream.scaledHeight = 1080;
+	p.stream.liveTrack = 0;
+	p.stream.vodTrack = p.stream.service == QLatin1String("twitch");
+	p.stream.vodTrackIndex = 1;
+	commitProfile(p);
+	loadFromProfile();
+	log::info("[settings] studio preset applied (1440p60, AV1 CQP18 hybrid MP4 tracks 1-3, stream H.264 1080p)");
+	emit m_studio->notify(QStringLiteral("info"), QStringLiteral("Studio preset applied."));
+	return true;
+}
+
+// --- Audio ------------------------------------------------------------------
+
+void SettingsPage::buildAudio()
+{
+	QVBoxLayout *lay = nullptr;
+	QWidget *content = addSection(QStringLiteral("audio"), QStringLiteral("Audio"),
+				      QStringLiteral("Engine audio format. Devices, monitoring, filters and track routing "
+						     "are in the Audio workspace."),
+				      &lay);
+	QVBoxLayout *audioLay = nullptr;
+	auto *audioCard = card(content, QStringLiteral("Audio engine"),
+			       QStringLiteral("Takes effect the next time Spindle Studio starts."), &audioLay);
+	auto *af = form();
+	m_sampleRate = new QComboBox(audioCard);
+	m_sampleRate->addItem(QStringLiteral("48 kHz"), 48000);
+	m_sampleRate->addItem(QStringLiteral("44.1 kHz"), 44100);
+	m_channels = new QComboBox(audioCard);
+	m_channels->addItem(QStringLiteral("Stereo"), QStringLiteral("Stereo"));
+	m_channels->addItem(QStringLiteral("Mono"), QStringLiteral("Mono"));
+	af->addRow(formLabel(QStringLiteral("Sample rate"), m_sampleRate, audioCard), m_sampleRate);
+	af->addRow(formLabel(QStringLiteral("Channels"), m_channels, audioCard), m_channels);
+	audioLay->addLayout(af);
+	lay->addWidget(audioCard);
+	auto *open = button(QStringLiteral("Open the Audio workspace"), QString(), content);
+	open->setIcon(icon(QStringLiteral("audio")));
+	lay->addWidget(open, 0, Qt::AlignLeft);
+	lay->addStretch(1);
+
+	auto saveEngineAudio = [this]() {
+		ProfileConfig p = m_studio->settings().profile();
+		p.audio.sampleRate = m_sampleRate->currentData().toUInt();
+		p.audio.channelSetup = m_channels->currentData().toString();
+		commitProfile(p);
+	};
+	connect(m_sampleRate, &QComboBox::activated, this, saveEngineAudio);
+	connect(m_channels, &QComboBox::activated, this, saveEngineAudio);
+	connect(open, &QPushButton::clicked, this, [this]() { m_window->showPage(QStringLiteral("audio")); });
+}
+
+// --- Video ------------------------------------------------------------------
+
+void SettingsPage::buildVideo()
+{
+	QVBoxLayout *lay = nullptr;
+	QWidget *content = addSection(QStringLiteral("video"), QStringLiteral("Video"),
+				      QStringLiteral("Canvas and output format. Changes apply when you press Apply; the engine "
+						     "cannot reset video while recording or streaming."),
+				      &lay);
 	QVBoxLayout *videoLay = nullptr;
-	auto *videoCard = card(content, QStringLiteral("Video"),
-			       QStringLiteral("Changes apply when you press Apply. The engine cannot reset video while "
-					      "recording."),
-			       &videoLay);
+	auto *videoCard = card(content, QString(), QString(), &videoLay);
 	auto *vf = form();
 	m_base = resolutionCombo(videoCard);
 	m_base->setAccessibleName(QStringLiteral("Base canvas resolution"));
@@ -176,222 +907,234 @@ SettingsPage::SettingsPage(Studio *studio, MainWindow *window, QWidget *parent)
 	videoButtons->addWidget(m_videoState, 1);
 	videoButtons->addWidget(m_applyVideo);
 	videoLay->addLayout(videoButtons);
-
-	// --- Output ------------------------------------------------------------
-	QVBoxLayout *outLay = nullptr;
-	auto *outCard = card(content, QStringLiteral("Output · local recording"),
-			     QStringLiteral("Stage 1 records locally only. Encoder options use the encoder's own defaults "
-					    "unless you change them; only the options you change are stored."),
-			     &outLay);
-	auto *of = form();
-	auto *folderRow = new QHBoxLayout;
-	m_folder = new QLineEdit(outCard);
-	m_folder->setAccessibleName(QStringLiteral("Recording folder"));
-	auto *browse = button(QStringLiteral("Browse…"), QString(), outCard);
-	folderRow->addWidget(m_folder, 1);
-	folderRow->addWidget(browse);
-	m_format = new QComboBox(outCard);
-	m_format->setAccessibleName(QStringLiteral("Recording format"));
-	m_format->addItem(QStringLiteral("Hybrid MP4 — playable even after a crash"), QStringLiteral("hybrid_mp4"));
-	m_format->addItem(QStringLiteral("Hybrid MOV"), QStringLiteral("hybrid_mov"));
-	m_format->addItem(QStringLiteral("Matroska (MKV)"), QStringLiteral("mkv"));
-	m_format->addItem(QStringLiteral("MPEG-4 (MP4)"), QStringLiteral("mp4"));
-	m_format->addItem(QStringLiteral("QuickTime (MOV)"), QStringLiteral("mov"));
-	m_format->addItem(QStringLiteral("Flash Video (FLV)"), QStringLiteral("flv"));
-	m_filename = new QLineEdit(outCard);
-	m_filename->setAccessibleName(QStringLiteral("File name format"));
-	m_encoder = new QComboBox(outCard);
-	m_encoder->setAccessibleName(QStringLiteral("Video encoder"));
-	m_encoder->addItem(QStringLiteral("Automatic — hardware first"), QString());
-	for (const EncoderTypeInfo &e : studio->engine()->videoEncoders())
-		m_encoder->addItem(QStringLiteral("%1 · %2%3")
-					   .arg(e.displayName, e.codec.toUpper(),
-						e.hardware ? QStringLiteral(" · hardware") : QString()),
-				   e.id);
-	auto *encRow = new QHBoxLayout;
-	m_encoderSummary = label(QString(), "Hint", outCard);
-	m_encoderOptions = button(QStringLiteral("Encoder options…"), QString(), outCard);
-	m_encoderReset = button(QStringLiteral("Use defaults"), QStringLiteral("ghost"), outCard);
-	encRow->addWidget(m_encoderSummary, 1);
-	encRow->addWidget(m_encoderReset);
-	encRow->addWidget(m_encoderOptions);
-	m_audioBitrate = new QComboBox(outCard);
-	m_audioBitrate->setAccessibleName(QStringLiteral("Audio bitrate"));
-	for (int kbps : {96, 128, 160, 192, 256, 320})
-		m_audioBitrate->addItem(QStringLiteral("%1 kbps AAC").arg(kbps), kbps);
-	auto *tracksRow = new QHBoxLayout;
-	tracksRow->setSpacing(10);
-	for (int t = 0; t < 6; ++t) {
-		m_tracks[t] = new QCheckBox(QString::number(t + 1), outCard);
-		m_tracks[t]->setAccessibleName(QStringLiteral("Record audio track %1").arg(t + 1));
-		tracksRow->addWidget(m_tracks[t]);
-	}
-	tracksRow->addStretch(1);
-	of->addRow(formLabel(QStringLiteral("Folder"), m_folder, outCard), folderRow);
-	of->addRow(formLabel(QStringLiteral("Format"), m_format, outCard), m_format);
-	of->addRow(formLabel(QStringLiteral("File name"), m_filename, outCard), m_filename);
-	of->addRow(formLabel(QStringLiteral("Video encoder"), m_encoder, outCard), m_encoder);
-	of->addRow(label(QString(), nullptr, outCard), encRow);
-	of->addRow(formLabel(QStringLiteral("Audio"), m_audioBitrate, outCard), m_audioBitrate);
-	of->addRow(label(QStringLiteral("Audio tracks"), "Muted", outCard), tracksRow);
-	outLay->addLayout(of);
-	auto *outButtons = new QHBoxLayout;
-	m_outputState = label(QString(), "Hint", outCard);
-	m_outputState->setWordWrap(true);
-	m_saveOutput = button(QStringLiteral("Save output settings"), QStringLiteral("primary"), outCard);
-	outButtons->addWidget(m_outputState, 1);
-	outButtons->addWidget(m_saveOutput);
-	outLay->addLayout(outButtons);
-
-	// --- Audio engine & transition -----------------------------------------
-	auto *row = new QHBoxLayout;
-	row->setSpacing(14);
-	QVBoxLayout *audioLay = nullptr;
-	auto *audioCard = card(content, QStringLiteral("Audio engine"),
-			       QStringLiteral("Takes effect the next time Spindle Studio starts."), &audioLay);
-	auto *af = form();
-	m_sampleRate = new QComboBox(audioCard);
-	m_sampleRate->addItem(QStringLiteral("48 kHz"), 48000);
-	m_sampleRate->addItem(QStringLiteral("44.1 kHz"), 44100);
-	m_channels = new QComboBox(audioCard);
-	m_channels->addItem(QStringLiteral("Stereo"), QStringLiteral("Stereo"));
-	m_channels->addItem(QStringLiteral("Mono"), QStringLiteral("Mono"));
-	af->addRow(formLabel(QStringLiteral("Sample rate"), m_sampleRate, audioCard), m_sampleRate);
-	af->addRow(formLabel(QStringLiteral("Channels"), m_channels, audioCard), m_channels);
-	audioLay->addLayout(af);
-	audioLay->addStretch(1);
-	row->addWidget(audioCard, 1);
-
-	QVBoxLayout *transLay = nullptr;
-	auto *transCard = card(content, QStringLiteral("Scene transition"),
-			       QStringLiteral("Applies immediately to scene switches."), &transLay);
-	auto *tf = form();
-	m_transition = new QComboBox(transCard);
-	m_transition->addItem(QStringLiteral("Fade"), QStringLiteral("fade_transition"));
-	m_transition->addItem(QStringLiteral("Cut"), QStringLiteral("cut_transition"));
-	m_transitionMs = new QSpinBox(transCard);
-	m_transitionMs->setRange(50, 5000);
-	m_transitionMs->setSingleStep(50);
-	m_transitionMs->setSuffix(QStringLiteral(" ms"));
-	m_transitionMs->setKeyboardTracking(false);
-	tf->addRow(formLabel(QStringLiteral("Type"), m_transition, transCard), m_transition);
-	tf->addRow(formLabel(QStringLiteral("Duration"), m_transitionMs, transCard), m_transitionMs);
-	transLay->addLayout(tf);
-	transLay->addStretch(1);
-	row->addWidget(transCard, 1);
 	lay->addWidget(videoCard);
-	lay->addWidget(outCard);
-	lay->addLayout(row);
-
-	// --- Workspace ---------------------------------------------------------
-	QVBoxLayout *wsLay = nullptr;
-	auto *wsCard = card(content, QStringLiteral("Workspace"), QString(), &wsLay);
-	m_lowImpact = new QCheckBox(QStringLiteral("Low-impact mode — refresh meters at 10 Hz and statistics every 2 s"),
-				    wsCard);
-	wsLay->addWidget(m_lowImpact);
-	auto *motion = label(QStringLiteral("Motion: the interface uses no decorative animation, so the Windows "
-					    "reduced-motion preference is always respected."),
-			     "Hint", wsCard);
-	motion->setWordWrap(true);
-	wsLay->addWidget(motion);
-	auto *resetLayout = button(QStringLiteral("Reset window layout"), QString(), wsCard);
-	resetLayout->setToolTip(QStringLiteral("Restores the default panel sizes and window size the next time Spindle "
-					       "Studio starts"));
-	wsLay->addWidget(resetLayout, 0, Qt::AlignLeft);
-	lay->addWidget(wsCard);
-
-	// --- About -------------------------------------------------------------
-	QVBoxLayout *aboutLay = nullptr;
-	auto *aboutCard = card(content, QStringLiteral("About"), QString(), &aboutLay);
-	m_about = label(QString(), nullptr, aboutCard);
-	m_about->setWordWrap(true);
-	m_about->setTextFormat(Qt::PlainText);
-	m_about->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
-	aboutLay->addWidget(m_about);
-	auto *aboutButtons = new QHBoxLayout;
-	auto *logs = button(QStringLiteral("Open logs folder"), QString(), aboutCard);
-	auto *config = button(QStringLiteral("Open settings folder"), QString(), aboutCard);
-	aboutButtons->addWidget(logs);
-	aboutButtons->addWidget(config);
-	aboutButtons->addStretch(1);
-	aboutLay->addLayout(aboutButtons);
-	lay->addWidget(aboutCard);
 	lay->addStretch(1);
-	content->setMaximumWidth(1100);
-	setWidget(content);
 
 	connect(m_applyVideo, &QPushButton::clicked, this, [this]() {
 		QString error;
 		if (!applyVideoFromForm(&error))
 			showError(this, QStringLiteral("Video settings not applied"), error);
 	});
-	connect(m_saveOutput, &QPushButton::clicked, this, [this]() {
-		QString error;
-		if (!saveOutputFromForm(&error))
-			showError(this, QStringLiteral("Output settings not saved"), error);
-	});
-	connect(browse, &QPushButton::clicked, this, [this]() {
-		const QString dir = QFileDialog::getExistingDirectory(this, QStringLiteral("Recording folder"), m_folder->text());
-		if (!dir.isEmpty())
-			m_folder->setText(QDir::toNativeSeparators(dir));
-	});
-	connect(m_encoder, &QComboBox::currentIndexChanged, this, [this]() {
-		// Options belong to one encoder; switching encoders starts from its defaults.
-		if (m_encoder->currentData().toString() != m_studio->settings().profile().recording.videoEncoderId)
-			m_encoderJson.clear();
-		else
-			m_encoderJson = m_studio->settings().profile().recording.videoEncoderSettingsJson;
-		updateEncoderSummary();
-	});
-	connect(m_encoderOptions, &QPushButton::clicked, this, &SettingsPage::editEncoderOptions);
-	connect(m_encoderReset, &QPushButton::clicked, this, [this]() {
-		m_encoderJson.clear();
-		updateEncoderSummary();
-	});
-	auto saveEngineAudio = [this]() {
-		ProfileConfig p = m_studio->settings().profile();
-		p.audio.sampleRate = m_sampleRate->currentData().toUInt();
-		p.audio.channelSetup = m_channels->currentData().toString();
-		commitProfile(p);
+}
+
+// --- Transitions ------------------------------------------------------------
+
+void SettingsPage::buildTransitions()
+{
+	QVBoxLayout *lay = nullptr;
+	QWidget *content = addSection(QStringLiteral("transitions"), QStringLiteral("Transitions"),
+				      QStringLiteral("The transition used when you switch scenes. Applies immediately."),
+				      &lay);
+	QVBoxLayout *tLay = nullptr;
+	auto *tCard = card(content, QString(), QString(), &tLay);
+	auto *tf = form();
+	m_transition = new QComboBox(tCard);
+	m_transition->setAccessibleName(QStringLiteral("Transition type"));
+	for (const QString &id : m_studio->engine()->transitionTypes())
+		m_transition->addItem(transitionName(id), id);
+	m_transitionMs = new QSpinBox(tCard);
+	m_transitionMs->setRange(50, 10000);
+	m_transitionMs->setSingleStep(50);
+	m_transitionMs->setSuffix(QStringLiteral(" ms"));
+	m_transitionMs->setKeyboardTracking(false);
+	tf->addRow(formLabel(QStringLiteral("Type"), m_transition, tCard), m_transition);
+	tf->addRow(formLabel(QStringLiteral("Duration"), m_transitionMs, tCard), m_transitionMs);
+
+	m_directionBox = new QWidget(tCard);
+	auto *dirLay = new QHBoxLayout(m_directionBox);
+	dirLay->setContentsMargins(0, 0, 0, 0);
+	m_direction = new QComboBox(m_directionBox);
+	for (const char *d : {"left", "right", "up", "down"})
+		m_direction->addItem(QString::fromLatin1(d).replace(0, 1, QString::fromLatin1(d).left(1).toUpper()),
+				     QLatin1String(d));
+	dirLay->addWidget(m_direction);
+	tf->addRow(formLabel(QStringLiteral("Direction"), m_direction, tCard), m_directionBox);
+
+	m_stingerBox = new QWidget(tCard);
+	auto *stLay = new QHBoxLayout(m_stingerBox);
+	stLay->setContentsMargins(0, 0, 0, 0);
+	m_stingerPath = new QLineEdit(m_stingerBox);
+	m_stingerPath->setPlaceholderText(QStringLiteral("Video file with alpha (WebM VP9, MOV ProRes 4444) or a plain clip"));
+	auto *browse = button(QStringLiteral("Browse…"), QString(), m_stingerBox);
+	m_stingerPoint = new QSpinBox(m_stingerBox);
+	m_stingerPoint->setRange(0, 120000);
+	m_stingerPoint->setSuffix(QStringLiteral(" ms cut point"));
+	stLay->addWidget(m_stingerPath, 1);
+	stLay->addWidget(browse);
+	stLay->addWidget(m_stingerPoint);
+	tf->addRow(label(QStringLiteral("Stinger"), "Muted", tCard), m_stingerBox);
+	tLay->addLayout(tf);
+	auto *apply = button(QStringLiteral("Apply transition"), QStringLiteral("primary"), tCard);
+	tLay->addWidget(apply, 0, Qt::AlignRight);
+	lay->addWidget(tCard);
+	lay->addStretch(1);
+
+	auto updateVisibility = [this]() {
+		const QString t = m_transition->currentData().toString();
+		m_directionBox->setVisible(t == QLatin1String("swipe_transition") || t == QLatin1String("slide_transition"));
+		m_direction->parentWidget()->setVisible(m_directionBox->isVisible());
+		m_stingerBox->setVisible(t == QLatin1String("obs_stinger_transition"));
+		m_transitionMs->setEnabled(t != QLatin1String("cut_transition") &&
+					   t != QLatin1String("obs_stinger_transition"));
 	};
-	connect(m_sampleRate, &QComboBox::activated, this, saveEngineAudio);
-	connect(m_channels, &QComboBox::activated, this, saveEngineAudio);
-	auto saveTransition = [this]() {
+	connect(m_transition, &QComboBox::currentIndexChanged, this, updateVisibility);
+	connect(browse, &QPushButton::clicked, this, [this]() {
+		const QString f = QFileDialog::getOpenFileName(this, QStringLiteral("Stinger video"), m_stingerPath->text(),
+							       QStringLiteral("Video (*.webm *.mov *.mp4 *.mkv)"));
+		if (!f.isEmpty())
+			m_stingerPath->setText(QDir::toNativeSeparators(f));
+	});
+	connect(apply, &QPushButton::clicked, this, [this]() {
 		ProfileConfig p = m_studio->settings().profile();
 		p.transition.type = m_transition->currentData().toString();
 		p.transition.durationMs = m_transitionMs->value();
+		QJsonObject s;
+		if (p.transition.type == QLatin1String("swipe_transition") ||
+		    p.transition.type == QLatin1String("slide_transition"))
+			s.insert(QStringLiteral("direction"), m_direction->currentData().toString());
+		if (p.transition.type == QLatin1String("obs_stinger_transition")) {
+			const QString path = QDir::fromNativeSeparators(m_stingerPath->text().trimmed());
+			if (path.isEmpty() || !QFileInfo::exists(path)) {
+				showError(this, QStringLiteral("Stinger"), QStringLiteral("Choose an existing video file."));
+				return;
+			}
+			s.insert(QStringLiteral("path"), QDir::toNativeSeparators(path));
+			s.insert(QStringLiteral("tp_type"), 0);
+			s.insert(QStringLiteral("transition_point"), m_stingerPoint->value());
+		}
+		p.transition.settingsJson =
+			s.isEmpty() ? QString() : QString::fromUtf8(QJsonDocument(s).toJson(QJsonDocument::Compact));
 		commitProfile(p);
+		emit m_studio->notify(QStringLiteral("info"),
+				      QStringLiteral("Transition set to %1.").arg(transitionName(p.transition.type)));
+	});
+	updateVisibility();
+}
+
+// --- Hotkeys ----------------------------------------------------------------
+
+void SettingsPage::buildHotkeys()
+{
+	QVBoxLayout *lay = nullptr;
+	QWidget *content =
+		addSection(QStringLiteral("hotkeys"), QStringLiteral("Hotkeys"),
+			   QStringLiteral("Keyboard shortcuts work while Spindle Studio is the active window. There is "
+					  "deliberately no shortcut for Go Live."),
+			   &lay);
+	QVBoxLayout *hLay = nullptr;
+	auto *hCard = card(content, QString(), QString(), &hLay);
+	auto *hf = form();
+	const QList<QPair<QString, QString>> keys = {
+		{QStringLiteral("Ctrl+1 … Ctrl+0"), QStringLiteral("Switch workspace (Broadcast, Scenes, Audio, …)")},
+		{QStringLiteral("Ctrl+R"), QStringLiteral("Start or stop recording")},
+		{QStringLiteral("Ctrl+B"), QStringLiteral("Collapse or expand the sidebar")},
+		{QStringLiteral("Delete"), QStringLiteral("Remove the selected source (asks first)")},
 	};
-	connect(m_transition, &QComboBox::activated, this, saveTransition);
-	connect(m_transitionMs, &QSpinBox::valueChanged, this, saveTransition);
-	connect(m_lowImpact, &QCheckBox::toggled, this, [this](bool on) {
-		m_studio->settings().workspace.lowImpactMode = on;
-		m_window->applyLowImpact(on);
+	for (const auto &k : keys)
+		hf->addRow(label(k.first, "Value", hCard), label(k.second, "Muted", hCard));
+	hLay->addLayout(hf);
+	lay->addWidget(hCard);
+	lay->addWidget(chip(QStringLiteral("Global and customisable hotkeys — Stage 3"), QStringLiteral("planned"), content),
+		       0, Qt::AlignLeft);
+	lay->addStretch(1);
+}
+
+// --- Connections ------------------------------------------------------------
+
+void SettingsPage::buildConnections()
+{
+	QVBoxLayout *lay = nullptr;
+	addSection(QStringLiteral("connections"), QStringLiteral("Connections"),
+		   QStringLiteral("Accounts Spindle Studio signs in to. Tokens are stored only in Windows Credential "
+				  "Manager."),
+		   &lay);
+	m_connectionsLay = lay;
+}
+
+void SettingsPage::setConnectionsWidget(QWidget *widget)
+{
+	if (!m_connectionsLay || !widget)
+		return;
+	m_connectionsLay->addWidget(widget);
+	m_connectionsLay->addStretch(1);
+}
+
+// --- Advanced ---------------------------------------------------------------
+
+void SettingsPage::buildAdvanced()
+{
+	QVBoxLayout *lay = nullptr;
+	QWidget *content = addSection(QStringLiteral("advanced"), QStringLiteral("Advanced"), QString(), &lay);
+	QVBoxLayout *bLay = nullptr;
+	auto *bCard = card(content, QStringLiteral("Browser sources"),
+			   QStringLiteral("Browser sources run Chromium (CEF) in a helper process. Its cache and "
+					  "cookies are kept in Spindle Studio's own folder, separate from OBS Studio. "
+					  "Pages can read whether Spindle Studio is streaming or recording, but cannot "
+					  "control it."),
+			   &bLay);
+	m_browserHw = new QCheckBox(QStringLiteral("Hardware acceleration for browser sources (restart to apply)"), bCard);
+	bLay->addWidget(m_browserHw);
+	lay->addWidget(bCard);
+
+	QVBoxLayout *dLay = nullptr;
+	auto *dCard = card(content, QStringLiteral("Diagnostics"),
+			   QStringLiteral("Exports a text report for troubleshooting: versions, loaded modules, encoders, "
+					  "video/output settings and the recent log. Stream keys, tokens, private URLs and "
+					  "your user folder are removed. Nothing is uploaded."),
+			   &dLay);
+	auto *dRow = new QHBoxLayout;
+	auto *exportBtn = button(QStringLiteral("Export diagnostics…"), QString(), dCard);
+	auto *logs = button(QStringLiteral("Open logs folder"), QStringLiteral("ghost"), dCard);
+	auto *config = button(QStringLiteral("Open settings folder"), QStringLiteral("ghost"), dCard);
+	dRow->addWidget(exportBtn);
+	dRow->addWidget(logs);
+	dRow->addWidget(config);
+	dRow->addStretch(1);
+	dLay->addLayout(dRow);
+	lay->addWidget(dCard);
+	lay->addStretch(1);
+
+	connect(m_browserHw, &QCheckBox::toggled, this, [this](bool on) {
+		m_studio->settings().browserHwAccel = on;
 		m_studio->saveSettings();
 	});
-	connect(resetLayout, &QPushButton::clicked, this, [this]() {
-		auto &ws = m_studio->settings().workspace;
-		ws.splitters.clear();
-		ws.windowGeometry.clear();
-		ws.windowState.clear();
-		m_studio->saveSettings();
-		emit m_studio->notify(QStringLiteral("info"),
-				      QStringLiteral("The default layout is used the next time Spindle Studio starts."));
+	connect(exportBtn, &QPushButton::clicked, this, [this]() {
+		const QString file = QFileDialog::getSaveFileName(
+			this, QStringLiteral("Export diagnostics"),
+			QDir(QDir::homePath()).filePath(QStringLiteral("spindle-studio-diagnostics.txt")),
+			QStringLiteral("Text (*.txt)"));
+		if (file.isEmpty())
+			return;
+		QString error;
+		if (!diagnostics::exportReport(m_studio, file, &error))
+			showError(this, QStringLiteral("Diagnostics not exported"), error);
+		else
+			emit m_studio->notify(QStringLiteral("info"), QStringLiteral("Diagnostics saved to %1")
+									      .arg(QDir::toNativeSeparators(file)));
 	});
 	connect(logs, &QPushButton::clicked, this, []() { QDesktopServices::openUrl(QUrl::fromLocalFile(paths::logsDir())); });
 	connect(config, &QPushButton::clicked, this,
 		[]() { QDesktopServices::openUrl(QUrl::fromLocalFile(paths::configDir())); });
-
-	connect(studio->engine(), &BroadcastEngine::recordingStatusChanged, this, &SettingsPage::updateOutputLock);
-	connect(studio->engine(), &BroadcastEngine::videoConfigChanged, this, &SettingsPage::refreshStatus);
-	connect(studio, &Studio::profileChanged, this, [this]() {
-		if (m_selfUpdate)
-			refreshStatus();
-		else
-			loadFromProfile(); // profile replaced elsewhere (onboarding, Audio page)
-	});
-	loadFromProfile();
 }
+
+// --- About ------------------------------------------------------------------
+
+void SettingsPage::buildAbout()
+{
+	QVBoxLayout *lay = nullptr;
+	QWidget *content = addSection(QStringLiteral("about"), QStringLiteral("About"), QString(), &lay);
+	QVBoxLayout *aboutLay = nullptr;
+	auto *aboutCard = card(content, QString(), QString(), &aboutLay);
+	m_about = label(QString(), nullptr, aboutCard);
+	m_about->setWordWrap(true);
+	m_about->setTextFormat(Qt::PlainText);
+	m_about->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+	aboutLay->addWidget(m_about);
+	lay->addWidget(aboutCard);
+	lay->addStretch(1);
+}
+
+// --- shared -----------------------------------------------------------------
 
 void SettingsPage::commitProfile(const ProfileConfig &profile)
 {
@@ -405,6 +1148,7 @@ void SettingsPage::refreshStatus()
 	m_profileChip->setText(QStringLiteral("Profile · ") + m_studio->settings().activeProfile);
 	updateEncoderSummary();
 	updateOutputLock();
+	updateStreamForm();
 	refreshAbout();
 }
 
@@ -432,25 +1176,71 @@ void SettingsPage::loadFromProfile()
 	for (int t = 0; t < 6; ++t)
 		m_tracks[t]->setChecked(p.recording.tracks & (1u << t));
 
+	{
+		const QSignalBlocker b4(m_service);
+		const QSignalBlocker b5(m_streamEncoder);
+		const QSignalBlocker b6(m_vodTrack);
+		selectData(m_service, p.stream.service);
+		if (p.stream.service == QLatin1String("twitch")) {
+			const int i = m_twitchServer->findData(p.stream.server);
+			if (i >= 0) {
+				m_twitchServer->setCurrentIndex(i);
+			} else if (!p.stream.server.isEmpty() && p.stream.server != QLatin1String("auto")) {
+				m_twitchServer->addItem(p.stream.server, p.stream.server);
+				m_twitchServer->setCurrentIndex(m_twitchServer->count() - 1);
+			}
+		} else {
+			m_customServer->setText(p.stream.server);
+		}
+		selectData(m_streamEncoder, p.stream.videoEncoderId);
+		m_streamEncoderJson = p.stream.videoEncoderSettingsJson;
+		m_videoBitrate->setValue(p.stream.videoBitrateKbps);
+		m_keyframe->setValue(p.stream.keyframeSec);
+		selectData(m_streamAudioBitrate, p.stream.audioBitrateKbps);
+		const QString size = QStringLiteral("%1x%2").arg(p.stream.scaledWidth).arg(p.stream.scaledHeight);
+		if (m_streamSize->findData(size) < 0)
+			m_streamSize->addItem(QStringLiteral("%1 (GPU scaled)").arg(size), size);
+		selectData(m_streamSize, size);
+		selectData(m_liveTrack, p.stream.liveTrack);
+		m_vodTrack->setChecked(p.stream.vodTrack);
+		selectData(m_vodTrackIndex, p.stream.vodTrackIndex);
+		m_retries->setValue(p.stream.reconnectRetries);
+		m_retryDelay->setValue(p.stream.reconnectDelaySec);
+		m_serviceLimits->setChecked(p.stream.applyServiceLimits);
+	}
+
 	selectData(m_sampleRate, int(p.audio.sampleRate));
 	selectData(m_channels, p.audio.channelSetup);
 	selectData(m_transition, p.transition.type);
 	m_transitionMs->setValue(p.transition.durationMs);
+	const QJsonObject ts = QJsonDocument::fromJson(p.transition.settingsJson.toUtf8()).object();
+	selectData(m_direction, ts.value(QStringLiteral("direction")).toString(QStringLiteral("left")));
+	m_stingerPath->setText(ts.value(QStringLiteral("path")).toString());
+	m_stingerPoint->setValue(ts.value(QStringLiteral("transition_point")).toInt(500));
 	{
 		const QSignalBlocker b3(m_lowImpact);
 		m_lowImpact->setChecked(m_studio->settings().workspace.lowImpactMode);
+		const QSignalBlocker b7(m_browserHw);
+		m_browserHw->setChecked(m_studio->settings().browserHwAccel);
 	}
 	refreshStatus();
 }
 
 void SettingsPage::updateOutputLock()
 {
-	const bool active = m_studio->engine()->outputsActive();
+	BroadcastEngine *engine = m_studio->engine();
+	const bool active = engine->outputsActive();
+	const StreamPhase sp = engine->streamingStatus().phase;
+	const bool streamBusy = sp != StreamPhase::Idle && sp != StreamPhase::Failed;
 	m_applyVideo->setEnabled(!active);
 	m_saveOutput->setEnabled(!active);
-	m_encoderOptions->setEnabled(!active);
+	m_encoderOptions->setEnabled(!active && !m_encoder->currentData().toString().isEmpty());
+	m_presetButton->setEnabled(!active);
+	m_saveStream->setEnabled(!streamBusy);
+	m_streamState->setText(streamBusy ? QStringLiteral("A stream is running. End it to change stream settings.")
+					  : QStringLiteral("Saved settings apply to the next stream."));
 	const VideoConfig &v = m_studio->settings().profile().video;
-	m_videoState->setText(active ? QStringLiteral("Stop recording to change video settings.")
+	m_videoState->setText(active ? QStringLiteral("Stop recording and streaming to change video settings.")
 				     : QStringLiteral("Running: %1×%2 → %3×%4 at %5 fps · %6 · %7 · %8 range")
 					       .arg(v.baseWidth)
 					       .arg(v.baseHeight)
@@ -460,42 +1250,46 @@ void SettingsPage::updateOutputLock()
 					       .arg(v.colorFormat, v.colorSpace,
 						    v.colorRange == QLatin1String("Full") ? QStringLiteral("full")
 											   : QStringLiteral("limited")));
-	m_outputState->setText(active ? QStringLiteral("Stop recording to change output settings.")
+	m_outputState->setText(active ? QStringLiteral("Stop recording and streaming to change output settings.")
 				      : QStringLiteral("Saved settings are used for the next recording."));
+	const ProfileConfig &p = m_studio->settings().profile();
+	const bool presetActive = p.video.baseWidth == 2560 && p.video.baseHeight == 1440 && p.video.fpsNum == 60 &&
+				  p.video.fpsDen == 1 && p.recording.videoEncoderId == QLatin1String(kPresetAv1) &&
+				  p.recording.format == QLatin1String("hybrid_mp4");
+	m_presetState->setText(presetActive ? QStringLiteral("The studio preset is active.")
+					    : QStringLiteral("Not applied. Your current settings are kept until you apply "
+							     "it."));
+	setTone(m_presetState, presetActive ? QStringLiteral("ok") : QString());
 }
 
 void SettingsPage::updateEncoderSummary()
 {
-	const QString id = m_studio->engine()->resolveVideoEncoder(m_encoder->currentData().toString());
-	int overrides = 0;
-	if (!m_encoderJson.isEmpty())
-		overrides = QJsonDocument::fromJson(m_encoderJson.toUtf8()).object().size();
-	QString which = id.isEmpty() ? QStringLiteral("No encoder available") : id;
-	if (m_encoder->currentData().toString().isEmpty() && !id.isEmpty())
-		which = QStringLiteral("Automatic uses %1").arg(id);
-	m_encoderSummary->setText(overrides ? QStringLiteral("%1 · %2 changed option(s)").arg(which).arg(overrides)
-					    : QStringLiteral("%1 · encoder defaults").arg(which));
+	const QString chosen = m_encoder->currentData().toString();
+	const QString autoId = m_studio->engine()->resolveVideoEncoder(QString());
+	m_encoderSummary->setText(encoderSummary(m_studio->engine(), chosen, m_encoderJson,
+						 autoId.isEmpty() ? QStringLiteral("No encoder available")
+								  : QStringLiteral("Automatic uses %1").arg(autoId)));
+	int overrides = m_encoderJson.isEmpty() ? 0 : QJsonDocument::fromJson(m_encoderJson.toUtf8()).object().size();
 	m_encoderReset->setEnabled(overrides > 0);
-	m_encoderOptions->setEnabled(!m_encoder->currentData().toString().isEmpty());
-	m_encoderOptions->setToolTip(m_encoder->currentData().toString().isEmpty()
-					     ? QStringLiteral("Choose a specific encoder to edit its options")
-					     : QStringLiteral("Edit options with the encoder's own property view"));
+	m_encoderOptions->setEnabled(!chosen.isEmpty() && !m_studio->engine()->outputsActive());
+	m_encoderOptions->setToolTip(chosen.isEmpty() ? QStringLiteral("Choose a specific encoder to edit its options")
+						      : QStringLiteral("Edit options with the encoder's own property view"));
 }
 
-void SettingsPage::editEncoderOptions()
+void SettingsPage::editEncoderOptions(QComboBox *combo, QString *json, const QString &title)
 {
-	const QString id = m_encoder->currentData().toString();
+	const QString id = combo->currentData().toString();
 	if (id.isEmpty())
 		return;
 	QDialog dlg(this);
-	dlg.setWindowTitle(QStringLiteral("Encoder options"));
-	dlg.resize(560, 520);
+	dlg.setWindowTitle(title);
+	dlg.resize(600, 560);
 	auto *lay = new QVBoxLayout(&dlg);
 	lay->setContentsMargins(16, 14, 16, 12);
-	lay->addWidget(label(m_encoder->currentText(), "SectionTitle", &dlg));
-	std::unique_ptr<SettingsEditor> editor(m_studio->engine()->createEncoderEditor(&dlg, id, m_encoderJson));
+	lay->addWidget(label(combo->currentText(), "SectionTitle", &dlg));
+	std::unique_ptr<SettingsEditor> editor(m_studio->engine()->createEncoderEditor(&dlg, id, *json));
 	if (!editor) {
-		showError(this, QStringLiteral("Encoder options"), QStringLiteral("This encoder has no editable options."));
+		showError(this, title, QStringLiteral("This encoder has no editable options."));
 		return;
 	}
 	lay->addWidget(editor->widget(), 1);
@@ -507,10 +1301,9 @@ void SettingsPage::editEncoderOptions()
 	lay->addWidget(buttons);
 	applyDarkTitleBar(&dlg);
 	if (dlg.exec() == QDialog::Accepted) {
-		m_encoderJson = editor->settingsJson();
-		if (QJsonDocument::fromJson(m_encoderJson.toUtf8()).object().isEmpty())
-			m_encoderJson.clear();
-		updateEncoderSummary();
+		*json = editor->settingsJson();
+		if (QJsonDocument::fromJson(json->toUtf8()).object().isEmpty())
+			json->clear();
 	}
 }
 
@@ -601,7 +1394,8 @@ void SettingsPage::refreshAbout()
 	lines << QString();
 	lines << QStringLiteral("Spindle Studio is free software under the GNU General Public License, version 2 or "
 				"later. It is built on libobs and core modules from OBS Studio by the OBS Project "
-				"contributors (GPL-2.0-or-later). Source code and licences: see the LICENSES folder "
+				"contributors (GPL-2.0-or-later), Qt (LGPL-3.0) and the Chromium Embedded Framework "
+				"(BSD-3-Clause) for browser sources. Source code and licences: see the LICENSES folder "
 				"of the source tree. Spindle Studio is not affiliated with or endorsed by the OBS "
 				"Project, Twitch or Apple.");
 	m_about->setText(lines.join(QLatin1Char('\n')));

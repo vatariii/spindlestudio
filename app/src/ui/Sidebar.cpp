@@ -18,12 +18,13 @@ const QVector<NavEntry> &Sidebar::entries()
 		{QStringLiteral("broadcast"), QStringLiteral("Broadcast"), QStringLiteral("broadcast"), false},
 		{QStringLiteral("scenes"), QStringLiteral("Scenes"), QStringLiteral("scenes"), false},
 		{QStringLiteral("audio"), QStringLiteral("Audio"), QStringLiteral("audio"), false},
+		{QStringLiteral("music"), QStringLiteral("Music"), QStringLiteral("music"), false},
+		{QStringLiteral("assets"), QStringLiteral("Assets"), QStringLiteral("assets"), false},
+		{QStringLiteral("activity"), QStringLiteral("Activity"), QStringLiteral("activity"), false},
 		{QStringLiteral("settings"), QStringLiteral("Settings"), QStringLiteral("settings"), false},
-		{QStringLiteral("music"), QStringLiteral("Music"), QStringLiteral("music"), true},
 		{QStringLiteral("chat"), QStringLiteral("Chat"), QStringLiteral("chat"), true},
 		{QStringLiteral("alerts"), QStringLiteral("Alerts"), QStringLiteral("alerts"), true},
 		{QStringLiteral("automation"), QStringLiteral("Automation"), QStringLiteral("automation"), true},
-		{QStringLiteral("assets"), QStringLiteral("Assets"), QStringLiteral("assets"), true},
 		{QStringLiteral("insights"), QStringLiteral("Insights"), QStringLiteral("insights"), true},
 	};
 	return list;
@@ -50,7 +51,7 @@ Sidebar::Sidebar(QWidget *parent) : QFrame(parent), m_group(new QButtonGroup(thi
 	lay->addLayout(brandRow);
 
 	bool plannedStarted = false;
-	m_plannedHeading = label(QStringLiteral("Planned modules"), "Hint", this);
+	m_plannedHeading = label(QStringLiteral("Upcoming stages"), "Hint", this);
 	m_plannedHeading->setContentsMargins(8, 14, 0, 4);
 	m_plannedDivider = divider(this);
 	for (const NavEntry &e : entries()) {
@@ -86,8 +87,8 @@ QToolButton *Sidebar::makeNavButton(const NavEntry &e)
 	b->setIcon(icon(e.iconName));
 	b->setIconSize(QSize(20, 20));
 	b->setText(e.label);
-	b->setAccessibleName(e.planned ? e.label + QStringLiteral(" (planned module)") : e.label);
-	b->setToolTip(e.planned ? e.label + QStringLiteral(" — planned for a later stage") : e.label);
+	b->setAccessibleName(e.planned ? e.label + QStringLiteral(" (upcoming stage)") : e.label);
+	b->setToolTip(e.planned ? e.label + QStringLiteral(" — arrives in a later stage") : e.label);
 	b->setFocusPolicy(Qt::StrongFocus);
 	b->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 	m_group->addButton(b);

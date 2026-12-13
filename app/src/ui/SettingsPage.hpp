@@ -3,14 +3,17 @@
 
 #include "engine/EngineTypes.hpp"
 
-#include <QScrollArea>
+#include <QWidget>
 
 class QCheckBox;
 class QComboBox;
 class QLabel;
 class QLineEdit;
+class QListWidget;
 class QPushButton;
 class QSpinBox;
+class QStackedWidget;
+class QVBoxLayout;
 
 namespace spindle {
 class Studio;
@@ -20,10 +23,12 @@ namespace spindle::ui {
 
 class MainWindow;
 
-// Video, output, audio engine, transition, workspace and about. Values are
-// applied only when the user presses the section's apply button: codec,
-// bitrate, colour format and colour range never change implicitly.
-class SettingsPage final : public QScrollArea {
+// Settings, split into sections with a navigation list. Values are applied
+// only when the user presses the section's save/apply button: codec,
+// bitrate, colour format, stream settings and colour range never change
+// implicitly. Nothing here alters a running stream or recording: sections
+// that would are locked while outputs are active.
+class SettingsPage final : public QWidget {
 	Q_OBJECT
 
 public:
@@ -32,27 +37,54 @@ public:
 	// Used by QA to drive the same code paths as the buttons.
 	bool applyVideoFromForm(QString *error);
 	bool saveOutputFromForm(QString *error);
+	bool saveStreamFromForm(QString *error);
+	// 2560×1440 60 fps canvas, NVENC AV1 CQP 18 Hybrid MP4 recording of
+	// tracks 1–3, NVENC H.264 stream scaled to 1080p. Explicit action only.
+	// askFirst=false is for QA only (the same code path without the modal).
+	bool applyStudioPreset(QString *error, bool askFirst = true);
 	void loadFromProfile();
+	void showSection(const QString &id);
+	// The Twitch account panel (owned by the page once added).
+	void setConnectionsWidget(QWidget *widget);
 
 	QComboBox *baseResolution() const { return m_base; }
 	QComboBox *outputResolution() const { return m_output; }
 	QComboBox *fps() const { return m_fps; }
 	QLineEdit *recordingFolder() const { return m_folder; }
 	QComboBox *recordingFormat() const { return m_format; }
+	QComboBox *streamService() const { return m_service; }
+	QLineEdit *customServer() const { return m_customServer; }
 
 private:
+	QWidget *addSection(const QString &id, const QString &title, const QString &subtitle, QVBoxLayout **body);
+	void buildGeneral();
+	void buildStream();
+	void buildOutput();
+	void buildAudio();
+	void buildVideo();
+	void buildTransitions();
+	void buildHotkeys();
+	void buildConnections();
+	void buildAdvanced();
+	void buildAbout();
+
 	void updateOutputLock();
-	void editEncoderOptions();
+	void editEncoderOptions(QComboBox *combo, QString *json, const QString &title);
 	void updateEncoderSummary();
+	void updateStreamForm();
+	void updateStreamKeyState();
 	void refreshAbout();
 	void refreshStatus();
-	// Saves through Studio without reloading the form (keeps unsaved edits
-	// in the other sections).
 	void commitProfile(const engine::ProfileConfig &profile);
 
 	Studio *m_studio;
 	MainWindow *m_window;
+	QListWidget *m_nav;
+	QStackedWidget *m_stack;
+	QStringList m_sectionIds;
+	QLabel *m_profileChip;
 
+	// Video
 	QComboBox *m_base;
 	QComboBox *m_output;
 	QComboBox *m_fps;
@@ -63,6 +95,7 @@ private:
 	QPushButton *m_applyVideo;
 	QLabel *m_videoState;
 
+	// Output
 	QLineEdit *m_folder;
 	QComboBox *m_format;
 	QLineEdit *m_filename;
@@ -73,16 +106,51 @@ private:
 	QComboBox *m_audioBitrate;
 	QCheckBox *m_tracks[6];
 	QPushButton *m_saveOutput;
+	QPushButton *m_presetButton;
+	QLabel *m_presetState;
 	QLabel *m_outputState;
 	QString m_encoderJson;
 
+	// Stream
+	QComboBox *m_service;
+	QComboBox *m_twitchServer;
+	QLineEdit *m_customServer;
+	QLabel *m_keyState;
+	QPushButton *m_setKey;
+	QPushButton *m_removeKey;
+	QComboBox *m_streamEncoder;
+	QLabel *m_streamEncoderSummary;
+	QPushButton *m_streamEncoderOptions;
+	QString m_streamEncoderJson;
+	QSpinBox *m_videoBitrate;
+	QSpinBox *m_keyframe;
+	QComboBox *m_streamAudioBitrate;
+	QComboBox *m_streamSize;
+	QComboBox *m_liveTrack;
+	QCheckBox *m_vodTrack;
+	QComboBox *m_vodTrackIndex;
+	QSpinBox *m_retries;
+	QSpinBox *m_retryDelay;
+	QCheckBox *m_serviceLimits;
+	QPushButton *m_saveStream;
+	QLabel *m_streamState;
+	QWidget *m_twitchRows[2] = {nullptr, nullptr};
+	QWidget *m_customRows[2] = {nullptr, nullptr};
+
+	// Audio / transitions / workspace
 	QComboBox *m_sampleRate;
 	QComboBox *m_channels;
 	QComboBox *m_transition;
 	QSpinBox *m_transitionMs;
+	QLineEdit *m_stingerPath;
+	QSpinBox *m_stingerPoint;
+	QWidget *m_stingerBox;
+	QComboBox *m_direction;
+	QWidget *m_directionBox;
 	QCheckBox *m_lowImpact;
+	QCheckBox *m_browserHw;
+	QVBoxLayout *m_connectionsLay = nullptr;
 	QLabel *m_about;
-	QLabel *m_profileChip;
 	bool m_selfUpdate = false;
 };
 

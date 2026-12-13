@@ -2,6 +2,7 @@
 #include "ui/MixerPanel.hpp"
 
 #include "app/Studio.hpp"
+#include "ui/FilterChain.hpp"
 #include "ui/Icons.hpp"
 #include "ui/Theme.hpp"
 #include "ui/Widgets.hpp"
@@ -9,6 +10,7 @@
 #include <QDateTime>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QScrollArea>
 #include <QSlider>
@@ -48,12 +50,32 @@ void MeterWidget::setLevels(const AudioLevels &levels)
 	const qint64 now = QDateTime::currentMSecsSinceEpoch();
 	for (int c = 0; c < 2; ++c) {
 		const float p = levels.peakDb[c];
+		if (std::isfinite(p) && p >= -0.5f)
+			m_clipUntil = now + 3000;
 		if (p >= m_hold[c] || now - m_holdAt[c] > 1500) {
 			m_hold[c] = p;
 			m_holdAt[c] = now;
 		}
 	}
 	update();
+}
+
+float MeterWidget::heldPeakDb() const
+{
+	return std::max(m_hold[0], m_hold[1]);
+}
+
+bool MeterWidget::clipping() const
+{
+	return QDateTime::currentMSecsSinceEpoch() < m_clipUntil;
+}
+
+void MeterWidget::mousePressEvent(QMouseEvent *event)
+{
+	m_clipUntil = 0;
+	m_hold[0] = m_hold[1] = -INFINITY;
+	update();
+	QWidget::mousePressEvent(event);
 }
 
 void MeterWidget::paintEvent(QPaintEvent *)
@@ -96,6 +118,9 @@ void MeterWidget::paintEvent(QPaintEvent *)
 	p.setPen(QColor(0, 0, 0, 120));
 	p.drawLine(QPointF(xWarn, 0), QPointF(xWarn, height()));
 	p.drawLine(QPointF(xHot, 0), QPointF(xHot, height()));
+	// Clip indicator at the right end.
+	if (clipping())
+		p.fillRect(QRectF(w - 5, 0, 5, height()), theme::rec);
 }
 
 ChannelStrip::ChannelStrip(Studio *studio, const AudioChannelInfo &info, QWidget *parent)
@@ -131,6 +156,13 @@ ChannelStrip::ChannelStrip(Studio *studio, const AudioChannelInfo &info, QWidget
 	m_monitor->setFocusPolicy(Qt::StrongFocus);
 	top->addWidget(m_monitor);
 
+	m_filters = new QToolButton(this);
+	m_filters->setIcon(icon(QStringLiteral("filter")));
+	m_filters->setIconSize(QSize(16, 16));
+	m_filters->setFocusPolicy(Qt::StrongFocus);
+	m_filters->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+	top->addWidget(m_filters);
+
 	m_mute = new QToolButton(this);
 	m_mute->setCheckable(true);
 	m_mute->setIconSize(QSize(16, 16));
@@ -142,7 +174,14 @@ ChannelStrip::ChannelStrip(Studio *studio, const AudioChannelInfo &info, QWidget
 	bottom->setSpacing(10);
 	m_meter = new MeterWidget(this);
 	m_meter->setAccessibleName(QStringLiteral("Level meter for %1").arg(info.name));
+	m_meter->setToolTip(QStringLiteral("Peak and level in dBFS. The white mark holds the last peak; red at the "
+					   "end means the signal reached 0 dBFS (clipping). Click to reset."));
 	bottom->addWidget(m_meter, 3);
+	m_peak = label(QStringLiteral("—"), "Hint", this);
+	m_peak->setMinimumWidth(54);
+	m_peak->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+	m_peak->setToolTip(QStringLiteral("Held peak (dBFS)"));
+	bottom->addWidget(m_peak);
 	m_slider = new QSlider(Qt::Horizontal, this);
 	m_slider->setRange(kSliderMin, kSliderMax);
 	m_slider->setSingleStep(5);
@@ -162,6 +201,14 @@ ChannelStrip::ChannelStrip(Studio *studio, const AudioChannelInfo &info, QWidget
 		if (!m_updating)
 			m_studio->engine()->setMuted(m_info.sourceUuid, on);
 	});
+	connect(m_filters, &QToolButton::clicked, this, [this]() {
+		FilterChainDialog dlg(m_studio, m_info.sourceUuid, m_info.name, true, window());
+		dlg.exec();
+	});
+	connect(m_studio->engine(), &BroadcastEngine::filtersChanged, this, [this](const QString &uuid) {
+		if (uuid == m_info.sourceUuid)
+			updateFilterButton();
+	});
 	connect(m_monitor, &QToolButton::toggled, this, [this](bool on) {
 		if (m_updating)
 			return;
@@ -175,6 +222,19 @@ ChannelStrip::ChannelStrip(Studio *studio, const AudioChannelInfo &info, QWidget
 		}
 	});
 	updateState(info);
+}
+
+void ChannelStrip::updateFilterButton()
+{
+	int total = 0, active = 0;
+	for (const FilterInfo &f : m_studio->engine()->filters(m_info.sourceUuid)) {
+		++total;
+		active += f.enabled ? 1 : 0;
+	}
+	m_filters->setText(total ? QString::number(active) : QString());
+	m_filters->setToolTip(total ? QStringLiteral("%1 of %2 filter(s) active — edit the chain").arg(active).arg(total)
+				    : QStringLiteral("Add filters (noise suppression, gate, EQ, compressor, limiter, gain)"));
+	m_filters->setAccessibleName(QStringLiteral("Filters of %1, %2 active").arg(m_info.name).arg(active));
 }
 
 void ChannelStrip::setVolumeLabel(float db)
@@ -203,11 +263,19 @@ void ChannelStrip::updateState(const AudioChannelInfo &info)
 	m_slider->setValue(slider);
 	setVolumeLabel(std::isfinite(db) && slider > kSliderMin ? db : -INFINITY);
 	m_updating = false;
+	updateFilterButton();
 }
 
 void ChannelStrip::poll()
 {
 	m_meter->setLevels(m_studio->engine()->audioLevels(m_info.sourceUuid));
+	// The numeric readout changes at most a few times a second.
+	if (++m_pollCount % 6 == 0) {
+		const float hold = m_meter->heldPeakDb();
+		m_peak->setText(std::isfinite(hold) && hold > kMinDb ? QStringLiteral("%1").arg(double(hold), 0, 'f', 1)
+								     : QStringLiteral("—"));
+		setTone(m_peak, m_meter->clipping() ? QStringLiteral("error") : QString());
+	}
 }
 
 MixerPanel::MixerPanel(Studio *studio, QWidget *parent) : QFrame(parent), m_studio(studio)

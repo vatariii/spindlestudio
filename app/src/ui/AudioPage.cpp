@@ -2,6 +2,7 @@
 #include "ui/AudioPage.hpp"
 
 #include "app/Studio.hpp"
+#include "ui/FilterChain.hpp"
 #include "ui/Icons.hpp"
 #include "ui/Theme.hpp"
 #include "ui/Widgets.hpp"
@@ -11,7 +12,9 @@
 #include <QFormLayout>
 #include <QGridLayout>
 #include <QHBoxLayout>
+#include <QJsonArray>
 #include <QLabel>
+#include <QPushButton>
 #include <QVBoxLayout>
 
 namespace spindle::ui {
@@ -26,15 +29,17 @@ struct TrackPlan {
 	const char *detail;
 };
 
-// Planned track layout for the target setup (live, VOD-safe and local
-// tracks). The names are a plan; the checkboxes below are real mixer flags.
+// Suggested routing for the studio setup. Track 1 feeds the live stream,
+// track 2 the Twitch VOD track and track 3 local recordings; tracks 4-6 are
+// stems for editing. The names can be changed (double-click a header); the
+// checkboxes are the engine's real mixer flags.
 const TrackPlan kTrackPlan[6] = {
-	{"Track 1", "Live mix", "Everything the live audience hears"},
-	{"Track 2", "VOD-safe", "The live mix without licensed music, for VODs and clips"},
-	{"Track 3", "Mic", "Microphone only, for editing"},
-	{"Track 4", "Game", "Game and desktop audio only"},
-	{"Track 5", "Music", "Music only"},
-	{"Track 6", "Alerts", "Alerts and other extras"},
+	{"Track 1", "Live", "Everything the live audience hears"},
+	{"Track 2", "Twitch VOD", "The live mix without licensed music, sent as the Twitch VOD track"},
+	{"Track 3", "Recording", "The mix for local recordings"},
+	{"Track 4", "Mic", "Microphone only, for editing"},
+	{"Track 5", "Game", "Game and desktop audio only"},
+	{"Track 6", "Music", "Music only"},
 };
 
 QFrame *card(QWidget *parent, const QString &title, QVBoxLayout **body)
@@ -104,14 +109,12 @@ AudioPage::AudioPage(Studio *studio, QWidget *parent) : QScrollArea(parent), m_s
 	lay->addLayout(row);
 
 	QVBoxLayout *trackLay = nullptr;
-	auto *trackCard = card(content, QStringLiteral("Track assignment"), &trackLay);
-	auto *planRow = new QHBoxLayout;
-	planRow->addWidget(chip(QStringLiteral("Track names are a plan"), QStringLiteral("planned"), trackCard));
-	planRow->addStretch(1);
-	trackLay->addLayout(planRow);
+	auto *trackCard = card(content, QStringLiteral("Track routing"), &trackLay);
 	auto *trackHint = label(QStringLiteral("Tick the tracks each source is mixed into. These are the engine's real "
-					       "mixer assignments and are saved with the collection. Which tracks a "
-					       "recording writes is set in Settings › Output."),
+					       "mixer assignments and are saved with the collection. Track 1 feeds the "
+					       "stream, track 2 the Twitch VOD track and track 3 recordings by default; "
+					       "change that in Settings › Stream and Output. Leave music off track 2 to "
+					       "keep it out of VODs — that does not grant any right to stream the music."),
 				"Muted", trackCard);
 	trackHint->setWordWrap(true);
 	trackLay->addWidget(trackHint);
@@ -124,8 +127,29 @@ AudioPage::AudioPage(Studio *studio, QWidget *parent) : QScrollArea(parent), m_s
 	m_recordTracks = label(QString(), "Hint", trackCard);
 	trackLay->addWidget(m_recordTracks);
 	lay->addWidget(trackCard);
+
+	QVBoxLayout *filterLay = nullptr;
+	auto *filterCard = card(content, QStringLiteral("Filters"), &filterLay);
+	auto *filterHint = label(QStringLiteral("Filters run inside the engine on the source, before its volume and "
+						"track routing, so every track the source feeds is filtered. The "
+						"filter button on each mixer strip opens the same chain."),
+				 "Muted", filterCard);
+	filterHint->setWordWrap(true);
+	filterLay->addWidget(filterHint);
+	auto *pick = new QHBoxLayout;
+	m_filterSource = new QComboBox(filterCard);
+	m_filterSource->setAccessibleName(QStringLiteral("Source whose filters are shown"));
+	pick->addWidget(label(QStringLiteral("Source"), "Muted", filterCard));
+	pick->addWidget(m_filterSource, 1);
+	filterLay->addLayout(pick);
+	m_filterChain = new FilterChainWidget(studio, true, filterCard);
+	filterLay->addWidget(m_filterChain);
+	lay->addWidget(filterCard);
 	lay->addStretch(1);
 	setWidget(content);
+	connect(m_filterSource, &QComboBox::currentIndexChanged, this, [this]() {
+		m_filterChain->setSource(m_filterSource->currentData().toString(), m_filterSource->currentText());
+	});
 
 	auto deviceChanged = [this](QComboBox *combo, const QString &role) {
 		if (m_updating)
@@ -161,14 +185,55 @@ AudioPage::AudioPage(Studio *studio, QWidget *parent) : QScrollArea(parent), m_s
 	connect(engine, &BroadcastEngine::audioChannelsChanged, this, [this]() {
 		refreshDevices();
 		refreshTracks();
+		refreshFilterSources();
 	});
 	connect(engine, &BroadcastEngine::audioStateChanged, this, [this]() {
 		syncTrackStates();
 		refreshRisk();
 	});
 	connect(engine, &BroadcastEngine::currentSceneChanged, this, &AudioPage::refreshTracks);
+	connect(engine, &BroadcastEngine::currentSceneChanged, this, &AudioPage::refreshFilterSources);
 	connect(studio, &Studio::profileChanged, this, &AudioPage::refreshTracks);
 	refreshDevices();
+	refreshTracks();
+	refreshFilterSources();
+}
+
+void AudioPage::refreshFilterSources()
+{
+	const QString keep = m_filterSource->currentData().toString();
+	const QSignalBlocker block(m_filterSource);
+	m_filterSource->clear();
+	for (const AudioChannelInfo &c : m_studio->engine()->audioChannels())
+		m_filterSource->addItem(c.name, c.sourceUuid);
+	const int i = m_filterSource->findData(keep);
+	m_filterSource->setCurrentIndex(i >= 0 ? i : (m_filterSource->count() ? 0 : -1));
+	m_filterChain->setSource(m_filterSource->currentData().toString(), m_filterSource->currentText());
+}
+
+QString AudioPage::trackName(int t) const
+{
+	const QJsonArray names = m_studio->settings().mixerPrefs.value(QStringLiteral("trackNames")).toArray();
+	const QString custom = names.at(t).toString().trimmed();
+	return custom.isEmpty() ? QLatin1String(kTrackPlan[t].purpose) : custom;
+}
+
+void AudioPage::renameTrack(int t)
+{
+	const QString name = askText(this, QStringLiteral("Track %1 name").arg(t + 1),
+				     QStringLiteral("A short name for what track %1 carries. Leave empty for the "
+						    "suggested name (%2).")
+					     .arg(t + 1)
+					     .arg(QLatin1String(kTrackPlan[t].purpose)),
+				     trackName(t));
+	if (name.isNull())
+		return;
+	QJsonArray names = m_studio->settings().mixerPrefs.value(QStringLiteral("trackNames")).toArray();
+	while (names.size() < 6)
+		names.append(QString());
+	names[t] = name.trimmed().left(24);
+	m_studio->settings().mixerPrefs.insert(QStringLiteral("trackNames"), names);
+	m_studio->saveSettings();
 	refreshTracks();
 }
 
@@ -229,15 +294,28 @@ void AudioPage::refreshTracks()
 		delete item;
 	}
 	m_trackGrid->addWidget(label(QStringLiteral("Source"), "Muted", m_trackHost), 0, 0);
+	const ProfileConfig &prof = m_studio->settings().profile();
 	for (int t = 0; t < 6; ++t) {
-		auto *head = label(QLatin1String(kTrackPlan[t].name), "PanelTitle", m_trackHost);
-		head->setToolTip(QLatin1String(kTrackPlan[t].detail));
+		auto *head = new QPushButton(trackName(t), m_trackHost);
+		head->setProperty("variant", QStringLiteral("ghost"));
+		head->setToolTip(QStringLiteral("Track %1 — %2. Click to rename.").arg(t + 1).arg(QLatin1String(kTrackPlan[t].detail)));
+		head->setAccessibleName(QStringLiteral("Track %1, %2. Rename").arg(t + 1).arg(trackName(t)));
+		connect(head, &QPushButton::clicked, this, [this, t]() { renameTrack(t); });
 		m_trackGrid->addWidget(head, 0, t + 1, Qt::AlignHCenter);
-		auto *purpose = label(QLatin1String(kTrackPlan[t].purpose), "Hint", m_trackHost);
-		purpose->setToolTip(QLatin1String(kTrackPlan[t].detail));
-		purpose->setAlignment(Qt::AlignHCenter);
-		purpose->setMaximumWidth(130);
-		m_trackGrid->addWidget(purpose, 1, t + 1, Qt::AlignHCenter | Qt::AlignTop);
+		QStringList uses;
+		if (prof.stream.liveTrack == t)
+			uses << QStringLiteral("Stream");
+		if (prof.stream.vodTrack && prof.stream.vodTrackIndex == t)
+			uses << QStringLiteral("VOD");
+		if (prof.recording.tracks & (1u << t))
+			uses << QStringLiteral("Rec");
+		auto *use = chip(uses.isEmpty() ? QStringLiteral("Track %1").arg(t + 1)
+						: QStringLiteral("%1 · %2").arg(t + 1).arg(uses.join(QStringLiteral(" + "))),
+				 uses.isEmpty() ? QStringLiteral("planned") : QStringLiteral("accent"), m_trackHost);
+		use->setToolTip(QStringLiteral("Where track %1 goes: stream live mix, Twitch VOD track and/or recordings "
+					       "(Settings › Stream and Output)")
+					.arg(t + 1));
+		m_trackGrid->addWidget(use, 1, t + 1, Qt::AlignHCenter | Qt::AlignTop);
 	}
 	const QVector<AudioChannelInfo> channels = m_studio->engine()->audioChannels();
 	int r = 2;
@@ -250,7 +328,7 @@ void AudioPage::refreshTracks()
 			auto *box = new QCheckBox(m_trackHost);
 			boxes.append(box);
 			box->setChecked(c.mixers & (1u << t));
-			box->setAccessibleName(QStringLiteral("%1 on %2").arg(c.name, QLatin1String(kTrackPlan[t].name)));
+			box->setAccessibleName(QStringLiteral("%1 on track %2 (%3)").arg(c.name).arg(t + 1).arg(trackName(t)));
 			const QString uuid = c.sourceUuid;
 			connect(box, &QCheckBox::toggled, this, [this, uuid, t](bool on) {
 				for (const AudioChannelInfo &cur : m_studio->engine()->audioChannels()) {

@@ -4,6 +4,8 @@
 #include <QFrame>
 #include <QTimer>
 
+#include "core/ProcessStats.hpp"
+
 class QLabel;
 
 namespace spindle {
@@ -26,6 +28,7 @@ public:
 private:
 	Studio *m_studio;
 	QTimer m_timer;
+	procstats::Sampler m_proc;
 	QLabel *m_health;
 	QLabel *m_fps;
 	QLabel *m_render;

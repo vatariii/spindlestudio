@@ -13,6 +13,10 @@ class QToolButton;
 namespace spindle {
 class Studio;
 }
+namespace spindle::music {
+class NowPlayingService;
+class SpindleQueue;
+}
 
 namespace spindle::ui {
 
@@ -35,6 +39,8 @@ public:
 	BroadcastPage *broadcastPage() const { return m_broadcast; }
 	SettingsPage *settingsPage() const { return m_settings; }
 	Sidebar *sidebar() const { return m_sidebar; }
+	music::NowPlayingService *nowPlaying() const { return m_nowPlaying; }
+	music::SpindleQueue *spindleQueue() const { return m_spindleQueue; }
 
 	void restoreWorkspace();
 	void saveWorkspace();
@@ -58,6 +64,8 @@ private:
 	ScenesPage *m_scenes;
 	AudioPage *m_audio;
 	SettingsPage *m_settings;
+	music::NowPlayingService *m_nowPlaying = nullptr;
+	music::SpindleQueue *m_spindleQueue = nullptr;
 	QHash<QString, QWidget *> m_pages;
 
 	QFrame *m_banner;

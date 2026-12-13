@@ -4,6 +4,9 @@
 #include "BuildInfo.hpp"
 #include "app/Studio.hpp"
 #include "core/Log.hpp"
+#include "music/NowPlayingService.hpp"
+#include "music/SpindleQueue.hpp"
+#include "twitch/TwitchBroker.hpp"
 #include "ui/AudioPage.hpp"
 #include "ui/BroadcastPage.hpp"
 #include "ui/Icons.hpp"
@@ -15,6 +18,9 @@
 #include "ui/Sidebar.hpp"
 #include "ui/Theme.hpp"
 #include "ui/Widgets.hpp"
+#include "ui/music/MusicPage.hpp"
+#include "ui/twitch/ActivityPage.hpp"
+#include "ui/twitch/TwitchAccountPanel.hpp"
 
 #include <QCloseEvent>
 #include <QGuiApplication>
@@ -87,8 +93,27 @@ MainWindow::MainWindow(Studio *studio, QWidget *parent) : QMainWindow(parent), m
 	m_pages.insert(QStringLiteral("scenes"), m_scenes);
 	m_pages.insert(QStringLiteral("audio"), m_audio);
 	m_pages.insert(QStringLiteral("settings"), m_settings);
+
+	// Music: now playing from Windows media sessions (read-only unless the
+	// user presses a transport button) and Spindle's request queue (read-only).
+	m_nowPlaying = new music::NowPlayingService(this);
+	m_spindleQueue = new music::SpindleQueue(studio->settings().spindleDbPath, this);
+	auto *musicPage = new MusicPage(studio, m_nowPlaying, m_spindleQueue, m_stack);
+	connect(musicPage, &MusicPage::pageRequested, this, &MainWindow::showPage);
+	m_pages.insert(QStringLiteral("music"), musicPage);
+
+	// Twitch: the broker is created by main() before the window.
+	if (twitch::TwitchBroker *broker = twitch::TwitchBroker::instance()) {
+		auto *activity = new ActivityPage(broker, m_stack);
+		connect(activity, &ActivityPage::openConnectionsRequested, this, [this]() {
+			showPage(QStringLiteral("settings"));
+			m_settings->showSection(QStringLiteral("connections"));
+		});
+		m_pages.insert(QStringLiteral("activity"), activity);
+		m_settings->setConnectionsWidget(new TwitchAccountPanel(broker, m_settings));
+	}
 	for (const NavEntry &e : Sidebar::entries())
-		if (e.planned)
+		if (e.planned || !m_pages.contains(e.key))
 			m_pages.insert(e.key, new PlannedPage(e.key, m_stack));
 	for (const NavEntry &e : Sidebar::entries())
 		m_stack->addWidget(m_pages.value(e.key));
@@ -108,6 +133,8 @@ MainWindow::MainWindow(Studio *studio, QWidget *parent) : QMainWindow(parent), m
 	}
 	auto *rec = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_R), this);
 	connect(rec, &QShortcut::activated, this, [this]() { m_broadcast->outputBar()->toggleRecording(); });
+	auto *nav = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_B), this);
+	connect(nav, &QShortcut::activated, this, [this]() { m_sidebar->setExpanded(!m_sidebar->expanded()); });
 
 	connect(studio, &Studio::notify, this, &MainWindow::notify);
 	connect(studio->engine(), &BroadcastEngine::engineMessage, this, &MainWindow::notify);
@@ -191,10 +218,20 @@ void MainWindow::showEvent(QShowEvent *event)
 
 void MainWindow::closeEvent(QCloseEvent *event)
 {
-	if (m_studio->engine()->outputsActive() &&
-	    !confirm(this, QStringLiteral("Recording in progress"),
-		     QStringLiteral("Quitting stops the recording and finishes the file first. Quit Spindle Studio?"),
-		     QStringLiteral("Stop recording and quit"))) {
+	const StreamPhase phase = m_studio->engine()->streamingStatus().phase;
+	const bool streaming = phase != StreamPhase::Idle && phase != StreamPhase::Failed;
+	const OutputPhase rp = m_studio->engine()->recordingStatus().phase;
+	const bool recording = rp != OutputPhase::Inactive && rp != OutputPhase::Failed;
+	if ((streaming || recording) &&
+	    !confirm(this,
+		     streaming ? QStringLiteral("Stream in progress") : QStringLiteral("Recording in progress"),
+		     streaming && recording
+			     ? QStringLiteral("Quitting ends the stream and stops the recording (the file is finished "
+					      "first). Quit Spindle Studio?")
+		     : streaming ? QStringLiteral("Quitting ends the stream. Quit Spindle Studio?")
+				 : QStringLiteral("Quitting stops the recording and finishes the file first. Quit Spindle "
+						  "Studio?"),
+		     streaming ? QStringLiteral("End stream and quit") : QStringLiteral("Stop recording and quit"))) {
 		event->ignore();
 		return;
 	}

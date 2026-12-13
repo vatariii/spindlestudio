@@ -30,8 +30,8 @@ PerformanceStrip::PerformanceStrip(Studio *studio, QWidget *parent) : QFrame(par
 	m_render = metric(QStringLiteral("Average time to render a frame"));
 	m_lagged = metric(QStringLiteral("Frames missed because rendering took too long (since start)"));
 	m_skipped = metric(QStringLiteral("Frames skipped by encoding because of encoder lag (since start)"));
-	m_cpu = metric(QStringLiteral("CPU used by Spindle Studio"));
-	m_memory = metric(QStringLiteral("Memory used by Spindle Studio"));
+	m_cpu = metric(QStringLiteral("CPU used by Spindle Studio and the processes it started (browser sources)"));
+	m_memory = metric(QStringLiteral("Memory used by Spindle Studio and the processes it started"));
 	m_disk = metric(QStringLiteral("Free space on the recording drive"));
 	lay->addStretch(1);
 	m_canvas = metric(QStringLiteral("Base canvas → scaled output resolution"));
@@ -95,9 +95,25 @@ void PerformanceStrip::refresh()
 	setTone(m_skipped, s.encodeSkipped > m_lastSkipped ? QStringLiteral("warn") : QString());
 	m_lastSkipped = s.encodeSkipped;
 
-	m_cpu->setText(s.cpuPercent >= 0 ? QStringLiteral("CPU %1%").arg(s.cpuPercent, 0, 'f', 1) : QStringLiteral("CPU —"));
-	m_memory->setText(s.residentBytes ? QStringLiteral("Memory %1").arg(formatBytes(s.residentBytes))
-					  : QStringLiteral("Memory —"));
+	// Whole application: the main process plus its children (CEF helpers of
+	// browser sources run out of process and would otherwise be invisible).
+	const procstats::Totals pt = m_proc.sample();
+	const double cpu = pt.cpuPercent >= 0 ? pt.cpuPercent : s.cpuPercent;
+	const QString procs = pt.childCount > 0 ? QStringLiteral(" · %1 processes").arg(pt.processCount) : QString();
+	m_cpu->setText(cpu >= 0 ? QStringLiteral("CPU %1%%2").arg(cpu, 0, 'f', 1).arg(procs) : QStringLiteral("CPU —"));
+	const quint64 mem = pt.privateBytes ? pt.privateBytes : s.residentBytes;
+	m_memory->setText(mem ? QStringLiteral("Memory %1").arg(formatBytes(mem)) : QStringLiteral("Memory —"));
+	QStringList detail;
+	for (const procstats::ProcessInfo &p : pt.processes)
+		detail << QStringLiteral("%1 (%2): CPU %3 · %4 private")
+				  .arg(p.name)
+				  .arg(p.pid)
+				  .arg(p.cpuPercent >= 0 ? QStringLiteral("%1%").arg(p.cpuPercent, 0, 'f', 1) : QStringLiteral("—"))
+				  .arg(formatBytes(p.privateBytes));
+	const QString tip = detail.isEmpty() ? QString() : detail.join(QLatin1Char('\n'));
+	m_cpu->setToolTip(QStringLiteral("CPU used by Spindle Studio and the processes it started (share of all "
+					 "logical processors). GPU use is not measured.\n") + tip);
+	m_memory->setToolTip(QStringLiteral("Private memory of Spindle Studio and the processes it started.\n") + tip);
 	m_disk->setText(s.diskKnown ? QStringLiteral("Disk %1 free").arg(formatBytes(s.diskFreeBytes))
 				    : QStringLiteral("Disk —"));
 	setTone(m_disk, s.diskKnown && s.diskFreeBytes < 10ull * 1024 * 1024 * 1024 ? QStringLiteral("warn") : QString());

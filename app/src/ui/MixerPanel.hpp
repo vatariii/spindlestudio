@@ -20,21 +20,28 @@ class Studio;
 namespace spindle::ui {
 
 // Stereo level meter fed with real volmeter data (dBFS). Draws magnitude
-// bars with a peak marker; no gradients or animation beyond the data.
+// bars with a held-peak marker (1.5 s) and a clip indicator that stays lit
+// for 3 s after a peak at or above -0.5 dBFS (click the meter to clear it).
+// No gradients or animation beyond the data.
 class MeterWidget final : public QWidget {
 	Q_OBJECT
 
 public:
 	explicit MeterWidget(QWidget *parent = nullptr);
 	void setLevels(const engine::AudioLevels &levels);
+	// Highest held peak of the channels, -inf when silent.
+	float heldPeakDb() const;
+	bool clipping() const;
 	QSize sizeHint() const override { return QSize(220, 12); }
 	QSize minimumSizeHint() const override { return QSize(80, 10); }
 
 protected:
 	void paintEvent(QPaintEvent *event) override;
+	void mousePressEvent(QMouseEvent *event) override;
 
 private:
 	engine::AudioLevels m_levels;
+	qint64 m_clipUntil = 0;
 	float m_hold[2] = {-INFINITY, -INFINITY};
 	qint64 m_holdAt[2] = {0, 0};
 };
@@ -50,6 +57,7 @@ public:
 
 private:
 	void setVolumeLabel(float db);
+	void updateFilterButton();
 
 	Studio *m_studio;
 	engine::AudioChannelInfo m_info;
@@ -57,8 +65,11 @@ private:
 	QLabel *m_db;
 	QToolButton *m_mute;
 	QToolButton *m_monitor;
+	QToolButton *m_filters;
 	QSlider *m_slider;
 	MeterWidget *m_meter;
+	QLabel *m_peak;
+	int m_pollCount = 0;
 	bool m_updating = false;
 };
 

@@ -31,10 +31,10 @@ PlannedInfo infoFor(const QString &key)
 			{QStringLiteral("No bundled or downloaded copyrighted music"),
 			 QStringLiteral("Tonearm stays a separate app; Spindle Studio only talks to its local interface")}};
 	if (key == QLatin1String("chat"))
-		return {QStringLiteral("Chat"), QStringLiteral("Stage 2–3"),
+		return {QStringLiteral("Chat"), QStringLiteral("Stage 3"),
 			QStringLiteral("Twitch chat in the workspace and on stream, rendered by Liquid Glass Messages."),
-			{QStringLiteral("Chat through a Twitch broker using OAuth device code or PKCE"),
-			 QStringLiteral("Tokens kept only in the Windows credential store"),
+			{QStringLiteral("Builds on the Stage 2 Twitch broker (device sign-in, tokens in Credential Manager)"),
+			 QStringLiteral("Chat messages already reach Activity once you allow chat reading"),
 			 QStringLiteral("Moderation actions with explicit confirmation")},
 			{QStringLiteral("Chat text is never executed as HTML or script"),
 			 QStringLiteral("No token in overlay URLs, logs, screenshots or SQLite")}};

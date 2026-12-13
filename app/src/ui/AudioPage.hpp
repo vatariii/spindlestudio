@@ -17,9 +17,12 @@ class Studio;
 
 namespace spindle::ui {
 
+class FilterChainWidget;
+
 // Global audio devices (off by default), the monitoring device with its
-// feedback safeguard, and the per-source track assignment matrix (real
-// mixer flags) next to the planned track layout.
+// feedback safeguard, the six-track routing matrix (real mixer flags) with
+// what each track feeds (stream, Twitch VOD, recording), and the filter
+// chain of a chosen source.
 class AudioPage final : public QScrollArea {
 	Q_OBJECT
 
@@ -31,6 +34,9 @@ private:
 	void refreshTracks();
 	void syncTrackStates();
 	void refreshRisk();
+	void refreshFilterSources();
+	QString trackName(int t) const;
+	void renameTrack(int t);
 
 	Studio *m_studio;
 	QComboBox *m_desktop;
@@ -41,6 +47,8 @@ private:
 	QGridLayout *m_trackGrid;
 	QLabel *m_recordTracks;
 	QHash<QString, QVector<QCheckBox *>> m_trackBoxes;
+	QComboBox *m_filterSource;
+	FilterChainWidget *m_filterChain;
 	bool m_updating = false;
 };
 
