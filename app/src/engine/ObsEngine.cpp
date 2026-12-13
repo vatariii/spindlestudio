@@ -3,6 +3,11 @@
 // libobs adapter. Collection save/load mirrors the upstream OBS Studio
 // frontend format (frontend/widgets/OBSBasic_SceneCollections.cpp, GPL-2.0+)
 // so collections round-trip with OBS Studio 33.
+//
+// Portions follow OBS Studio code: the collection format above and the
+// scene-data teardown sequence of OBSBasic::ClearSceneData.
+// OBS Studio: Copyright (C) 2023 by Lain Bailey <lain@obsproject.com> and
+// the OBS Studio contributors, GPL-2.0-or-later. See NOTICE.
 #include "engine/ObsEngine.hpp"
 
 #include "core/Log.hpp"

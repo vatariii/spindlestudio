@@ -1,0 +1,49 @@
+Spindle Studio
+Copyright (C) 2026 The Spindle Studio contributors
+
+This program is free software; you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation; either version 2 of the License, or (at your option) any later
+version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License along with
+this program (see LICENSE). If not, see <https://www.gnu.org/licenses/>.
+
+-------------------------------------------------------------------------------
+OBS Studio
+-------------------------------------------------------------------------------
+
+Spindle Studio is built on OBS Studio 33.0.3 (https://obsproject.com,
+https://github.com/obsproject/obs-studio), included unmodified as the git
+submodule upstream/obs-studio at commit
+f2aa9ce69caa7239ef26660b5889de4f53d9880e.
+
+  libobs:   Copyright (C) 2023 by Lain Bailey <lain@obsproject.com>
+  OBS Studio: Copyright the OBS Studio contributors (upstream/obs-studio/AUTHORS)
+  Licence:  GNU General Public License, version 2 or later
+
+Spindle Studio links libobs, the OBS Studio frontend API and the OBS Studio
+properties view, and loads OBS Studio plugins at run time. These Spindle Studio
+files contain code adapted from OBS Studio, and say so in their headers:
+
+  app/src/engine/ObsPreview.cpp, ObsPreview.hpp
+      display lifecycle adapted from frontend/widgets/OBSQTDisplay.cpp
+  app/src/engine/ObsEngine.cpp
+      scene collection format of frontend/widgets/OBSBasic_SceneCollections.cpp
+      and the teardown sequence of OBSBasic::ClearSceneData
+
+-------------------------------------------------------------------------------
+Trademarks and affiliation
+-------------------------------------------------------------------------------
+
+Spindle Studio is an independent project. It is not affiliated with, endorsed
+by or sponsored by the OBS Project, Streamlabs, Streamer.bot, Twitch or NVIDIA.
+OBS and OBS Studio are names of the OBS Project; they are used here only to
+identify the upstream software and the file formats Spindle Studio imports.
+
+Other third-party components and their licences: LICENSES/THIRD_PARTY.md.
+Exact versions and checksums of build dependencies: docs/DEPENDENCIES.md.

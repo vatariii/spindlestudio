@@ -3,7 +3,8 @@
 // Native program preview: a Qt native child window that libobs renders into
 // through obs_display (swap chain on the graphics thread). Window/display
 // lifecycle handling is adapted from OBS Studio's OBSQTDisplay
-// (frontend/widgets/OBSQTDisplay.cpp, GPL-2.0-or-later).
+// (frontend/widgets/OBSQTDisplay.cpp), Copyright the OBS Studio contributors,
+// GPL-2.0-or-later. See NOTICE.
 //
 // Guides (selection boxes, safe areas) are drawn only into this display's
 // swap chain, after the program texture; they are never part of the output.

@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+//
+// Display lifecycle adapted from OBS Studio's OBSQTDisplay
+// (frontend/widgets/OBSQTDisplay.cpp), Copyright the OBS Studio contributors,
+// GPL-2.0-or-later. See NOTICE.
 #include "engine/ObsPreview.hpp"
 
 #include "engine/ObsEngine.hpp"

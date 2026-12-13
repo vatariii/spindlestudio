@@ -1,10 +1,13 @@
-# Licence and attributions
+# Third-party components and licences
 
 ## Spindle Studio
 
 - Spindle Studio links libobs, the OBS Studio frontend API and the OBS Studio properties view, so
   the program as a whole is distributed under the **GNU General Public License, version 2 or (at
-  your option) any later version**. The full text is in [GPL-2.0.txt](GPL-2.0.txt).
+  your option) any later version**.
+  - The full text is in [LICENSE](../LICENSE).
+  - Copyright and upstream attribution are in [NOTICE](../NOTICE).
+  - Every source file carries `SPDX-License-Identifier: GPL-2.0-or-later`.
 - Anyone who receives a Spindle Studio binary is entitled to its complete corresponding source:
   this repository at the matching commit, the pinned OBS Studio submodule, and the build scripts
   in `scripts/` and `cmake/`.
@@ -26,30 +29,38 @@ project include (`cmake/spindle-inject.cmake`) instead of patching upstream file
 ## Libraries in a Windows build
 
 The OBS Project's prebuilt dependency packages (`obs-deps 2026-10-23`, `obs-deps-qt6 2026-10-23`)
-are downloaded by the upstream build. They are not stored in this repository. Libraries found in
-the build output:
+are downloaded and checksum-verified by the upstream build; they are not stored in this
+repository. Versions and SHA-256 checksums: [docs/DEPENDENCIES.md](../docs/DEPENDENCIES.md).
+Shared libraries in the build output:
 
 | Library | Licence (as published by its project) |
 | --- | --- |
-| Qt 6.11.1: Core, Gui, Widgets, Svg, Network, Xml | LGPL-3.0 (used through dynamic linking) |
-| FFmpeg (avcodec, avformat, avutil, swscale, swresample) | LGPL-2.1-or-later or GPL-2.0-or-later, depending on configuration |
-| x264 | GPL-2.0-or-later |
-| libcurl | curl licence (MIT-style) |
+| Qt 6.11.1: Core, Gui, Widgets, Svg, Network, Xml | Qt open-source licence: LGPL-3.0, GPL-2.0 or GPL-3.0. The obs-deps package ships the GPL-2.0 text, which matches Spindle Studio's licence. Linked dynamically |
+| FFmpeg n8.1.2 (avcodec, avdevice, avfilter, avformat, avutil, swresample, swscale) | GPL-2.0-or-later as built by obs-deps (the package ships `COPYING.GPLv2`) |
+| x264 (build 164) | GPL-2.0-or-later |
+| libcurl 8.12.1 | curl licence (MIT-style) |
 | librist | BSD-2-Clause |
-| SRT | MPL-2.0 |
-| zlib | zlib licence |
-| LuaJIT | MIT |
+| SRT 1.5.2 | MPL-2.0 |
+| libdatachannel | MPL-2.0 (used by `obs-webrtc`, which Spindle Studio does not load) |
+| zlib 1.3.1 | zlib licence |
+| LuaJIT | MIT (used by `obs-scripting`, which Spindle Studio does not load) |
 | w32-pthreads (built from OBS Studio's `deps/`) | LGPL-2.1-or-later |
-| nv-codec-headers (`ffnvcodec`, from obs-deps; used by `obs-nvenc`) | MIT |
+| nv-codec-headers (`ffnvcodec`, headers only; used by `obs-nvenc`) | MIT |
 
-- The obs-deps packages are built by the OBS Project from the scripts at
-  <https://github.com/obsproject/obs-deps>, which hold each library's exact version and licence
-  files.
-- A binary release must include those licence texts. Collecting them automatically into the
-  package is listed in [ROADMAP.md](../docs/ROADMAP.md) under Releases.
-- The Chromium Embedded Framework (CEF) is downloaded by the upstream configure step. Spindle
-  Studio does not load `obs-browser` in Stage 1, so it should not ship CEF until browser sources
-  are supported.
+FFmpeg in obs-deps is linked with further codec libraries (for example aom, SVT-AV1, libvpx,
+Opus, LAME and mbedTLS). Each one's licence file is in the package's `licenses/` folder
+(`upstream/obs-studio/.deps/obs-deps-2026-10-23-x64/licenses` after a configure).
+
+- A binary release must ship those licence texts and the `licenses/qt6` folder from the Qt
+  package. Collecting them automatically into the package is listed in
+  [ROADMAP.md](../docs/ROADMAP.md) under Releases.
+- The build output contains every plugin the upstream configure enables, because libobs 33
+  needs them on disk. Spindle Studio loads only its allowlist. A release should be configured
+  without the unused plugins (see [DEPENDENCIES.md](../docs/DEPENDENCIES.md)), so it does not ship
+  their code or libraries.
+- The Chromium Embedded Framework (CEF) is downloaded by the upstream configure step for
+  `obs-browser`. Spindle Studio does not load `obs-browser` in Stage 1, so a release should not
+  ship CEF until browser sources are supported.
 
 ## Spindle Studio's own assets
 
