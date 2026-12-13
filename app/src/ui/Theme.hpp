@@ -33,6 +33,7 @@ inline const QColor gold{0xE5, 0xBB, 0x73};
 inline const QColor mauve{0xC8, 0x9B, 0xBE};
 inline const QColor rec{0xEF, 0x6F, 0x89};      // live / recording
 inline const QColor onRec{0x1A, 0x10, 0x14};    // text and icons on rec fills
+inline const QColor onAccent{0x14, 0x12, 0x1C}; // text and icons on lilac (primary) fills
 inline const QColor ok{0x91, 0xD0, 0xAF};       // healthy
 inline const QColor warn{0xE5, 0xBB, 0x73};     // warning
 

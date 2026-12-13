@@ -17,6 +17,9 @@ namespace spindle::music {
 class NowPlayingService;
 class SpindleQueue;
 }
+namespace spindle::assets {
+class AssetLibrary;
+}
 
 namespace spindle::ui {
 
@@ -41,6 +44,7 @@ public:
 	Sidebar *sidebar() const { return m_sidebar; }
 	music::NowPlayingService *nowPlaying() const { return m_nowPlaying; }
 	music::SpindleQueue *spindleQueue() const { return m_spindleQueue; }
+	assets::AssetLibrary *assetLibrary() const { return m_assetLibrary; }
 
 	void restoreWorkspace();
 	void saveWorkspace();
@@ -66,6 +70,7 @@ private:
 	SettingsPage *m_settings;
 	music::NowPlayingService *m_nowPlaying = nullptr;
 	music::SpindleQueue *m_spindleQueue = nullptr;
+	assets::AssetLibrary *m_assetLibrary = nullptr;
 	QHash<QString, QWidget *> m_pages;
 
 	QFrame *m_banner;

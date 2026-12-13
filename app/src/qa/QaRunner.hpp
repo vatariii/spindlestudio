@@ -104,6 +104,7 @@ private:
 	void stepSecrets();
 	void stepTwitch();
 	void stepMusic();
+	void stepAssets();
 
 	QString mainSceneUuid() const;
 	void removeQaScene(const QString &scene);

@@ -3,6 +3,7 @@
 
 #include "BuildInfo.hpp"
 #include "app/Studio.hpp"
+#include "assets/AssetLibrary.hpp"
 #include "core/Log.hpp"
 #include "music/NowPlayingService.hpp"
 #include "music/SpindleQueue.hpp"
@@ -18,6 +19,7 @@
 #include "ui/Sidebar.hpp"
 #include "ui/Theme.hpp"
 #include "ui/Widgets.hpp"
+#include "ui/assets/AssetsPage.hpp"
 #include "ui/music/MusicPage.hpp"
 #include "ui/twitch/ActivityPage.hpp"
 #include "ui/twitch/TwitchAccountPanel.hpp"
@@ -101,6 +103,17 @@ MainWindow::MainWindow(Studio *studio, QWidget *parent) : QMainWindow(parent), m
 	auto *musicPage = new MusicPage(studio, m_nowPlaying, m_spindleQueue, m_stack);
 	connect(musicPage, &MusicPage::pageRequested, this, &MainWindow::showPage);
 	m_pages.insert(QStringLiteral("music"), musicPage);
+
+	// Assets: the user's own media, referenced where it lives. The library is
+	// a child of the window created after the central widget, so it outlives
+	// the page (children are destroyed in creation order).
+	m_assetLibrary = new assets::AssetLibrary(QString(), this);
+	{
+		QString error;
+		if (!m_assetLibrary->load(&error))
+			log::warn("[assets] library index not loaded: %s", qUtf8Printable(error));
+	}
+	m_pages.insert(QStringLiteral("assets"), new AssetsPage(studio, m_assetLibrary, m_stack));
 
 	// Twitch: the broker is created by main() before the window.
 	if (twitch::TwitchBroker *broker = twitch::TwitchBroker::instance()) {

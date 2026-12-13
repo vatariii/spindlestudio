@@ -15,6 +15,8 @@ set(SPINDLE_STUDIO_VERSION
 set(SPINDLE_STUDIO_STAGE "Stage 2 preview")
 
 find_package(Qt6 REQUIRED Core Gui Widgets Svg Network)
+# The Assets workspace probes local media and makes thumbnails with FFmpeg.
+find_package(FFmpeg REQUIRED COMPONENTS avcodec avformat avutil swscale)
 
 if(NOT TARGET OBS::properties-view)
   add_subdirectory("${CMAKE_SOURCE_DIR}/shared/properties-view" "${CMAKE_BINARY_DIR}/shared/properties-view")
@@ -47,8 +49,6 @@ configure_file(cmake/spindle-studio.rc.in "${CMAKE_CURRENT_BINARY_DIR}/generated
 file(GLOB_RECURSE spindle_sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
      "${CMAKE_CURRENT_SOURCE_DIR}/src/*.hpp"
 )
-# TEMP-INTEGRATION: modules under construction are excluded until integrated.
-list(FILTER spindle_sources EXCLUDE REGEX "/src/(ui/)?(assets)/")
 
 add_executable(spindle-studio WIN32)
 add_executable(Spindle::studio ALIAS spindle-studio)
@@ -69,8 +69,8 @@ target_include_directories(
 
 target_link_libraries(
   spindle-studio
-  PRIVATE OBS::libobs OBS::frontend-api OBS::properties-view Qt::Core Qt::Gui Qt::Widgets Qt::Svg Qt::Network dwmapi version advapi32
-          credui
+  PRIVATE OBS::libobs OBS::frontend-api OBS::properties-view Qt::Core Qt::Gui Qt::Widgets Qt::Svg Qt::Network FFmpeg::avcodec
+          FFmpeg::avformat FFmpeg::avutil FFmpeg::swscale dwmapi version advapi32 credui
 )
 
 target_compile_definitions(

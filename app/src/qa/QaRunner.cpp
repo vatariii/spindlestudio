@@ -241,6 +241,7 @@ void QaRunner::runNext()
 		{QStringLiteral("secrets"), &QaRunner::stepSecrets},
 		{QStringLiteral("twitch"), &QaRunner::stepTwitch},
 		{QStringLiteral("music"), &QaRunner::stepMusic},
+		{QStringLiteral("assets"), &QaRunner::stepAssets},
 	};
 	const auto fn = steps.value(m_current);
 	if (!fn) {
@@ -374,7 +375,8 @@ void QaRunner::stepScreens()
 {
 	auto pages = std::make_shared<QStringList>(QStringList{QStringLiteral("broadcast"), QStringLiteral("scenes"),
 							       QStringLiteral("audio"), QStringLiteral("settings"),
-							       QStringLiteral("music"), QStringLiteral("automation")});
+							       QStringLiteral("assets"), QStringLiteral("activity"),
+							       QStringLiteral("automation")});
 	auto files = std::make_shared<QJsonArray>();
 	auto preview = std::make_shared<QJsonObject>();
 	auto next = std::make_shared<std::function<void(int)>>();

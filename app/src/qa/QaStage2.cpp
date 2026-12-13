@@ -9,6 +9,8 @@
 
 #include "app/Diagnostics.hpp"
 #include "app/Studio.hpp"
+#include "assets/AssetLibrary.hpp"
+#include "assets/AssetsSelfTest.hpp"
 #include "core/Log.hpp"
 #include "core/Paths.hpp"
 #include "core/ProcessStats.hpp"
@@ -1108,6 +1110,82 @@ void QaRunner::stepMusic()
 				  d)
 			   : fail(QStringLiteral("Music check mismatch"), d);
 		});
+	});
+}
+
+// Assets: unit self-tests on media generated inside the QA output folder,
+// then the Assets page opens on the QA configuration's own (empty) library.
+// Nothing outside the QA folders is indexed.
+void QaRunner::stepAssets()
+{
+	QJsonObject d;
+	QStringList lines;
+	const bool selfOk = assets::runAssetsSelfTests(m_out, &lines);
+	int passed = 0, failed = 0, skipped = 0;
+	QJsonArray failures;
+	for (const QString &l : std::as_const(lines)) {
+		if (l.startsWith(QLatin1String("PASS")))
+			++passed;
+		else if (l.startsWith(QLatin1String("SKIP")))
+			++skipped;
+		else if (l.startsWith(QLatin1String("FAIL"))) {
+			++failed;
+			failures.append(l);
+		}
+	}
+	d[QStringLiteral("selfTestsPassed")] = passed;
+	d[QStringLiteral("selfTestsFailed")] = failed;
+	d[QStringLiteral("selfTestsSkipped")] = skipped;
+	if (!failures.isEmpty())
+		d[QStringLiteral("selfTestFailures")] = failures;
+	{
+		QSaveFile f(QDir(m_out).filePath(QStringLiteral("assets-selftest.txt")));
+		if (f.open(QIODevice::WriteOnly)) {
+			f.write(lines.join(QLatin1Char('\n')).toUtf8());
+			f.commit();
+		}
+	}
+	assets::AssetLibrary *library = m_window->assetLibrary();
+	if (!library || !m_window->page(QStringLiteral("assets"))) {
+		fail(QStringLiteral("Asset library or Assets page missing"), d);
+		return;
+	}
+	d[QStringLiteral("libraryInConfigDir")] =
+		QDir::cleanPath(library->storageDir()).startsWith(QDir::cleanPath(paths::configDir()), Qt::CaseInsensitive);
+
+	// A small folder of generated media, so the page shows a real grid.
+	const QString demo = QDir(m_out).filePath(QStringLiteral("assets-demo"));
+	QDir().mkpath(demo);
+	testmedia::ensureTestCard(demo);
+	testmedia::ensureTone(demo);
+	testmedia::ensureSteadyTone(demo, 440);
+	{
+		QSaveFile f(QDir(demo).filePath(QStringLiteral("lower-third.html")));
+		if (f.open(QIODevice::WriteOnly)) {
+			f.write("<!doctype html><title>Lower third</title><p>Local test overlay</p>\n");
+			f.commit();
+		}
+	}
+	QString addError;
+	library->setBlockingScans(true);
+	const bool added = library->folder(demo) || library->addFolder(demo, false, &addError);
+	library->setBlockingScans(false);
+	d[QStringLiteral("demoFolderAdded")] = added;
+	if (!added)
+		d[QStringLiteral("demoFolderError")] = addError;
+	d[QStringLiteral("demoAssets")] = library->assetCountIn(demo);
+	m_window->showPage(QStringLiteral("assets"));
+	after(2500, [this, d, library, selfOk]() mutable {
+		d[QStringLiteral("libraryFolders")] = int(library->folders().size());
+		const QString png = shot(m_window, QStringLiteral("assets-page"));
+		d[QStringLiteral("screenshot")] = QFileInfo(png).fileName();
+		m_window->showPage(QStringLiteral("broadcast"));
+		const bool ok = selfOk && d.value(QStringLiteral("libraryInConfigDir")).toBool() &&
+				d.value(QStringLiteral("demoAssets")).toInt() >= 4;
+		ok ? pass(QStringLiteral("Assets self-tests pass; a generated folder is indexed; the library lives in the "
+					 "app's own configuration"),
+			  d)
+		   : fail(QStringLiteral("Assets check mismatch"), d);
 	});
 }
 
