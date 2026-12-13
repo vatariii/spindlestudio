@@ -154,6 +154,9 @@ GoLiveDialog::GoLiveDialog(Studio *studio, const QString &channelName, QWidget *
 		    QStringLiteral("The service may lower bitrate or set the keyframe interval; any change is "
 				   "shown in the status bar"));
 	lay->addLayout(form);
+	// Word-wrapped labels make the first size estimate too tall; keep the
+	// spare height below the form instead of between the rows.
+	lay->addStretch(1);
 
 	auto *buttons = new QDialogButtonBox(this);
 	auto *cancel = buttons->addButton(QStringLiteral("Not now"), QDialogButtonBox::RejectRole);
