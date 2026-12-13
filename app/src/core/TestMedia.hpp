@@ -12,5 +12,8 @@ namespace spindle::testmedia {
 
 QString ensureTestCard(const QString &dir, QString *error = nullptr);
 QString ensureTone(const QString &dir, QString *error = nullptr);
+// A continuous sine at `hz` (10 s, 48 kHz stereo, -18 dBFS) that loops without
+// a click; used to tell recorded audio tracks apart.
+QString ensureSteadyTone(const QString &dir, int hz, QString *error = nullptr);
 
 } // namespace spindle::testmedia

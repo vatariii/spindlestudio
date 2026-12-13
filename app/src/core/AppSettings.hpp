@@ -12,6 +12,7 @@
 #include <QJsonObject>
 #include <QMap>
 #include <QString>
+#include <QStringList>
 
 namespace spindle {
 
@@ -41,6 +42,14 @@ public:
 	QString activeProfile;
 	QString activeCollection;
 	bool onboardingComplete = false;
+
+	// Stage 2. None of these is secret: the Twitch Client ID of a public
+	// app is not a credential (tokens and stream keys live in SecretStore).
+	QString twitchClientId;
+	QStringList twitchScopeGroups;  // empty = defaults
+	bool browserHwAccel = true;     // obs-browser shared-texture rendering
+	QString spindleDbPath;          // empty = %LOCALAPPDATA%/Spindle/requests.db
+	QJsonObject mixerPrefs;         // meter mode, strip widths, hidden channels
 
 	engine::ProfileConfig &profile();
 	const engine::ProfileConfig &profile() const;

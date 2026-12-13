@@ -50,9 +50,28 @@ QJsonObject AppSettings::profileToJson(const ProfileConfig &p)
 			{"audio_encoder", p.recording.audioEncoderId},
 			{"audio_bitrate_kbps", p.recording.audioBitrateKbps},
 			{"tracks", int(p.recording.tracks)}};
-	QJsonObject transition{{"type", p.transition.type}, {"duration_ms", p.transition.durationMs}};
-	return QJsonObject{{"name", p.name}, {"video", video}, {"audio", audio}, {"recording", rec},
-			   {"transition", transition}};
+	QJsonObject transition{{"type", p.transition.type},
+			       {"duration_ms", p.transition.durationMs},
+			       {"settings", p.transition.settingsJson}};
+	// The stream key is never part of the profile (SecretStore "stream/<service>").
+	QJsonObject stream{{"service", p.stream.service},
+			   {"server", p.stream.server},
+			   {"video_encoder", p.stream.videoEncoderId},
+			   {"video_encoder_settings", p.stream.videoEncoderSettingsJson},
+			   {"video_bitrate_kbps", p.stream.videoBitrateKbps},
+			   {"keyframe_sec", p.stream.keyframeSec},
+			   {"audio_encoder", p.stream.audioEncoderId},
+			   {"audio_bitrate_kbps", p.stream.audioBitrateKbps},
+			   {"live_track", p.stream.liveTrack},
+			   {"vod_track", p.stream.vodTrack},
+			   {"vod_track_index", p.stream.vodTrackIndex},
+			   {"reconnect_retries", p.stream.reconnectRetries},
+			   {"reconnect_delay_sec", p.stream.reconnectDelaySec},
+			   {"scaled_width", int(p.stream.scaledWidth)},
+			   {"scaled_height", int(p.stream.scaledHeight)},
+			   {"apply_service_limits", p.stream.applyServiceLimits}};
+	return QJsonObject{{"name", p.name},	       {"video", video},   {"audio", audio}, {"recording", rec},
+			   {"transition", transition}, {"stream", stream}};
 }
 
 ProfileConfig AppSettings::profileFromJson(const QJsonObject &o)
@@ -92,6 +111,27 @@ ProfileConfig AppSettings::profileFromJson(const QJsonObject &o)
 	const QJsonObject t = o.value("transition").toObject();
 	p.transition.type = t.value("type").toString(p.transition.type);
 	p.transition.durationMs = t.value("duration_ms").toInt(p.transition.durationMs);
+	p.transition.settingsJson = t.value("settings").toString();
+
+	const QJsonObject s = o.value("stream").toObject();
+	p.stream.service = s.value("service").toString(p.stream.service);
+	if (p.stream.service != QLatin1String("twitch") && p.stream.service != QLatin1String("custom"))
+		p.stream.service = QStringLiteral("twitch");
+	p.stream.server = s.value("server").toString(p.stream.server);
+	p.stream.videoEncoderId = s.value("video_encoder").toString();
+	p.stream.videoEncoderSettingsJson = s.value("video_encoder_settings").toString();
+	p.stream.videoBitrateKbps = qBound(500, s.value("video_bitrate_kbps").toInt(p.stream.videoBitrateKbps), 100000);
+	p.stream.keyframeSec = qBound(1, s.value("keyframe_sec").toInt(p.stream.keyframeSec), 10);
+	p.stream.audioEncoderId = s.value("audio_encoder").toString(p.stream.audioEncoderId);
+	p.stream.audioBitrateKbps = qBound(64, s.value("audio_bitrate_kbps").toInt(p.stream.audioBitrateKbps), 320);
+	p.stream.liveTrack = qBound(0, s.value("live_track").toInt(p.stream.liveTrack), 5);
+	p.stream.vodTrack = s.value("vod_track").toBool(p.stream.vodTrack);
+	p.stream.vodTrackIndex = qBound(0, s.value("vod_track_index").toInt(p.stream.vodTrackIndex), 5);
+	p.stream.reconnectRetries = qBound(0, s.value("reconnect_retries").toInt(p.stream.reconnectRetries), 100);
+	p.stream.reconnectDelaySec = qBound(1, s.value("reconnect_delay_sec").toInt(p.stream.reconnectDelaySec), 60);
+	p.stream.scaledWidth = uint32_t(qMax(0, s.value("scaled_width").toInt(0)));
+	p.stream.scaledHeight = uint32_t(qMax(0, s.value("scaled_height").toInt(0)));
+	p.stream.applyServiceLimits = s.value("apply_service_limits").toBool(true);
 	return p;
 }
 
@@ -168,6 +208,15 @@ bool AppSettings::load(const QString &file, QString *error)
 	activeProfile = root.value("active_profile").toString();
 	activeCollection = root.value("active_collection").toString();
 	onboardingComplete = root.value("onboarding_complete").toBool(false);
+	const QJsonObject conn = root.value("connections").toObject();
+	twitchClientId = conn.value("twitch_client_id").toString().trimmed();
+	twitchScopeGroups.clear();
+	for (const QJsonValue &v : conn.value("twitch_scope_groups").toArray())
+		twitchScopeGroups.append(v.toString());
+	const QJsonObject adv = root.value("advanced").toObject();
+	browserHwAccel = adv.value("browser_hw_accel").toBool(true);
+	spindleDbPath = root.value("music").toObject().value("spindle_db_path").toString();
+	mixerPrefs = root.value("mixer").toObject();
 	profile();
 	return true;
 }
@@ -196,7 +245,12 @@ bool AppSettings::save(QString *error) const
 			 {"profiles", profs},
 			 {"active_profile", activeProfile},
 			 {"active_collection", activeCollection},
-			 {"onboarding_complete", onboardingComplete}};
+			 {"onboarding_complete", onboardingComplete},
+			 {"connections", QJsonObject{{"twitch_client_id", twitchClientId},
+						     {"twitch_scope_groups", QJsonArray::fromStringList(twitchScopeGroups)}}},
+			 {"advanced", QJsonObject{{"browser_hw_accel", browserHwAccel}}},
+			 {"music", QJsonObject{{"spindle_db_path", spindleDbPath}}},
+			 {"mixer", mixerPrefs}};
 
 	QSaveFile f(m_file.isEmpty() ? paths::settingsFile() : m_file);
 	if (!f.open(QIODevice::WriteOnly)) {

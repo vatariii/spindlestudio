@@ -93,6 +93,57 @@ QString ensureTestCard(const QString &dir, QString *error)
 	return path;
 }
 
+namespace {
+bool writeWav(const QString &path, const QByteArray &pcm, int rate, int channels, QString *error)
+{
+	QSaveFile f(path);
+	if (!f.open(QIODevice::WriteOnly)) {
+		if (error)
+			*error = f.errorString();
+		return false;
+	}
+	QDataStream ds(&f);
+	ds.setByteOrder(QDataStream::LittleEndian);
+	const quint32 dataBytes = quint32(pcm.size());
+	f.write("RIFF", 4);
+	ds << quint32(36 + dataBytes);
+	f.write("WAVEfmt ", 8);
+	ds << quint32(16) << quint16(1) << quint16(channels) << quint32(rate) << quint32(rate * channels * 2)
+	   << quint16(channels * 2) << quint16(16);
+	f.write("data", 4);
+	ds << dataBytes;
+	f.write(pcm);
+	if (!f.commit()) {
+		if (error)
+			*error = f.errorString();
+		return false;
+	}
+	return true;
+}
+} // namespace
+
+QString ensureSteadyTone(const QString &dir, int hz, QString *error)
+{
+	const QString path = QDir(dir).filePath(QStringLiteral("spindle-tone-%1hz.wav").arg(hz));
+	if (QFile::exists(path))
+		return path;
+	QDir().mkpath(dir);
+	// 10 s holds a whole number of cycles for any integer frequency, so the
+	// loop point is seamless.
+	const int rate = 48000, channels = 2, seconds = 10;
+	const int frames = rate * seconds;
+	const double amp = std::pow(10.0, -18.0 / 20.0) * 32767.0;
+	QByteArray pcm;
+	pcm.resize(frames * channels * 2);
+	auto *out = reinterpret_cast<int16_t *>(pcm.data());
+	for (int i = 0; i < frames; i++) {
+		const auto s = int16_t(std::lround(amp * std::sin(2.0 * kPi * hz * double(i) / rate)));
+		out[i * 2] = s;
+		out[i * 2 + 1] = s;
+	}
+	return writeWav(path, pcm, rate, channels, error) ? path : QString();
+}
+
 QString ensureTone(const QString &dir, QString *error)
 {
 	const QString path = QDir(dir).filePath(QStringLiteral("spindle-test-tone.wav"));
