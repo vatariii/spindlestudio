@@ -50,7 +50,7 @@ if ($Reconfigure -or -not (Test-Path $cache)) {
 }
 
 $target = if ($UpstreamOnly) { 'obs-studio' } else { 'spindle-studio' }
-Invoke-Checked 'build' { cmake --build $build --config $Config --target $target -- '/v:minimal' '/nologo' }
+Invoke-Checked 'build' { cmake --build $build --config $Config --target $target --parallel -- '/v:minimal' '/nologo' }
 
 $exeName = if ($UpstreamOnly) { 'obs64.exe' } else { 'spindle-studio.exe' }
 $exe = Join-Path $build "rundir\$Config\bin\64bit\$exeName"

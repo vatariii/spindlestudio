@@ -90,3 +90,35 @@ source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}/src" PREFIX "Source Files" FILES 
 # Stage into the same rundir/bin/64bit as upstream obs64.exe so libobs finds
 # ../../data and ../../core relative to the working directory.
 set_target_properties_obs(spindle-studio PROPERTIES FOLDER "spindle-studio" OUTPUT_NAME spindle-studio)
+
+# Runtime layout. libobs 33 loads plugins from a list compiled into libobs:
+# every module the upstream configure enabled (OBS_MODULES_ENABLED). It loads
+# them in order and stops at the first one missing from disk, so the rundir
+# must contain all of them, even though ObsEngine initialises only its
+# allowlist (kAllowedModules, kWinCaptureModule) and skips the rest as "not on
+# safe list". Linking does not make the build produce plugins, helper programs
+# or the renderer, and upstream copies the third-party runtime libraries (Qt
+# and its plugins, FFmpeg, x264, curl, ...) only for its own obs-studio
+# target. Do the same for spindle-studio, so building only this target from a
+# fresh clone gives a working rundir.
+get_property(spindle_obs_modules GLOBAL PROPERTY OBS_MODULES_ENABLED)
+get_property(spindle_obs_executables GLOBAL PROPERTY _OBS_EXECUTABLES)
+list(REMOVE_ITEM spindle_obs_executables spindle-studio)
+add_dependencies(spindle-studio ${spindle_obs_modules} ${spindle_obs_executables})
+foreach(module IN ITEMS libobs-d3d11 libobs-winrt)
+  if(TARGET ${module})
+    add_dependencies(spindle-studio ${module})
+  endif()
+endforeach()
+
+# _bundle_dependencies() is internal to the pinned OBS Studio tag
+# (cmake/windows/helpers.cmake, used there for obs-studio): check it whenever
+# the submodule moves.
+if(NOT COMMAND _bundle_dependencies)
+  message(
+    FATAL_ERROR
+    "spindle-studio: upstream _bundle_dependencies() not found. "
+    "Check cmake/windows/helpers.cmake in the pinned OBS Studio tag."
+  )
+endif()
+_bundle_dependencies(spindle-studio)
