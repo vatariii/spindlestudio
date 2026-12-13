@@ -84,7 +84,9 @@ workspace and any engine adapter:
 Only an allowlist of core modules is loaded: image-source, obs-ffmpeg, obs-nvenc, obs-x264,
 obs-outputs, obs-filters, obs-transitions, win-dshow, win-wasapi, obs-text, text-freetype2,
 nv-filters. Modules that need the OBS Studio frontend, open network listeners (obs-websocket,
-obs-browser) or are outside Stage 1 are not loaded. `win-capture` is loaded only when its
+obs-browser) or are outside Stage 1 are not loaded. They are still built and present on disk,
+because libobs 33 stops loading at the first module missing from its compiled-in list. libobs
+skips them as "not on safe list" without running their code. `win-capture` is loaded only when its
 graphics-hook installer is a guaranteed no-op. On load it copies hook DLLs into
 `%ProgramData%\obs-studio-hook`, which belongs to the user's OBS Studio install, so it is loaded
 only if the files there already exist and are at least as new, and never when elevated.

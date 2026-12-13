@@ -5,11 +5,14 @@ C++/Qt 6 workspace. This repository is **Stage 1: the broadcasting foundation**.
 local recorder and scene editor, not a production broadcaster yet.
 
 > Spindle Studio is not affiliated with or endorsed by the OBS Project, Twitch or Apple.
-> It is free software under GPL-2.0-or-later; see [LICENSES/](LICENSES/).
+> It is free software under GPL-2.0-or-later ([LICENSE](LICENSE)), built on OBS Studio
+> ([NOTICE](NOTICE)).
 
 ![Broadcast workspace](docs/screenshots/broadcast-100.png)
 
-## What works in Stage 1
+## What Stage 1 includes
+
+Which of these are tested, and how: [docs/TEST_REPORT.md](docs/TEST_REPORT.md).
 
 - Native program preview (libobs display) with Fit / 50 / 100 / 200 % zoom and safe-area guides
   drawn only in the preview, never in the output.
@@ -30,29 +33,45 @@ local recorder and scene editor, not a production broadcaster yet.
 
 Not in Stage 1: streaming / Go Live (shown as unavailable), Twitch, chat, alerts, music, automation,
 assets and insights. These pages are labelled as planned and show no fake data.
-Status per feature: [docs/TEST_REPORT.md](docs/TEST_REPORT.md).
 
 ## Build and run
 
+Install the toolchain first ([docs/BUILD.md](docs/BUILD.md) has the exact commands), then:
+
 ```powershell
-git clone --recurse-submodules --shallow-submodules https://github.com/vatariii/spindlestudio.git
+git clone --branch develop --recurse-submodules --shallow-submodules https://github.com/vatariii/spindlestudio.git
 cd spindlestudio
 powershell -File scripts/build.ps1
 cd build\x64\rundir\RelWithDebInfo\bin\64bit
 .\spindle-studio.exe --config-dir "$env:TEMP\spindle-try"
 ```
 
-Requirements, the unmodified upstream build and troubleshooting: [docs/BUILD.md](docs/BUILD.md).
+Pinned versions and checksums: [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md). The unmodified
+upstream build and troubleshooting: [docs/BUILD.md](docs/BUILD.md).
 Scripted QA: `powershell -File scripts/run-qa.ps1 -Scales "1.25,1.5"`.
+
+## Branches and releases
+
+| Branch | Purpose |
+| --- | --- |
+| `main` | Approved stable releases only. Nothing is merged here without review and approval |
+| `develop` | Ongoing work. Each stage is built and tested here first |
+
+There are no published releases yet. A release is created only after the implementation has been
+reviewed and approved. Rules for changes, including what must never be committed:
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Documents
 
 | Document | Contents |
 | --- | --- |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Engine contract, threading, data ownership, safety boundaries |
-| [docs/BUILD.md](docs/BUILD.md) | Toolchain, pinned upstream, build and run commands |
+| [docs/BUILD.md](docs/BUILD.md) | Toolchain install, sources, build and run commands |
+| [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md) | Pinned upstream commit, package checksums, toolchain versions |
 | [docs/MIGRATION.md](docs/MIGRATION.md) | OBS Studio discovery, import, preservation and rollback |
 | [docs/TEST_REPORT.md](docs/TEST_REPORT.md) | Feature status, QA evidence, measurements, risks |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | Next stages and service boundaries |
 | [CHANGES.md](CHANGES.md) | Change summary for this stage |
-| [LICENSES/](LICENSES/) | GPL-2.0 text and third-party attributions |
+| [LICENSE](LICENSE), [NOTICE](NOTICE) | GPL-2.0 text; copyright and OBS Studio attribution |
+| [LICENSES/THIRD_PARTY.md](LICENSES/THIRD_PARTY.md) | Third-party libraries and their licences |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Branches, review, and what must never be committed |

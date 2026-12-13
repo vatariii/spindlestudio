@@ -79,3 +79,7 @@ Spindle Studio talks to them through versioned local interfaces and never absorb
   time.
 - **Releases:** signed installers with the corresponding GPL source and every bundled library's
   licence text, collected automatically. No release happens without the owner's explicit decision.
+- **Lean packaging:** configure upstream without the plugins Spindle Studio never loads
+  (`obs-browser` and CEF, `obs-websocket`, `obs-webrtc`, scripting, `decklink`, `aja`, …), so
+  they are neither built nor shipped. This changes libobs' compiled-in module list, so it needs its
+  own full QA run.

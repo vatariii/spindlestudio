@@ -5,19 +5,44 @@
 | Item | Value |
 | --- | --- |
 | Spindle Studio | 0.1.0, "Stage 1 foundation", engine contract 1.2 |
-| Upstream | OBS Studio **33.0.3**, `https://github.com/obsproject/obs-studio`, commit `f2aa9ce69caa7239ef26660b5889de4f53d9880e` (git submodule `upstream/obs-studio`, unmodified) |
-| Upstream dependencies | Downloaded by the upstream preset: `obs-deps-2026-10-23-x64`, `obs-deps-qt6-2026-10-23-x64` (Qt 6.11.1), CEF 7871 (used by obs-browser, which Spindle Studio builds but does not load) |
-| Compiler | Visual Studio Build Tools 2026 (generator "Visual Studio 18 2026"), MSVC toolset v143 14.44, Windows SDK 10.0.26100.0 |
-| CMake | 4.x (built here with 4.4.4) |
-| OS tested | Windows 11 x64, build 26300 |
+| Upstream | OBS Studio **33.0.3**, commit `f2aa9ce69caa7239ef26660b5889de4f53d9880e` (git submodule `upstream/obs-studio`, unmodified) |
+| Prebuilt packages | obs-deps 2026-10-23, Qt 6.11.1, CEF 7871: downloaded and SHA-256-verified by the upstream configure |
+| Compiler | Visual Studio Build Tools 2026, MSVC **14.44**, Windows SDK **10.0.26100.0** |
+| CMake | 3.28 or later (built here with 4.4.4) |
 
-Install the VS Build Tools with the "Desktop development with C++" workload, including the
-**v143 (14.44)** toolset and the Windows 11 SDK, plus CMake and Git.
+Exact versions, checksums and the reasons for each pin: [DEPENDENCIES.md](DEPENDENCIES.md).
+
+## Install the toolchain
+
+The upstream `windows-x64` preset names the generator, the toolset version and the SDK version
+explicitly. Configure stops if one of them is missing, so install exactly these components:
+
+```powershell
+winget install --id Microsoft.VisualStudio.BuildTools --exact --source winget --override "--wait --passive --norestart --nocache --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended --add Microsoft.VisualStudio.Component.VC.14.44.17.14.x86.x64 --add Microsoft.VisualStudio.Component.VC.14.44.17.14.ATL --add Microsoft.VisualStudio.Component.Windows11SDK.26100"
+```
+
+```powershell
+winget install --id Kitware.CMake --exact --source winget
+```
+
+```powershell
+winget install --id Git.Git --exact --source winget
+```
+
+Open a new terminal afterwards so `cmake` and `git` are on `PATH`.
 
 ## Get the sources
 
+| Branch | Contents |
+| --- | --- |
+| `main` | Approved stable releases only |
+| `develop` | Ongoing work, reviewed before it is merged to `main` |
+
 ```powershell
-git clone --recurse-submodules --shallow-submodules https://github.com/vatariii/spindlestudio.git
+git clone --branch develop --recurse-submodules --shallow-submodules https://github.com/vatariii/spindlestudio.git
+```
+
+```powershell
 cd spindlestudio
 ```
 
@@ -27,15 +52,27 @@ Already cloned without submodules:
 git submodule update --init --recursive --depth 1
 ```
 
+Check that the upstream pin is exact and unmodified:
+
+```powershell
+git submodule status --recursive
+```
+
+The first line must be `f2aa9ce69caa7239ef26660b5889de4f53d9880e upstream/obs-studio (33.0.3)`,
+with no `+` or `-` at the start.
+
 ## Build
 
 ```powershell
 powershell -File scripts/build.ps1
 ```
 
-This configures once and then builds the `spindle-studio` target. The first configure downloads the
-upstream dependency packages and takes several minutes; a full first build takes longer. The
-commands it runs are:
+This configures once, then builds the `spindle-studio` target. That target also builds every
+enabled upstream plugin and helper program, plus the renderer, and copies their runtime libraries
+next to the exe. libobs 33 needs all of them on disk; the engine loads only its allowlist (see
+[DEPENDENCIES.md](DEPENDENCIES.md)). The first configure downloads about 680 MB of upstream
+packages and checks each one against its SHA-256. The first build compiles libobs, the plugins
+and the app. The commands it runs are:
 
 ```powershell
 cd upstream/obs-studio
@@ -43,7 +80,7 @@ cmake --preset windows-x64 -B ../../build/x64 `
       -DCMAKE_PROJECT_INCLUDE=<repo>/cmake/spindle-inject.cmake `
       -DENABLE_COMPAT_UPDATES=OFF -DENABLE_VIRTUALCAM=OFF
 cd ../..
-cmake --build build/x64 --config RelWithDebInfo --target spindle-studio
+cmake --build build/x64 --config RelWithDebInfo --target spindle-studio --parallel
 ```
 
 Output: `build\x64\rundir\RelWithDebInfo\bin\64bit\spindle-studio.exe`, next to the libobs
