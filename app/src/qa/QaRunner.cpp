@@ -228,6 +228,19 @@ void QaRunner::runNext()
 		{QStringLiteral("perf-sample"), &QaRunner::stepPerfSample},
 		{QStringLiteral("persist-write"), &QaRunner::stepPersistWrite},
 		{QStringLiteral("persist-verify"), &QaRunner::stepPersistVerify},
+		{QStringLiteral("stream-local"), &QaRunner::stepStreamLocal},
+		{QStringLiteral("stream-fail"), &QaRunner::stepStreamFail},
+		{QStringLiteral("stream-vod"), &QaRunner::stepStreamVod},
+		{QStringLiteral("record-av1"), &QaRunner::stepRecordAv1},
+		{QStringLiteral("browser-source"), &QaRunner::stepBrowserSource},
+		{QStringLiteral("media"), &QaRunner::stepMedia},
+		{QStringLiteral("test-pattern"), &QaRunner::stepTestPattern},
+		{QStringLiteral("filters"), &QaRunner::stepFilters},
+		{QStringLiteral("transitions"), &QaRunner::stepTransitions},
+		{QStringLiteral("redaction"), &QaRunner::stepRedaction},
+		{QStringLiteral("secrets"), &QaRunner::stepSecrets},
+		{QStringLiteral("twitch"), &QaRunner::stepTwitch},
+		{QStringLiteral("music"), &QaRunner::stepMusic},
 	};
 	const auto fn = steps.value(m_current);
 	if (!fn) {
@@ -301,6 +314,19 @@ QString QaRunner::shot(QWidget *window, const QString &name, QJsonObject *previe
 		(*previewStats)[QStringLiteral("capture")] = method;
 	}
 	return QFileInfo(file).fileName();
+}
+
+QImage QaRunner::previewGrab()
+{
+	QApplication::processEvents();
+	QPoint origin;
+	const QImage image = captureWindow(m_window, &origin);
+	QWidget *preview = m_window->broadcastPage()->previewWidget();
+	RECT pr{};
+	if (image.isNull() || !preview || !preview->isVisible() ||
+	    !GetWindowRect(reinterpret_cast<HWND>(preview->winId()), &pr))
+		return {};
+	return image.copy(QRect(pr.left - origin.x(), pr.top - origin.y(), pr.right - pr.left, pr.bottom - pr.top));
 }
 
 QString QaRunner::mainSceneUuid() const
@@ -885,6 +911,7 @@ void QaRunner::stepMigration()
 	}
 	d[QStringLiteral("importedAs")] = rec.collectionName;
 	d[QStringLiteral("sourceHashUnchanged")] = rec.sourceSha256 == migration::sha256File(col->file);
+	d[QStringLiteral("heldWebPages")] = rec.heldWebPages;
 
 	// Open the copy in the engine, save it, and check unsupported data survived.
 	const QString previous = m_studio->activeCollection();
@@ -902,6 +929,29 @@ void QaRunner::stepMigration()
 		keptItems += k.kind == PreservedData::Kind::SceneItem;
 		keptFilters += k.kind == PreservedData::Kind::Filter;
 	}
+	// The imported overlay must be held (blank) until it is explicitly allowed.
+	bool heldBlank = false, allowedRestores = false;
+	{
+		const auto held = m_studio->heldWebPages();
+		d[QStringLiteral("heldAfterOpen")] = int(held.size());
+		for (const auto &h : held) {
+			const QJsonObject before =
+				QJsonDocument::fromJson(e->sourceSettingsJson(h.uuid).toUtf8()).object();
+			heldBlank = before.value(QStringLiteral("url")).toString() == QLatin1String("about:blank") &&
+				    h.host == QLatin1String("example.invalid");
+			QString aerr;
+			if (m_studio->allowHeldWebPage(h.uuid, &aerr)) {
+				const QJsonObject after =
+					QJsonDocument::fromJson(e->sourceSettingsJson(h.uuid).toUtf8()).object();
+				allowedRestores = after.value(QStringLiteral("url")).toString().startsWith(
+							  QLatin1String("https://example.invalid/")) &&
+						  !m_studio->isHeldWebPage(h.uuid);
+			}
+			break;
+		}
+	}
+	d[QStringLiteral("heldPageBlank")] = heldBlank;
+	d[QStringLiteral("allowRestoresUrl")] = allowedRestores;
 	d[QStringLiteral("keptSources")] = keptSources;
 	d[QStringLiteral("keptItems")] = keptItems;
 	d[QStringLiteral("keptFilters")] = keptFilters;
@@ -926,6 +976,22 @@ void QaRunner::stepMigration()
 			for (const QJsonValue &it : o.value(QStringLiteral("settings")).toObject().value(QStringLiteral("items")).toArray())
 				introItems << it.toObject().value(QStringLiteral("name")).toString();
 	}
+	QStringList gameplayItems, lowerThirdFilters;
+	for (const QJsonValue &v : savedRoot.value(QStringLiteral("sources")).toArray()) {
+		const QJsonObject o = v.toObject();
+		if (o.value(QStringLiteral("name")).toString() == QLatin1String("Gameplay"))
+			for (const QJsonValue &it : o.value(QStringLiteral("settings")).toObject().value(QStringLiteral("items")).toArray())
+				gameplayItems << it.toObject().value(QStringLiteral("name")).toString();
+		if (o.value(QStringLiteral("name")).toString() == QLatin1String("Fixture lower third"))
+			for (const QJsonValue &f : o.value(QStringLiteral("filters")).toArray())
+				lowerThirdFilters << f.toObject().value(QStringLiteral("versioned_id")).toString();
+	}
+	bool groupKept = false;
+	for (const QJsonValue &v : savedRoot.value(QStringLiteral("groups")).toArray())
+		groupKept = groupKept || v.toObject().value(QStringLiteral("name")).toString() == QLatin1String("Fixture group");
+	d[QStringLiteral("nestedSceneKept")] = gameplayItems.contains(QStringLiteral("Intro"));
+	d[QStringLiteral("groupKept")] = groupKept;
+	d[QStringLiteral("unknownFilterInGroupKept")] = lowerThirdFilters.contains(QStringLiteral("spindle_fixture_unknown_filter"));
 	QStringList micFilters;
 	for (const QJsonValue &f : savedRoot.value(QStringLiteral("AuxAudioDevice1")).toObject().value(QStringLiteral("filters")).toArray())
 		micFilters << f.toObject().value(QStringLiteral("versioned_id")).toString();
@@ -971,9 +1037,19 @@ void QaRunner::stepMigration()
 	const bool fixtureUnchanged = hashTree(fixture) == before;
 	d[QStringLiteral("fixtureUnchanged")] = fixtureUnchanged;
 
+	const bool secretInLog = QFile::exists(log::currentLogFile()) && [&]() {
+		QFile f(log::currentLogFile());
+		return f.open(QIODevice::ReadOnly) && f.readAll().contains(kFixtureSecretMarker);
+	}();
+	d[QStringLiteral("fixtureSecretInLog")] = secretInLog;
 	const bool ok = opened && preserved && roundTrip && rolledBack && historyOk && fixtureUnchanged &&
-			d.value(QStringLiteral("importedFileGone")).toBool() && missing > 0 && unsupported > 0;
-	ok ? pass(QStringLiteral("Discovered, imported a copy, loaded it, preserved unknown data and rolled back"), d)
+			d.value(QStringLiteral("importedFileGone")).toBool() && missing > 0 && unsupported > 0 &&
+			rec.heldWebPages == 1 && heldBlank && allowedRestores && !secretInLog &&
+			d.value(QStringLiteral("nestedSceneKept")).toBool() && groupKept &&
+			d.value(QStringLiteral("unknownFilterInGroupKept")).toBool();
+	ok ? pass(QStringLiteral("Discovered, imported a copy (remote page held for review), loaded it, preserved nested "
+				 "scenes, groups and unknown data, A→B→A identical, rolled back"),
+		  d)
 	   : fail(QStringLiteral("Migration round trip mismatch"), d);
 }
 

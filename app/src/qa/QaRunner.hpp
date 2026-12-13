@@ -17,7 +17,12 @@
 //   }
 // Steps: baseline, screens, scene-crud, scene-switch, visibility-transform,
 // audio, settings, record, error-path, migration, perf-sample,
-// persist-write, persist-verify.
+// persist-write, persist-verify; Stage 2: stream-local, stream-fail,
+// stream-vod, record-av1, browser-source, media, test-pattern, filters,
+// transitions, redaction, secrets.
+// Stage 2 script keys: "ffmpeg" (path; used only as an RTMP listener on
+// 127.0.0.1), "rtmpPort", "av1Seconds", "browserUrl", "alphaWebm",
+// "loopMp4", "stingerFile".
 #pragma once
 
 #include <QElapsedTimer>
@@ -30,6 +35,8 @@
 
 #include <functional>
 
+class QImage;
+class QProcess;
 class QWidget;
 
 namespace spindle {
@@ -64,6 +71,10 @@ private:
 	// Saves a screenshot of a top-level window as <tag>-<name>.png and,
 	// when preview stats are requested, measures the preview region.
 	QString shot(QWidget *window, const QString &name, QJsonObject *previewStats = nullptr);
+	// The program preview region of the main window, as captured on screen.
+	QImage previewGrab();
+	// ffmpeg listening on a loopback RTMP URL, writing what it receives.
+	QProcess *startRtmpListener(const QString &url, const QString &outFile);
 	void finishAll();
 
 	void stepBaseline();
@@ -79,8 +90,23 @@ private:
 	void stepPerfSample();
 	void stepPersistWrite();
 	void stepPersistVerify();
+	// Stage 2 (QaStage2.cpp)
+	void stepStreamLocal();
+	void stepStreamFail();
+	void stepStreamVod();
+	void stepRecordAv1();
+	void stepBrowserSource();
+	void stepMedia();
+	void stepTestPattern();
+	void stepFilters();
+	void stepTransitions();
+	void stepRedaction();
+	void stepSecrets();
+	void stepTwitch();
+	void stepMusic();
 
 	QString mainSceneUuid() const;
+	void removeQaScene(const QString &scene);
 
 	Studio *m_studio;
 	ui::MainWindow *m_window;
