@@ -9,7 +9,7 @@
 //    engine-thread callbacks with queued invocations).
 //  * Nothing here may block on network, disk-heavy work or the render/audio
 //    threads; long operations report progress through signals.
-//  * The only concrete adapter in Stage 1 is ObsEngine (libobs in-process).
+//  * The only concrete adapter is ObsEngine (libobs in-process).
 #pragma once
 
 #include "engine/EngineTypes.hpp"
@@ -107,6 +107,26 @@ public:
 	virtual int64_t selectedItem() const = 0;
 	virtual bool openItemProperties(QWidget *parent, const QString &sceneUuid, int64_t itemId) = 0;
 	virtual QString sourceSettingsJson(const QString &sourceUuid) const = 0;
+	// Contract 1.4 -------------------------------------------------------
+	// Merges the JSON object into the source settings and applies it.
+	virtual bool updateSourceSettings(const QString &sourceUuid, const QString &settingsJson, QString *error) = 0;
+	virtual bool openSourcePropertiesByUuid(QWidget *parent, const QString &sourceUuid) = 0;
+	// Adds a reference to an existing source (same identity, no second
+	// instance: a browser overlay or media file plays once).
+	virtual int64_t addExistingSource(const QString &sceneUuid, const QString &sourceUuid, QString *error) = 0;
+	// Every input source in the collection, for "add existing".
+	virtual QVector<SceneItemInfo> allSources() const = 0;
+
+	// Filters (contract 1.4) ---------------------------------------------
+	virtual QVector<FilterTypeInfo> filterTypes(bool audio) const = 0;
+	virtual QVector<FilterInfo> filters(const QString &sourceUuid) const = 0;
+	virtual bool addFilter(const QString &sourceUuid, const QString &typeId, const QString &name,
+			       const QString &settingsJson, QString *error) = 0;
+	virtual bool removeFilter(const QString &sourceUuid, const QString &filterName) = 0;
+	virtual bool moveFilter(const QString &sourceUuid, const QString &filterName, int delta) = 0;
+	virtual bool setFilterEnabled(const QString &sourceUuid, const QString &filterName, bool enabled) = 0;
+	virtual bool openFilterProperties(QWidget *parent, const QString &sourceUuid, const QString &filterName) = 0;
+	virtual QVector<QString> transitionTypes() const = 0;
 
 	// Audio --------------------------------------------------------------
 	virtual QVector<AudioChannelInfo> audioChannels() const = 0;
@@ -125,8 +145,20 @@ public:
 	virtual bool startRecording(const RecordingConfig &config, QString *error) = 0;
 	virtual void stopRecording() = 0;
 	virtual OutputStatus recordingStatus() const = 0;
-	// Stage 1 has no streaming implementation: adapters must return false.
-	virtual bool streamingAvailable() const { return false; }
+	// Streaming (contract 1.3) --------------------------------------------
+	// False when the build lacks the RTMP output or services; the UI then
+	// explains why instead of offering Go Live.
+	virtual bool streamingAvailable() const = 0;
+	virtual QString streamingUnavailableReason() const = 0;
+	virtual QVector<IngestServer> ingestServers(const QString &service) const = 0;
+	// Starts only after explicit user confirmation in the UI. The key is used
+	// for this stream only and is not stored by the engine.
+	virtual bool startStreaming(const StreamConfig &config, const QString &streamKey, QString *error) = 0;
+	// Graceful stop: sends the remaining buffered data, then disconnects.
+	virtual void stopStreaming() = 0;
+	// Immediate stop, also cancels connecting and reconnect attempts.
+	virtual void cancelStreaming() = 0;
+	virtual StreamStatus streamingStatus() const = 0;
 
 	// Encoders -----------------------------------------------------------
 	virtual QVector<EncoderTypeInfo> videoEncoders() const = 0;
@@ -148,7 +180,9 @@ signals:
 	void selectionChanged(const QString &sceneUuid, qint64 itemId);
 	void audioChannelsChanged();
 	void audioStateChanged(const QString &sourceUuid);
+	void filtersChanged(const QString &sourceUuid);
 	void recordingStatusChanged(const spindle::engine::OutputStatus &status);
+	void streamingStatusChanged(const spindle::engine::StreamStatus &status);
 	void videoConfigChanged();
 	void collectionLoaded();
 	void engineMessage(const QString &level, const QString &text);

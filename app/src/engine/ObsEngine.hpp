@@ -33,6 +33,9 @@ public:
 	explicit ObsEngine(const QString &moduleConfigDir, QObject *parent = nullptr);
 	~ObsEngine() override;
 
+	// Before start(): obs-browser reads this when its module loads.
+	void setBrowserHardwareAcceleration(bool enabled) { m_browserHwAccel = enabled; }
+
 	bool start(const ProfileConfig &profile, QString *error) override;
 	void shutdown() override;
 	EngineHealth health() const override { return m_health; }
@@ -79,6 +82,20 @@ public:
 	int64_t selectedItem() const override { return m_selectedItem; }
 	bool openItemProperties(QWidget *parent, const QString &sceneUuid, int64_t itemId) override;
 	QString sourceSettingsJson(const QString &sourceUuid) const override;
+	bool updateSourceSettings(const QString &sourceUuid, const QString &settingsJson, QString *error) override;
+	bool openSourcePropertiesByUuid(QWidget *parent, const QString &sourceUuid) override;
+	int64_t addExistingSource(const QString &sceneUuid, const QString &sourceUuid, QString *error) override;
+	QVector<SceneItemInfo> allSources() const override;
+
+	QVector<FilterTypeInfo> filterTypes(bool audio) const override;
+	QVector<FilterInfo> filters(const QString &sourceUuid) const override;
+	bool addFilter(const QString &sourceUuid, const QString &typeId, const QString &name, const QString &settingsJson,
+		       QString *error) override;
+	bool removeFilter(const QString &sourceUuid, const QString &filterName) override;
+	bool moveFilter(const QString &sourceUuid, const QString &filterName, int delta) override;
+	bool setFilterEnabled(const QString &sourceUuid, const QString &filterName, bool enabled) override;
+	bool openFilterProperties(QWidget *parent, const QString &sourceUuid, const QString &filterName) override;
+	QVector<QString> transitionTypes() const override;
 
 	QVector<AudioChannelInfo> audioChannels() const override;
 	AudioLevels audioLevels(const QString &sourceUuid) const override;
@@ -96,6 +113,14 @@ public:
 	void stopRecording() override;
 	OutputStatus recordingStatus() const override;
 
+	bool streamingAvailable() const override;
+	QString streamingUnavailableReason() const override;
+	QVector<IngestServer> ingestServers(const QString &service) const override;
+	bool startStreaming(const StreamConfig &config, const QString &streamKey, QString *error) override;
+	void stopStreaming() override;
+	void cancelStreaming() override;
+	StreamStatus streamingStatus() const override;
+
 	QVector<EncoderTypeInfo> videoEncoders() const override;
 	QString resolveVideoEncoder(const QString &requested) const override;
 	SettingsEditor *createEncoderEditor(QWidget *parent, const QString &encoderId,
@@ -112,6 +137,7 @@ public:
 
 private:
 	bool loadModules(QString *error);
+	void loadSpindlePlugins();
 	bool hookGuardAllowsWinCapture(QString *reason) const;
 	int resetVideo(const VideoConfig &video);
 	void createTransition(const TransitionConfig &config);
@@ -135,6 +161,7 @@ private:
 
 	// libobs signal trampolines (any thread) -> queued main-thread work.
 	static void onSourceCreate(void *data, calldata_t *cd);
+	static void onBrowserUpdate(void *data, calldata_t *cd);
 	static void onSourceRemove(void *data, calldata_t *cd);
 	static void onSourceRename(void *data, calldata_t *cd);
 	static void onSceneItemSignal(void *data, calldata_t *cd);
@@ -143,6 +170,14 @@ private:
 	static void onRecordingStart(void *data, calldata_t *cd);
 	static void onRecordingStopping(void *data, calldata_t *cd);
 	static void onRecordingStop(void *data, calldata_t *cd);
+	static void onStreamStart(void *data, calldata_t *cd);
+	static void onStreamStopping(void *data, calldata_t *cd);
+	static void onStreamStop(void *data, calldata_t *cd);
+	static void onStreamReconnect(void *data, calldata_t *cd);
+	static void onStreamReconnectSuccess(void *data, calldata_t *cd);
+	void setStreamPhase(StreamPhase phase, const QString &error = QString());
+	void releaseStream();
+	void stopStreamForShutdown();
 
 	void queueSceneItemsChanged(const QString &sceneUuid);
 	void queueTransformChanged(const QString &sceneUuid, int64_t itemId);
@@ -158,6 +193,9 @@ private:
 	QStringList m_unloadFailure;
 	QStringList m_loadedModules;
 	QStringList m_failedModules;
+	bool m_browserHwAccel = true;
+	void clampBrowserControl(obs_data_t *src);
+	void registerSpindleSources();
 	bool m_winCaptureAllowed = false;
 	QString m_winCaptureNote;
 
@@ -220,6 +258,19 @@ private:
 	std::vector<OBSSignal> m_recSignals;
 	OutputStatus m_recStatus;
 	QElapsedTimer m_recTimer;
+
+	OBSServiceAutoRelease m_streamService;
+	OBSOutputAutoRelease m_streamOutput;
+	OBSEncoderAutoRelease m_streamVideoEncoder;
+	OBSEncoderAutoRelease m_streamAudioEncoder;
+	OBSEncoderAutoRelease m_streamVodEncoder;
+	std::vector<OBSSignal> m_streamSignals;
+	StreamStatus m_streamStatus;
+	QElapsedTimer m_streamTimer;
+	mutable uint64_t m_streamLastBytes = 0;
+	mutable qint64 m_streamLastBytesMs = 0;
+	mutable double m_streamKbps = 0.0;
+	QElapsedTimer m_streamClock;
 
 	os_cpu_usage_info *m_cpuInfo = nullptr;
 	QElapsedTimer m_diskTimer;

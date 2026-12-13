@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// Spindle Studio engine contract, version 1.2.
+// Spindle Studio engine contract, version 1.4.
 //
 // These plain value types are the ONLY data that crosses the boundary between
 // the UI / creator services and a broadcast engine adapter. They intentionally
@@ -20,7 +20,8 @@
 namespace spindle::engine {
 
 inline constexpr int kContractMajor = 1;
-inline constexpr int kContractMinor = 2; // 1.1: registeredTypeIds(); 1.2: preservedData()
+inline constexpr int kContractMinor = 4; // 1.1: registeredTypeIds(); 1.2: preservedData(); 1.3: streaming;
+                                          // 1.4: filters, source settings, shared sources, stream scaling
 
 enum class EngineHealth { Stopped, Starting, Ready, Degraded, Failed };
 
@@ -56,8 +57,40 @@ struct RecordingConfig {
 };
 
 struct TransitionConfig {
-	QString type = QStringLiteral("fade_transition"); // fade_transition | cut_transition
+	// Any registered transition id: fade_transition, cut_transition,
+	// swipe_transition, slide_transition, fade_to_color_transition,
+	// wipe_transition, obs_stinger_transition.
+	QString type = QStringLiteral("fade_transition");
 	int durationMs = 300;
+	QString settingsJson; // type-specific settings (stinger path, direction, ...); empty = defaults
+};
+
+
+// Streaming (contract 1.3). The stream key is never part of StreamConfig: it
+// is passed to startStreaming() at the moment of use and is not retained by
+// the engine beyond the libobs service object of the running stream.
+struct StreamConfig {
+	QString service = QStringLiteral("twitch"); // twitch | custom
+	QString server = QStringLiteral("auto");    // twitch: "auto" or an ingest URL; custom: rtmp(s)://host/app
+	QString videoEncoderId;                      // empty = automatic (hardware first)
+	QString videoEncoderSettingsJson;            // explicit overrides only
+	int videoBitrateKbps = 6000;
+	int keyframeSec = 2;
+	QString audioEncoderId = QStringLiteral("ffmpeg_aac");
+	int audioBitrateKbps = 160;
+	int liveTrack = 0;     // mixer index of the live mix (0 = track 1)
+	bool vodTrack = false; // Twitch VOD track: a second audio track on the stream
+	int vodTrackIndex = 1; // mixer index of the VOD-safe mix (1 = track 2)
+	int reconnectRetries = 20;
+	int reconnectDelaySec = 2;
+	// Encoded size of the stream. 0 = the canvas output size. Smaller values
+	// scale on the GPU for this encoder only (e.g. a 1440p canvas recorded at
+	// 1440p and streamed at 1080p).
+	uint32_t scaledWidth = 0;
+	uint32_t scaledHeight = 0;
+	// Let the service clamp bitrate and keyframe interval to its published
+	// limits. When it changes a value, the change is reported, never silent.
+	bool applyServiceLimits = true;
 };
 
 struct ProfileConfig {
@@ -66,6 +99,38 @@ struct ProfileConfig {
 	AudioConfig audio;
 	RecordingConfig recording;
 	TransitionConfig transition;
+	StreamConfig stream; // never contains the stream key
+};
+
+enum class StreamPhase { Idle, Validating, Connecting, Live, Reconnecting, Stopping, Failed };
+
+struct StreamStatus {
+	StreamPhase phase = StreamPhase::Idle;
+	QString lastError;
+	QString serviceName;   // "Twitch", "Custom RTMP"
+	QString serverDisplay; // ingest URL, never the key
+	bool loopbackTest = false; // custom endpoint on this computer (local test, not public)
+	qint64 elapsedMs = 0;      // time since the output confirmed it was live
+	int reconnectAttempts = 0;
+	uint32_t droppedFrames = 0;
+	uint32_t totalFrames = 0;
+	uint64_t bytesSent = 0;
+	double kbps = 0.0;
+	float congestion = 0.0f;
+	int connectTimeMs = 0;
+	QString encoderName;
+	QString videoCodec;
+	int videoBitrateKbps = 0; // after service limits
+	uint32_t width = 0;       // encoded size
+	uint32_t height = 0;
+	int keyframeSec = 0;
+	bool vodTrackActive = false;
+	QStringList adjustments; // values the service changed, for the UI
+};
+
+struct IngestServer {
+	QString name;
+	QString url;
 };
 
 enum class OutputPhase { Inactive, Starting, Active, Stopping, Failed };
@@ -155,6 +220,22 @@ struct AudioLevels {
 	float magnitudeDb[2] = {-INFINITY, -INFINITY};
 };
 
+// Filters (contract 1.4). Filter names are unique per source, as in libobs.
+struct FilterInfo {
+	QString name;
+	QString typeId;   // unversioned id
+	QString typeName; // display name; empty when the type is unavailable
+	bool enabled = true;
+	bool configurable = true;
+};
+
+struct FilterTypeInfo {
+	QString id; // id to create (newest registered version)
+	QString displayName;
+	bool audio = false;
+	bool video = false;
+};
+
 struct DeviceInfo {
 	QString id;
 	QString name;
@@ -197,3 +278,4 @@ struct PreservedData {
 } // namespace spindle::engine
 
 Q_DECLARE_METATYPE(spindle::engine::OutputStatus)
+Q_DECLARE_METATYPE(spindle::engine::StreamStatus)

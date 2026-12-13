@@ -32,6 +32,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 #include <windows.h>
 
@@ -40,17 +41,29 @@ namespace spindle::engine {
 namespace {
 
 // Core modules Spindle Studio loads. Everything else that ships in the
-// upstream build (frontend-tools, obs-websocket, obs-browser, obs-vst,
-// decklink/aja output UIs, vlc-video, rtmp-services, obs-webrtc, ...) is
-// skipped: those either need the OBS frontend, open network listeners, or
-// are out of Stage 1 scope. libobs does not create sources of unregistered
+// upstream build (frontend-tools, obs-websocket, obs-vst, decklink/aja output
+// UIs, vlc-video, obs-webrtc, ...) is skipped: those either need the OBS
+// frontend, open network listeners, or are not reviewed for Spindle Studio.
+// rtmp-services (Stage 2) provides the Twitch and custom RTMP services; the
+// build turns its startup services.json update check off
+// (ENABLE_SERVICE_UPDATES=OFF), so loading it makes no network request.
+// obs-browser (Stage 2) provides browser sources (CEF). Its cache and profile
+// live in Spindle Studio's own module config folder, never OBS Studio's.
+// Without OBS Studio's frontend its page-control API is reduced to the
+// read-only level (see clampBrowserControl). libobs does not create sources of unregistered
 // types, so stripUnavailable()/restoreUnavailable() carry them (and their
 // scene items and filters) through load and save as opaque JSON.
 const char *const kAllowedModules[] = {
 	"image-source", "obs-ffmpeg",  "obs-nvenc",   "obs-x264",   "obs-outputs",    "obs-filters",
 	"obs-transitions", "win-dshow", "win-wasapi", "obs-text", "text-freetype2", "nv-filters",
+	"rtmp-services", "obs-browser",
 };
 const char *const kWinCaptureModule = "win-capture";
+
+// Optional modules Spindle Studio builds itself (scripts/build-tonearm.ps1)
+// and loads only from its own spindle-plugins folder next to bin/ - never from
+// OBS Studio's plugin folders. Only these names are accepted there.
+const char *const kSpindlePlugins[] = {"tonearm"};
 
 // Source types offered in "Add source". Unversioned ids; resolved to the
 // newest registered version at runtime.
@@ -63,6 +76,7 @@ const OfferedType kOfferedTypes[] = {
 	{"ffmpeg_source", false},        {"text_gdiplus", false},          {"monitor_capture", true},
 	{"window_capture", true},        {"game_capture", true},           {"dshow_input", false},
 	{"wasapi_input_capture", false}, {"wasapi_output_capture", false}, {"wasapi_process_output_capture", false},
+	{"browser_source", false},       {"spindle_test_pattern", false},  {"tonearm_now_playing", false},
 };
 
 const char *const kGlobalAudioKeys[6] = {"DesktopAudioDevice1", "DesktopAudioDevice2", "AuxAudioDevice1",
@@ -376,6 +390,13 @@ bool ObsEngine::loadModules(QString *error)
 	for (const char *name : kAllowedModules)
 		obs_add_safe_module(name);
 
+	// Read by obs-browser in obs_module_load (shared-texture rendering).
+	OBSDataAutoRelease priv = obs_data_create();
+	obs_data_set_bool(priv, "BrowserHWAccel", m_browserHwAccel);
+	obs_apply_private_data(priv);
+
+	registerSpindleSources();
+
 	QString reason;
 	m_winCaptureAllowed = hookGuardAllowsWinCapture(&reason);
 	if (m_winCaptureAllowed) {
@@ -386,6 +407,7 @@ bool ObsEngine::loadModules(QString *error)
 	}
 
 	const bool allOk = obs_load_core_modules();
+	loadSpindlePlugins();
 	obs_log_loaded_modules();
 	obs_post_load_modules();
 
@@ -417,6 +439,38 @@ bool ObsEngine::loadModules(QString *error)
 		return false;
 	}
 	return true;
+}
+
+void ObsEngine::loadSpindlePlugins()
+{
+	const QDir root(QDir::current().absoluteFilePath(QStringLiteral("../../spindle-plugins")));
+	const QString bin = root.absoluteFilePath(QStringLiteral("64bit"));
+	bool any = false;
+	for (const char *name : kSpindlePlugins)
+		if (QFileInfo::exists(QDir(bin).filePath(QLatin1String(name) + QStringLiteral(".dll")))) {
+			obs_add_safe_module(name);
+			any = true;
+		}
+	if (!any) {
+		log::info("[engine] no optional Spindle plugins installed (run scripts/build-tonearm.ps1 for Tonearm)");
+		return;
+	}
+	const QByteArray binPath = QDir::cleanPath(bin).toUtf8();
+	const QByteArray dataPath = (QDir::cleanPath(root.absoluteFilePath(QStringLiteral("data"))) +
+				     QStringLiteral("/%module%"))
+					    .toUtf8();
+	obs_runtime_module_info info = {};
+	info.path_info.binary = binPath.constData();
+	info.path_info.data = dataPath.constData();
+	info.type = OBS_MODULE_TYPE_PLUGIN;
+	info.name = "spindle-plugins";
+	obs_module_failure_info failures = {};
+	obs_load_plugins(&info, &failures);
+	for (size_t i = 0; i < failures.count; ++i) {
+		log::warn("[engine] optional plugin failed to load: %s", failures.failed_modules[i]);
+		m_failedModules.append(QString::fromUtf8(failures.failed_modules[i]));
+	}
+	obs_module_failure_info_free(&failures);
 }
 
 int ObsEngine::resetVideo(const VideoConfig &video)
@@ -479,9 +533,15 @@ void ObsEngine::createTransition(const TransitionConfig &config)
 {
 	m_transitionConfig = config;
 	const QByteArray type = config.type.toUtf8();
-	m_transition = obs_source_create_private(type.constData(), "Spindle Program Transition", nullptr);
-	if (!m_transition)
+	OBSDataAutoRelease settings = config.settingsJson.isEmpty()
+					      ? obs_data_create()
+					      : obs_data_create_from_json(config.settingsJson.toUtf8().constData());
+	m_transition = obs_source_create_private(type.constData(), "Spindle Program Transition",
+						 settings ? settings.Get() : nullptr);
+	if (!m_transition) {
+		log::warn("[engine] transition %s unavailable, using cut", type.constData());
 		m_transition = obs_source_create_private("cut_transition", "Spindle Program Transition", nullptr);
+	}
 	obs_video_info ovi;
 	if (obs_get_video_info(&ovi))
 		obs_transition_set_size(m_transition, ovi.base_width, ovi.base_height);
@@ -493,6 +553,13 @@ void ObsEngine::applyTransition(const TransitionConfig &transition)
 	if (!m_started)
 		return;
 	if (transition.type == m_transitionConfig.type) {
+		if (transition.settingsJson != m_transitionConfig.settingsJson && m_transition) {
+			OBSDataAutoRelease settings = transition.settingsJson.isEmpty()
+							      ? obs_data_create()
+							      : obs_data_create_from_json(transition.settingsJson.toUtf8().constData());
+			if (settings)
+				obs_source_reset_settings(m_transition, settings);
+		}
 		m_transitionConfig = transition;
 		return;
 	}
@@ -509,7 +576,8 @@ void ObsEngine::applyTransition(const TransitionConfig &transition)
 
 bool ObsEngine::outputsActive() const
 {
-	return m_recOutput && obs_output_active(m_recOutput);
+	return (m_recOutput && obs_output_active(m_recOutput)) ||
+	       (m_streamOutput && (obs_output_active(m_streamOutput) || obs_output_reconnecting(m_streamOutput)));
 }
 
 void ObsEngine::shutdown()
@@ -518,6 +586,7 @@ void ObsEngine::shutdown()
 		return;
 	m_shuttingDown = true;
 
+	stopStreamForShutdown();
 	if (m_recOutput && obs_output_active(m_recOutput)) {
 		obs_output_stop(m_recOutput);
 		QElapsedTimer t;
@@ -538,6 +607,7 @@ void ObsEngine::shutdown()
 	m_audioSignals.clear();
 	m_meters.clear();
 	releaseRecording();
+	releaseStream();
 
 	if (m_transition)
 		obs_transition_set(m_transition, nullptr);
@@ -586,10 +656,53 @@ void ObsEngine::shutdown()
 
 // --- signal trampolines ---------------------------------------------------
 
+namespace {
+// Shared by collection load, addSource and live updates: see clampBrowserControl.
+bool clampBrowserLevel(obs_data_t *settings, const char *name)
+{
+	if (!settings || !obs_data_has_user_value(settings, "webpage_control_level"))
+		return false;
+	const long long level = obs_data_get_int(settings, "webpage_control_level");
+	if (level <= 1)
+		return false;
+	obs_data_set_int(settings, "spindle_original_webpage_control_level", level);
+	obs_data_set_int(settings, "webpage_control_level", 1);
+	log::warn("[browser] \"%s\": page control level %lld reduced to 1 (read status only)", name ? name : "",
+		  level);
+	return true;
+}
+
+bool isBrowserSource(obs_source_t *source)
+{
+	const char *id = obs_source_get_unversioned_id(source);
+	return id && strcmp(id, "browser_source") == 0;
+}
+} // namespace
+
+// A properties dialog or settings merge can raise the level after creation;
+// lower it again straight away (the second update sees level 1 and stops).
+void ObsEngine::onBrowserUpdate(void *, calldata_t *cd)
+{
+	obs_source_t *source = static_cast<obs_source_t *>(calldata_ptr(cd, "source"));
+	if (!source)
+		return;
+	OBSDataAutoRelease settings = obs_source_get_settings(source);
+	if (clampBrowserLevel(settings, obs_source_get_name(source)))
+		obs_source_update(source, nullptr);
+}
+
 void ObsEngine::onSourceCreate(void *data, calldata_t *cd)
 {
 	auto *self = static_cast<ObsEngine *>(data);
 	obs_source_t *source = static_cast<obs_source_t *>(calldata_ptr(cd, "source"));
+	if (source && isBrowserSource(source)) {
+		signal_handler_connect(obs_source_get_signal_handler(source), "update", &ObsEngine::onBrowserUpdate,
+				       self);
+		OBSDataAutoRelease settings = obs_source_get_settings(source);
+		if (clampBrowserLevel(settings, obs_source_get_name(source)))
+			obs_source_update(source, nullptr);
+		return;
+	}
 	if (!source || !obs_source_is_scene(source) || obs_source_is_group(source))
 		return;
 	// Take the strong reference synchronously, before libobs' creator drops
@@ -1168,6 +1281,8 @@ int64_t ObsEngine::addSource(const QString &sceneUuid, const QString &typeId, co
 							     : obs_data_create_from_json(settingsJson.toUtf8().constData());
 	if (!settings)
 		settings = obs_data_create();
+	if (resolved.startsWith(QLatin1String("browser_source")))
+		clampBrowserLevel(settings, uniqueName.toUtf8().constData());
 	OBSSourceAutoRelease source = obs_source_create(resolved.toUtf8().constData(), uniqueName.toUtf8().constData(),
 							settings, nullptr);
 	if (!source) {
@@ -1719,6 +1834,8 @@ void ObsEngine::stripUnavailable(obs_data_t *collection)
 				continue;
 			}
 			stripFilters(src);
+			if (type == QLatin1String("browser_source"))
+				clampBrowserControl(src);
 			obs_data_array_push_back(kept, src);
 		}
 		if (changed)
@@ -1765,6 +1882,17 @@ void ObsEngine::stripUnavailable(obs_data_t *collection)
 			  "%d global device(s)",
 			  int(m_opaqueSources.size()), int(m_opaqueItems.size()), int(m_opaqueFilters.size()),
 			  int(m_opaqueGlobal.size()));
+}
+
+// obs-browser lets a page call OBS Studio frontend functions when its
+// webpage_control_level allows it. Spindle Studio does not provide those
+// frontend callbacks; above "read OBS status" (1) some calls dereference a
+// missing frontend object. Run such pages at level 1 and keep the original
+// value next to it, so the setting round-trips and can be restored.
+void ObsEngine::clampBrowserControl(obs_data_t *src)
+{
+	OBSDataAutoRelease settings = obs_data_get_obj(src, "settings");
+	clampBrowserLevel(settings, obs_data_get_string(src, "name"));
 }
 
 void ObsEngine::restoreUnavailable(obs_data_t *save, obs_data_array_t *sources, obs_data_array_t *groups)
