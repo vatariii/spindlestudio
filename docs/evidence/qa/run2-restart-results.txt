@@ -1,0 +1,4 @@
+Spindle Studio QA — tag run2-restart — 2026-12-12T22:30:15
+[PASS] baseline (0 ms): Engine running with 2 scene(s)
+[PASS] persist-verify (10 ms): Scene, transform, transition and workspace values survived a restart
+passed 2, failed 0, skipped 0, total 2817 ms

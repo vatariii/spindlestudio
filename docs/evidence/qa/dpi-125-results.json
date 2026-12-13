@@ -1,0 +1,87 @@
+{
+    "app": "Spindle Studio 0.1.0 (unknown)",
+    "failed": 0,
+    "log": "C:\\SpindleQA\\dpi-125\\config\\logs\\spindle-2026-12-12 22-30-17.txt",
+    "passed": 2,
+    "results": [
+        {
+            "data": {
+                "autoEncoder": "obs_nvenc_h264_tex",
+                "collection": "Spindle Test",
+                "contract": "1.2",
+                "engine": "libobs 33.0.3 · Direct3D 11",
+                "gitHash": "unknown",
+                "health": 2,
+                "modules": [
+                    "image-source.dll",
+                    "nv-filters.dll",
+                    "obs-ffmpeg.dll",
+                    "obs-filters.dll",
+                    "obs-nvenc.dll",
+                    "obs-outputs.dll",
+                    "obs-text.dll",
+                    "obs-transitions.dll",
+                    "obs-x264.dll",
+                    "text-freetype2.dll",
+                    "win-capture.dll",
+                    "win-dshow.dll",
+                    "win-wasapi.dll"
+                ],
+                "onboardingComplete": true,
+                "profile": "Spindle Test",
+                "registeredTypes": 59,
+                "scenes": [
+                    "Main",
+                    "Be right back"
+                ],
+                "upstream": "33.0.3",
+                "upstreamCommit": "f2aa9ce69caa7239ef26660b5889de4f53d9880e",
+                "version": "0.1.0",
+                "videoEncoders": [
+                    "ffmpeg_svt_av1 (av1)",
+                    "ffmpeg_aom_av1 (av1)",
+                    "obs_nvenc_h264_tex (h264, hw)",
+                    "obs_nvenc_hevc_tex (hevc, hw)",
+                    "obs_nvenc_av1_tex (av1, hw)",
+                    "obs_x264 (h264)"
+                ]
+            },
+            "detail": "Engine running with 2 scene(s)",
+            "ms": 0,
+            "status": "pass",
+            "step": "baseline"
+        },
+        {
+            "data": {
+                "files": [
+                    "dpi-125-page-broadcast.png",
+                    "dpi-125-page-scenes.png",
+                    "dpi-125-page-audio.png",
+                    "dpi-125-page-settings.png",
+                    "dpi-125-page-music.png",
+                    "dpi-125-page-automation.png",
+                    "dpi-125-dialog-onboarding.png",
+                    "dpi-125-dialog-migration.png"
+                ],
+                "preview": {
+                    "capture": "PrintWindow",
+                    "colourBuckets": 48,
+                    "height": 728,
+                    "meanLuma": 46.3,
+                    "stddevLuma": 64,
+                    "width": 969,
+                    "x": 646,
+                    "y": 109
+                }
+            },
+            "detail": "8 screenshot(s); preview region shows rendered content",
+            "ms": 7043,
+            "status": "pass",
+            "step": "screens"
+        }
+    ],
+    "skipped": 0,
+    "tag": "dpi-125",
+    "totalMs": 9837,
+    "when": "2026-12-12T22:30:29"
+}

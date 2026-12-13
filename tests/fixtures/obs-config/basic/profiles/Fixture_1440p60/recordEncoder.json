@@ -1,0 +1,8 @@
+{
+    "rate_control": "CQP",
+    "cqp": 18,
+    "preset2": "p5",
+    "multipass": "qres",
+    "profile": "main",
+    "api_key": "SPINDLE-FIXTURE-FAKE-SECRET-encoder"
+}

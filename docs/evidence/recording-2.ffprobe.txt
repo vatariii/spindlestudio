@@ -1,0 +1,41 @@
+# ffprobe of Spindle 2026-12-12 22-29-54.mp4 (QA recording 2)
+index=0
+codec_name=h264
+profile=High
+codec_type=video
+width=1920
+height=1080
+pix_fmt=yuv420p
+color_range=tv
+color_space=bt709
+color_transfer=bt709
+color_primaries=bt709
+r_frame_rate=60/1
+nb_read_frames=93
+index=1
+codec_name=aac
+profile=LC
+codec_type=audio
+sample_rate=48000
+channels=2
+r_frame_rate=0/0
+nb_read_frames=72
+format_name=mov,mp4,m4a,3gp,3g2,mj2
+duration=1.566667
+size=1970619
+bit_rate=10062733
+
+# full decode: ffmpeg -xerror -i <file> -map 0:v:0 -map 0:a:0 -af volumedetect -f null -
+  Stream #0:0[0x1](und): Video: h264 (High) (avc1 / 0x31637661), yuv420p(tv, bt709, progressive), 1920x1080 [SAR 1:1 DAR 16:9], 10000 kb/s, 60 fps, 60 tbr, 60 tbn (default)
+  Stream #0:1[0x2](und): Audio: aac (LC) (mp4a / 0x6134706D), 48000 Hz, stereo, fltp, 33 kb/s (default)
+[Parsed_volumedetect_0 @ 000002260dd8e380] n_samples: 0
+  Stream #0:0 -> #0:0 (h264 (native) -> wrapped_avframe (native))
+  Stream #0:1 -> #0:1 (aac (native) -> pcm_s16le (native))
+  Stream #0:0(und): Video: wrapped_avframe, yuv420p(tv, bt709, progressive), 1920x1080 [SAR 1:1 DAR 16:9], q=2-31, 200 kb/s, 60 fps, 60 tbn (default)
+  Stream #0:1(und): Audio: pcm_s16le, 48000 Hz, stereo, s16, 1536 kb/s (default)
+[Parsed_volumedetect_0 @ 000002260dd8d380] n_samples: 147456
+[Parsed_volumedetect_0 @ 000002260dd8d380] mean_volume: -31.0 dB
+[Parsed_volumedetect_0 @ 000002260dd8d380] max_volume: -19.9 dB
+[Parsed_volumedetect_0 @ 000002260dd8d380] histogram_19db: 558
+frame=   93 fps=0.0 q=-0.0 Lsize=N/A time=00:00:01.55 bitrate=N/A speed=15.3x elapsed=0:00:00.10    
+ffmpeg exit code: 0

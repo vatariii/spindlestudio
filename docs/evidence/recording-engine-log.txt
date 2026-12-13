@@ -1,0 +1,13 @@
+[info] [recording] starting: encoder=obs_nvenc_h264_tex format=hybrid_mp4 tracks=0x1
+[info] [recording] started: C:/SpindleQA/out/recordings/Spindle 2026-12-12 22-29-42.mp4
+[info] Output 'spindle_record': Total frames output: 606
+[info] Output 'spindle_record': Number of lagged frames due to rendering lag/stalls: 8 (1.3%)
+[info] [recording] stopped cleanly: C:/SpindleQA/out/recordings/Spindle 2026-12-12 22-29-42.mp4 (606 frames, 0 dropped)
+[info] Video stopped, number of skipped frames due to encoding lag: 26/622 (4.2%)
+[error] [recording] could not start: The recording folder “C:\SpindleQA\out\not-a-folder\recordings” does not exist and could not be created.
+[info] [recording] starting: encoder=obs_nvenc_h264_tex format=hybrid_mp4 tracks=0x1
+[info] [recording] started: C:/SpindleQA/out/recordings/Spindle 2026-12-12 22-29-54.mp4
+[info] Output 'spindle_record': Total frames output: 95
+[info] Output 'spindle_record': Number of lagged frames due to rendering lag/stalls: 24 (10.8%)
+[info] [recording] stopped cleanly: C:/SpindleQA/out/recordings/Spindle 2026-12-12 22-29-54.mp4 (95 frames, 0 dropped)
+[info] Video stopped, number of skipped frames due to encoding lag: 60/110 (54.5%)

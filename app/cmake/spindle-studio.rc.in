@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include <winver.h>
+
+IDI_ICON1 ICON "@SPINDLE_ICON_PATH@"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION @SPINDLE_STUDIO_VERSION_MAJOR@,@SPINDLE_STUDIO_VERSION_MINOR@,@SPINDLE_STUDIO_VERSION_PATCH@,0
+ PRODUCTVERSION @SPINDLE_STUDIO_VERSION_MAJOR@,@SPINDLE_STUDIO_VERSION_MINOR@,@SPINDLE_STUDIO_VERSION_PATCH@,0
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0x0L
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+ FILESUBTYPE 0x0L
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "Vatari Studio"
+      VALUE "FileDescription", "Spindle Studio"
+      VALUE "FileVersion", "@SPINDLE_STUDIO_VERSION@"
+      VALUE "InternalName", "spindle-studio"
+      VALUE "LegalCopyright", "Spindle Studio is free software under GPL-2.0-or-later. Built on OBS Studio libobs (GPL-2.0-or-later) by the OBS Project contributors."
+      VALUE "OriginalFilename", "spindle-studio.exe"
+      VALUE "ProductName", "Spindle Studio"
+      VALUE "ProductVersion", "@SPINDLE_STUDIO_VERSION@"
+      VALUE "Comments", "Derived from OBS Studio @OBS_VERSION@. Not affiliated with or endorsed by the OBS Project."
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END

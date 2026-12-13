@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#pragma once
+
+#include <QString>
+
+namespace spindle::paths {
+
+// Must be called once, after QApplication exists. An empty override uses
+// %APPDATA%/Vatari/Spindle Studio. Spindle Studio never writes to the
+// OBS Studio configuration directory.
+bool initialize(const QString &overrideConfigDir, QString *error);
+
+QString configDir();
+QString collectionsDir();
+QString logsDir();
+QString crashDir();
+QString pluginConfigDir();
+QString mediaDir();
+QString importsDir();
+QString settingsFile();
+QString defaultRecordingDir();
+QString exeDir();
+QString obsConfigDir(); // read-only discovery target (%APPDATA%/obs-studio)
+
+QString sanitizeFileName(const QString &name);
+
+} // namespace spindle::paths

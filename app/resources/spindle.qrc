@@ -1,0 +1,8 @@
+<!DOCTYPE RCC>
+<RCC version="1.0">
+  <qresource prefix="/">
+    <file>res/images/help.svg</file>
+    <file>res/images/help_light.svg</file>
+    <file>res/images/spindle-mark.png</file>
+  </qresource>
+</RCC>

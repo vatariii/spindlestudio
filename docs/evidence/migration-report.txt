@@ -1,0 +1,56 @@
+Spindle Studio — OBS Studio discovery report
+Generated: 2026-12-12T22:29:58
+Folder: C:\SpindleQA\fixture\obs-config (read-only)
+Note: Read-only scan. Stream service settings (service.json) were not opened.
+
+Scene collections: 2
+• Fixture Show (Fixture Show.json, 30 KB, modified 2026-12-12 22:00)
+    2 scene(s), 10 source(s), 1 group(s)
+    Kept as opaque data (type unavailable here): browser_source, spindle_fixture_plugin_source
+    Needs: a third-party plugin providing “spindle_fixture_plugin_source”; obs-browser (not loaded in Stage 1)
+    Device-bound (check after import): Fixture webcam (dshow_input), Fixture game (game_capture), Desktop Audio (wasapi_output_capture, global), Mic/Aux (wasapi_input_capture, global)
+    Media files: 1 found, 3 missing
+      missing: C:\Spindle Fixture\missing\background.png
+      missing: D:\Spindle Fixture\missing\intro-loop.mp4
+      missing: C:\Spindle Fixture\missing\slides
+• Unreadable (Unreadable.json, 1 KB, modified 2026-12-12 22:00)
+    Could not read: illegal value
+
+Profiles: 1
+• Fixture 1440p60
+    AdvOut/Encoder = obs_nvenc_h264_tex
+    AdvOut/RecEncoder = obs_nvenc_av1_tex
+    AdvOut/RecFilePath = D:/Spindle Fixture/Recordings
+    AdvOut/RecFormat2 = hybrid_mp4
+    AdvOut/RecTracks = 7
+    AdvOut/RecType = Standard
+    AdvOut/Track1Bitrate = 160
+    AdvOut/Track2Bitrate = 160
+    AdvOut/Track3Bitrate = 160
+    AdvOut/TrackIndex = 1
+    AdvOut/VodTrackEnabled = true
+    AdvOut/VodTrackIndex = 2
+    Audio/ChannelSetup = Stereo
+    Audio/SampleRate = 48000
+    Output/Mode = Advanced
+    Video/BaseCX = 2560
+    Video/BaseCY = 1440
+    Video/ColorFormat = NV12
+    Video/ColorRange = Partial
+    Video/ColorSpace = 709
+    Video/FPSCommon = 60
+    Video/FPSType = 0
+    Video/OutputCX = 2560
+    Video/OutputCY = 1440
+    Video/ScaleType = bicubic
+    recordEncoder.cqp = 18
+    recordEncoder.multipass = qres
+    recordEncoder.preset2 = p5
+    recordEncoder.profile = main
+    recordEncoder.rate_control = CQP
+    streamEncoder.bf = 2
+    streamEncoder.bitrate = 6000
+    streamEncoder.keyint_sec = 2
+    streamEncoder.preset2 = p5
+    streamEncoder.rate_control = CBR
+    Stream service: configured (not read, not imported)

@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// ObsEngine: in-process libobs adapter implementing the BroadcastEngine
+// contract. Uses upstream OBS core modules (capture, encoders, outputs,
+// filters) unchanged; only an allowlisted set of non-frontend modules is
+// loaded (see kAllowedModules in ObsEngine.cpp).
+#pragma once
+
+#include "engine/BroadcastEngine.hpp"
+
+#include <obs.hpp>
+
+#include <QElapsedTimer>
+#include <QHash>
+#include <QList>
+#include <QPointer>
+#include <QSet>
+
+#include <memory>
+#include <vector>
+
+struct os_cpu_usage_info;
+
+namespace spindle::engine {
+
+class ObsAudioMeter;
+class ObsPreview;
+
+class ObsEngine final : public BroadcastEngine {
+	Q_OBJECT
+
+public:
+	explicit ObsEngine(const QString &moduleConfigDir, QObject *parent = nullptr);
+	~ObsEngine() override;
+
+	bool start(const ProfileConfig &profile, QString *error) override;
+	void shutdown() override;
+	EngineHealth health() const override { return m_health; }
+	QString description() const override;
+	QStringList loadedModules() const override { return m_loadedModules; }
+
+	bool applyVideo(const VideoConfig &video, QString *error) override;
+	bool applyMonitoringDevice(const AudioConfig &audio, QString *error) override;
+	void applyTransition(const TransitionConfig &transition) override;
+	bool outputsActive() const override;
+
+	bool loadCollection(const QString &file, QString *error) override;
+	bool saveCollection(const QString &file, const QString &name, QString *error) override;
+	void clearCollection() override;
+	QVector<MissingAsset> missingAssets() const override { return m_missing; }
+	QVector<PreservedData> preservedData() const override;
+
+	QVector<SceneInfo> scenes() const override;
+	QString currentSceneUuid() const override;
+	bool setCurrentScene(const QString &uuid) override;
+	QString createScene(const QString &name, QString *error) override;
+	QString duplicateScene(const QString &uuid, const QString &name, QString *error) override;
+	bool renameSource(const QString &uuid, const QString &name, QString *error) override;
+	bool removeScene(const QString &uuid, QString *error) override;
+	bool moveScene(const QString &uuid, int delta) override;
+	QString uniqueSourceName(const QString &base) const override;
+
+	QVector<SceneItemInfo> sceneItems(const QString &sceneUuid) const override;
+	QVector<SourceTypeInfo> sourceTypes() const override;
+	bool isSourceTypeAvailable(const QString &typeId) const override;
+	QStringList registeredTypeIds() const override;
+	int64_t addSource(const QString &sceneUuid, const QString &typeId, const QString &name,
+			  const QString &settingsJson, QString *error) override;
+	int64_t addExistingScene(const QString &sceneUuid, const QString &nestedSceneUuid, QString *error) override;
+	bool removeItem(const QString &sceneUuid, int64_t itemId) override;
+	bool setItemVisible(const QString &sceneUuid, int64_t itemId, bool visible) override;
+	bool setItemLocked(const QString &sceneUuid, int64_t itemId, bool locked) override;
+	bool moveItem(const QString &sceneUuid, int64_t itemId, int delta) override;
+	bool itemTransform(const QString &sceneUuid, int64_t itemId, ItemTransform *out) const override;
+	bool setItemTransform(const QString &sceneUuid, int64_t itemId, const ItemTransform &t) override;
+	bool resetItemTransform(const QString &sceneUuid, int64_t itemId) override;
+	bool fitItemToScreen(const QString &sceneUuid, int64_t itemId) override;
+	void selectItem(const QString &sceneUuid, int64_t itemId) override;
+	int64_t selectedItem() const override { return m_selectedItem; }
+	bool openItemProperties(QWidget *parent, const QString &sceneUuid, int64_t itemId) override;
+	QString sourceSettingsJson(const QString &sourceUuid) const override;
+
+	QVector<AudioChannelInfo> audioChannels() const override;
+	AudioLevels audioLevels(const QString &sourceUuid) const override;
+	bool setMuted(const QString &sourceUuid, bool muted) override;
+	bool setVolumeDb(const QString &sourceUuid, float db) override;
+	bool setMonitoring(const QString &sourceUuid, bool enabled, QString *reason) override;
+	bool setMixers(const QString &sourceUuid, uint32_t mixers) override;
+	QVector<DeviceInfo> audioDevices(bool input) const override;
+	QVector<DeviceInfo> monitoringDevices() const override;
+	QString globalAudioDevice(const QString &role) const override;
+	bool setGlobalAudioDevice(const QString &role, const QString &deviceId, QString *error) override;
+	QString monitoringFeedbackRisk() const override;
+
+	bool startRecording(const RecordingConfig &config, QString *error) override;
+	void stopRecording() override;
+	OutputStatus recordingStatus() const override;
+
+	QVector<EncoderTypeInfo> videoEncoders() const override;
+	QString resolveVideoEncoder(const QString &requested) const override;
+	SettingsEditor *createEncoderEditor(QWidget *parent, const QString &encoderId,
+					    const QString &settingsJson) override;
+
+	EngineStats stats(const QString &recordingDirectory) override;
+
+	PreviewView *createProgramPreview(QWidget *parent) override;
+
+	// Adapter-internal helpers used by ObsPreview (main thread only).
+	OBSScene currentSceneRef() const;
+	void notifyItemTransformChanged(int64_t itemId);
+	void notifySelectionFromPreview(int64_t itemId);
+
+private:
+	bool loadModules(QString *error);
+	bool hookGuardAllowsWinCapture(QString *reason) const;
+	int resetVideo(const VideoConfig &video);
+	void createTransition(const TransitionConfig &config);
+	void connectSceneSignals(obs_source_t *sceneSource);
+	void disconnectSceneSignals(const QString &uuid);
+	void rebuildAudioMeters();
+	void releaseRecording();
+	void setRecordingPhase(OutputPhase phase, const QString &error = QString());
+	void refreshMissingAssets();
+	void ensureCurrentSceneValid();
+	void addSceneRef(obs_source_t *scene);
+	void dropSceneRef(obs_source_t *scene);
+	void collectAudioSources(obs_scene_t *scene, std::vector<OBSSource> &out, QSet<QString> &seen,
+				 int depth) const;
+	QString resolveTypeId(const QString &typeId) const;
+
+	OBSScene sceneByUuid(const QString &uuid) const;
+	OBSSceneItem itemById(const QString &sceneUuid, int64_t id) const;
+	OBSSource sourceByUuid(const QString &uuid) const;
+	QString unloadFailureMessage() const;
+
+	// libobs signal trampolines (any thread) -> queued main-thread work.
+	static void onSourceCreate(void *data, calldata_t *cd);
+	static void onSourceRemove(void *data, calldata_t *cd);
+	static void onSourceRename(void *data, calldata_t *cd);
+	static void onSceneItemSignal(void *data, calldata_t *cd);
+	static void onSceneItemTransform(void *data, calldata_t *cd);
+	static void onSourceAudioChanged(void *data, calldata_t *cd);
+	static void onRecordingStart(void *data, calldata_t *cd);
+	static void onRecordingStopping(void *data, calldata_t *cd);
+	static void onRecordingStop(void *data, calldata_t *cd);
+
+	void queueSceneItemsChanged(const QString &sceneUuid);
+	void queueTransformChanged(const QString &sceneUuid, int64_t itemId);
+	void queueAudioState(const QString &sourceUuid);
+	bool onMainThread() const;
+
+	QString m_moduleConfigDir;
+	EngineHealth m_health = EngineHealth::Stopped;
+	bool m_started = false;
+	bool m_shuttingDown = false;
+	bool m_loadingCollection = false;
+	bool m_unloadFailed = false; // sticky: a clear left sources alive
+	QStringList m_unloadFailure;
+	QStringList m_loadedModules;
+	QStringList m_failedModules;
+	bool m_winCaptureAllowed = false;
+	QString m_winCaptureNote;
+
+	OBSSourceAutoRelease m_transition;
+	TransitionConfig m_transitionConfig;
+
+	// Scenes are owned here (strong refs, UI order). libobs destroys a scene
+	// as soon as nothing references it, exactly like the upstream frontend.
+	std::vector<OBSSource> m_sceneOrder;
+	OBSWeakSource m_currentScene;
+	int64_t m_selectedItem = 0;
+
+	// Collection keys Spindle does not interpret (modules, transitions,
+	// projectors, canvases, ...) are carried through unchanged on save.
+	OBSDataAutoRelease m_collectionExtras;
+
+	struct SceneSignals {
+		std::vector<OBSSignal> connections;
+	};
+	QHash<QString, std::shared_ptr<SceneSignals>> m_sceneSignals;
+	std::vector<OBSSignal> m_globalSignals;
+	QSet<QString> m_pendingItemRefresh;
+	QSet<QString> m_pendingTransform;
+	QSet<QString> m_pendingAudio;
+
+	QHash<QString, std::shared_ptr<ObsAudioMeter>> m_meters;
+	QHash<QString, std::shared_ptr<std::vector<OBSSignal>>> m_audioSignals;
+
+	QVector<MissingAsset> m_missing;
+
+	// Opaque carry-through of data libobs cannot instantiate (see
+	// PreservedData). Raw JSON is kept exactly as loaded.
+	struct OpaqueSource {
+		QByteArray json;
+		QString name;
+		QString typeId;
+	};
+	struct OpaqueChild { // scene item (in a scene/group) or filter (on a source)
+		QString ownerUuid;
+		QString ownerName;
+		int index = 0;
+		QByteArray json;
+		QString name;
+		QString typeId;
+	};
+	std::vector<OpaqueSource> m_opaqueSources;
+	std::vector<OpaqueChild> m_opaqueItems;
+	std::vector<OpaqueChild> m_opaqueFilters;
+	QHash<QString, QByteArray> m_opaqueGlobal; // global audio key -> device of an unavailable type
+	void stripUnavailable(obs_data_t *collection);
+	void restoreUnavailable(obs_data_t *save, obs_data_array_t *sources, obs_data_array_t *groups);
+	QHash<QString, QString> m_typeIdByUnversioned;
+
+	QList<QPointer<ObsPreview>> m_previews;
+
+	// Recording output
+	OBSOutputAutoRelease m_recOutput;
+	OBSEncoderAutoRelease m_recVideoEncoder;
+	std::vector<OBSEncoderAutoRelease> m_recAudioEncoders;
+	std::vector<OBSSignal> m_recSignals;
+	OutputStatus m_recStatus;
+	QElapsedTimer m_recTimer;
+
+	os_cpu_usage_info *m_cpuInfo = nullptr;
+	QElapsedTimer m_diskTimer;
+	uint64_t m_diskFree = 0;
+	bool m_diskKnown = false;
+	QString m_diskDir;
+};
+
+} // namespace spindle::engine
