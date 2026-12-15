@@ -1164,10 +1164,14 @@ void QaRunner::stepTwitch()
 
 	m_window->showPage(QStringLiteral("activity"));
 	const int before = activity->rowCount();
-	const QStringList kinds = {QStringLiteral("follow"), QStringLiteral("sub"), QStringLiteral("cheer"),
-				   QStringLiteral("raid"), QStringLiteral("chat"), QStringLiteral("redemption")};
+	// Channel events are listed; since Stage 3 chat messages belong to the
+	// Chat page, so a test chat message must not add a row here.
+	const QStringList kinds = {QStringLiteral("follow"), QStringLiteral("sub"),   QStringLiteral("resub"),
+				   QStringLiteral("gift"),   QStringLiteral("cheer"), QStringLiteral("raid"),
+				   QStringLiteral("redemption")};
 	for (const QString &k : kinds)
 		activity->sendTestEvent(k);
+	activity->sendTestEvent(QStringLiteral("chat"));
 
 	// Same EventSub notification twice: the second must be dropped.
 	const QString id = QStringLiteral("qa-dup-") + randomAlnum(10);
@@ -1212,7 +1216,8 @@ void QaRunner::stepTwitch()
 			const bool tokenish = fileContains(paths::settingsFile(), QStringLiteral("access_token")) ||
 					      fileContains(paths::settingsFile(), QStringLiteral("refresh_token"));
 			d[QStringLiteral("tokenFieldsInSettings")] = tokenish;
-			const bool ok = selfOk && first && !second && !stale && added >= kinds.size() + 1 && !tokenish;
+			// Exactly the listed kinds plus the one EventSub follow: no chat row.
+			const bool ok = selfOk && first && !second && !stale && added == kinds.size() + 1 && !tokenish;
 			m_window->showPage(QStringLiteral("broadcast"));
 			ok ? pass(QStringLiteral("Twitch broker offline checks: self-tests, fake events in Activity, "
 						 "EventSub de-duplication and age check, no tokens in settings"),

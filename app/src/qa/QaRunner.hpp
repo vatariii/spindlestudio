@@ -45,8 +45,15 @@ class Studio;
 namespace spindle::ui {
 class MainWindow;
 }
+namespace spindle::music {
+struct NowPlaying;
+}
 
 namespace spindle::qa {
+
+// An invented track with generated artwork. QA shows it instead of the real
+// player for the whole run, so no screenshot shows what the owner is playing.
+music::NowPlaying qaFixtureTrack();
 
 class QaRunner final : public QObject {
 	Q_OBJECT
@@ -118,6 +125,22 @@ private:
 	void stepTwitchAuth();
 	void stepStreamRecord();
 	void stepMeters();
+	// Stage 3 (QaStage3.cpp).
+	void stepStarMigration();
+	void stepStarPersist();
+	// Stage 3 creator features (QaCreator.cpp).
+	void stepChat();
+	void stepOverlay();
+	void stepAlerts();
+	void stepAlertSync();
+	// Stage 3 automation, commands and channel points (QaAutomation.cpp).
+	void stepAutomation();
+	void stepInsights();
+	void stepSpindleE2E();
+	// Bounded synthetic creator load with resource sampling (QaSoak.cpp).
+	void stepCreatorSoak();
+	// Puts the invented track back in place of the real player.
+	void holdFixtureMedia();
 
 	QString mainSceneUuid() const;
 	void removeQaScene(const QString &scene);
@@ -139,5 +162,10 @@ private:
 	int m_failures = 0;
 	int m_exitCode = 3;
 };
+
+// A copy of a collection that is safe to open in QA: captures removed, web
+// pages blanked (QaStage3.cpp). With keepAlertsMarker, a held Twitch Alerts
+// page keeps its host and path only, so alert detection can be exercised.
+QJsonObject sanitizedCollectionCopy(const QJsonObject &in, QJsonObject *report, bool keepAlertsMarker = false);
 
 } // namespace spindle::qa

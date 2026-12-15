@@ -6,6 +6,8 @@
 #include "core/Log.hpp"
 #include "core/Paths.hpp"
 #include "migration/ObsImport.hpp"
+#include "music/NowPlayingService.hpp"
+#include "music/SpindleControl.hpp"
 #include "ui/BroadcastPage.hpp"
 #include "ui/MainWindow.hpp"
 #include "ui/MigrationDialog.hpp"
@@ -24,7 +26,9 @@
 #include <QFileInfo>
 #include <QImage>
 #include <QJsonDocument>
+#include <QLinearGradient>
 #include <QLineEdit>
+#include <QPainter>
 #include <QPushButton>
 #include <QSaveFile>
 #include <QSet>
@@ -43,6 +47,46 @@
 namespace spindle::qa {
 
 using namespace engine;
+
+music::NowPlaying qaFixtureTrack()
+{
+	music::NowPlaying np;
+	np.available = true;
+	np.sourceAppId = QStringLiteral("SpindleStudio.QA.Fixture");
+	np.sourceAppName = QStringLiteral("Test player");
+	np.title = QStringLiteral("Slow Light Over the Harbour");
+	np.artist = QStringLiteral("Marlow Vance");
+	np.album = QStringLiteral("Coastline Sessions");
+	np.durationMs = 214000;
+	np.positionMs = 87000;
+	np.positionUpdated = QDateTime::currentDateTimeUtc();
+	np.status = music::NowPlaying::Playing;
+	np.controls.playPauseToggle = np.controls.next = np.controls.previous = true;
+	QImage art(512, 512, QImage::Format_RGB32);
+	QPainter p(&art);
+	QLinearGradient sky(0, 0, 0, 512);
+	sky.setColorAt(0.0, QColor(0x2A, 0x1E, 0x4A));
+	sky.setColorAt(0.6, QColor(0xC9, 0x6F, 0x89));
+	sky.setColorAt(1.0, QColor(0xE7, 0xC6, 0xA9));
+	p.fillRect(art.rect(), sky);
+	p.setRenderHint(QPainter::Antialiasing);
+	p.setPen(Qt::NoPen);
+	p.setBrush(QColor(0xF6, 0xD9, 0x8E));
+	p.drawEllipse(QPointF(256, 330), 120, 120);
+	p.setBrush(QColor(0x19, 0x1B, 0x23));
+	p.drawRect(0, 360, 512, 152);
+	p.end();
+	np.artwork = art;
+	return np;
+}
+
+void QaRunner::holdFixtureMedia()
+{
+	if (!m_window || !m_window->nowPlaying())
+		return;
+	const music::NowPlaying fixture = qaFixtureTrack();
+	m_window->nowPlaying()->setFixture(&fixture);
+}
 
 namespace {
 
@@ -194,6 +238,13 @@ void QaRunner::start()
 		return;
 	}
 	m_tag = m_script.value(QStringLiteral("tag")).toString(m_tag);
+	// Screenshots never show what the owner is playing: the invented track
+	// stands in for the real player for the whole run.
+	holdFixtureMedia();
+	// Nor does it talk to a Spindle the owner may have running: the control
+	// client waits on a test pipe nobody serves, unless a step sets another.
+	if (music::SpindleControl *c = m_window->spindleControl())
+		c->setPipeName(QStringLiteral("Vatari.Spindle.control-test.qa-idle-%1").arg(QCoreApplication::applicationPid()));
 	for (const QJsonValue &v : m_script.value(QStringLiteral("steps")).toArray())
 		m_steps << v.toString();
 	log::info("[qa] starting %d step(s), tag %s, out %s", int(m_steps.size()), m_tag.toUtf8().constData(),
@@ -252,6 +303,16 @@ void QaRunner::runNext()
 		{QStringLiteral("twitch-auth"), &QaRunner::stepTwitchAuth},
 		{QStringLiteral("stream-record"), &QaRunner::stepStreamRecord},
 		{QStringLiteral("meters"), &QaRunner::stepMeters},
+		{QStringLiteral("star-migration"), &QaRunner::stepStarMigration},
+		{QStringLiteral("star-persist"), &QaRunner::stepStarPersist},
+		{QStringLiteral("chat"), &QaRunner::stepChat},
+		{QStringLiteral("overlay"), &QaRunner::stepOverlay},
+		{QStringLiteral("alerts"), &QaRunner::stepAlerts},
+		{QStringLiteral("alertsync"), &QaRunner::stepAlertSync},
+		{QStringLiteral("automation"), &QaRunner::stepAutomation},
+		{QStringLiteral("insights"), &QaRunner::stepInsights},
+		{QStringLiteral("spindle-e2e"), &QaRunner::stepSpindleE2E},
+		{QStringLiteral("creator-soak"), &QaRunner::stepCreatorSoak},
 	};
 	const auto fn = steps.value(m_current);
 	if (!fn) {

@@ -18,6 +18,7 @@
 #include "ui/MainWindow.hpp"
 #include "ui/OutputBar.hpp"
 #include "ui/SettingsPage.hpp"
+#include "ui/Sidebar.hpp"
 #include "ui/music/MusicPage.hpp"
 #include "ui/music/TonearmPanel.hpp"
 
@@ -291,38 +292,10 @@ double frameDelta(const QImage &a, const QImage &b)
 	return n ? double(sum) / double(n) : -1.0;
 }
 
-// An invented track with generated artwork, shown instead of the real
-// player while evidence screenshots are taken.
+// The invented track (QaRunner holds it for the whole run).
 music::NowPlaying fixtureTrack()
 {
-	music::NowPlaying np;
-	np.available = true;
-	np.sourceAppId = QStringLiteral("SpindleStudio.QA.Fixture");
-	np.sourceAppName = QStringLiteral("Test player");
-	np.title = QStringLiteral("Slow Light Over the Harbour");
-	np.artist = QStringLiteral("Marlow Vance");
-	np.album = QStringLiteral("Coastline Sessions");
-	np.durationMs = 214000;
-	np.positionMs = 87000;
-	np.positionUpdated = QDateTime::currentDateTimeUtc();
-	np.status = music::NowPlaying::Playing;
-	np.controls.playPauseToggle = np.controls.next = np.controls.previous = true;
-	QImage art(512, 512, QImage::Format_RGB32);
-	QPainter p(&art);
-	QLinearGradient sky(0, 0, 0, 512);
-	sky.setColorAt(0.0, QColor(0x2A, 0x1E, 0x4A));
-	sky.setColorAt(0.6, QColor(0xC9, 0x6F, 0x89));
-	sky.setColorAt(1.0, QColor(0xE7, 0xC6, 0xA9));
-	p.fillRect(art.rect(), sky);
-	p.setRenderHint(QPainter::Antialiasing);
-	p.setPen(Qt::NoPen);
-	p.setBrush(QColor(0xF6, 0xD9, 0x8E));
-	p.drawEllipse(QPointF(256, 330), 120, 120);
-	p.setBrush(QColor(0x19, 0x1B, 0x23));
-	p.drawRect(0, 360, 512, 152);
-	p.end();
-	np.artwork = art;
-	return np;
+	return qaFixtureTrack();
 }
 
 } // namespace
@@ -433,10 +406,11 @@ void QaRunner::stepSpindleControl()
 	const QString qaPipe = QStringLiteral("Vatari.Spindle.control.v1.qa-%1")
 				       .arg(QUuid::createUuid().toString(QUuid::Id128).left(12));
 	const void *viewer = this;
+	const QString originalPipe = c->pipeName();
 
-	auto cleanup = [c, owner, viewer]() {
+	auto cleanup = [c, owner, viewer, originalPipe]() {
 		c->setWanted(viewer, false);
-		c->setPipeName(music::SpindleControl::productionPipeName());
+		c->setPipeName(originalPipe);
 		owner->close();
 	};
 	// Records a check; a failed check ends the step.
@@ -755,7 +729,7 @@ void QaRunner::stepSpindleControl()
 		after(2500, [=]() {
 			QJsonObject d;
 			d[QStringLiteral("screenshot")] = shot(m_window, QStringLiteral("music-control"));
-			m_window->nowPlaying()->setFixture(nullptr);
+			holdFixtureMedia();
 			results->append(d);
 			next();
 		});
@@ -1110,7 +1084,7 @@ void QaRunner::stepTonearm()
 		});
 	};
 	chain->finished = [=]() {
-		m_window->nowPlaying()->setFixture(nullptr);
+		holdFixtureMedia();
 		panel->setDeterministicAudition(false);
 		e->setCurrentScene(previous);
 		QJsonObject d = *results;
@@ -1160,9 +1134,22 @@ void QaRunner::stepPages()
 	const QVector<Page> pages{{QStringLiteral("settings"), QStringLiteral("stream"), QStringLiteral("settings-stream")},
 				  {QStringLiteral("settings"), QStringLiteral("output"), QStringLiteral("settings-output")},
 				  {QStringLiteral("settings"), QStringLiteral("video"), QStringLiteral("settings-video")},
+				  {QStringLiteral("settings"), QStringLiteral("connections"), QStringLiteral("settings-connections")},
+				  {QStringLiteral("broadcast"), QString(), QStringLiteral("page-broadcast")},
+				  {QStringLiteral("scenes"), QString(), QStringLiteral("page-scenes")},
+				  {QStringLiteral("audio"), QString(), QStringLiteral("page-audio")},
 				  {QStringLiteral("assets"), QString(), QStringLiteral("assets")},
+				  {QStringLiteral("chat"), QString(), QStringLiteral("page-chat")},
+				  {QStringLiteral("alerts"), QString(), QStringLiteral("page-alerts")},
 				  {QStringLiteral("activity"), QString(), QStringLiteral("activity")},
-				  {QStringLiteral("automation"), QString(), QStringLiteral("planned-automation")}};
+				  {QStringLiteral("music"), QString(), QStringLiteral("page-music")},
+				  {QStringLiteral("automation"), QString(), QStringLiteral("page-automation")},
+				  {QStringLiteral("insights"), QString(), QStringLiteral("page-insights")}};
+	// Every workspace in the sidebar is a real page (there is no placeholder page type any more).
+	QStringList placeholders;
+	for (const ui::NavEntry &e : ui::Sidebar::entries())
+		if (!m_window->page(e.key))
+			placeholders << e.key;
 	m_window->showMaximized();
 	auto chain = std::make_shared<Chain>();
 	auto shots = std::make_shared<QJsonObject>();
@@ -1185,7 +1172,11 @@ void QaRunner::stepPages()
 		};
 	chain->finished = [=]() {
 		m_window->showPage(QStringLiteral("broadcast"));
-		pass(QStringLiteral("Captured %1 pages").arg(shots->size()), *shots);
+		QJsonObject d = *shots;
+		d[QStringLiteral("placeholders")] = QJsonArray::fromStringList(placeholders);
+		placeholders.isEmpty()
+			? pass(QStringLiteral("Captured %1 pages; no placeholder pages").arg(shots->size()), d)
+			: fail(QStringLiteral("Placeholder pages remain: %1").arg(placeholders.join(QStringLiteral(", "))), d);
 	};
 	chain->run();
 }
@@ -1436,6 +1427,40 @@ void QaRunner::stepOverload()
 					  {QStringLiteral("detail"), h}});
 		if (!ok)
 			failed << QStringLiteral("hysteresis, recovery, cooldown");
+	}
+	{ // At a real 60 fps, one hitch is not "can't keep up"; hitches that recur are.
+		Rates sixty = healthy;
+		sixty.frames = 60;
+		Rates hitch = sixty;
+		hitch.lagged = 6; // a 100 ms stall: 1 % of a 10 s window on its own
+		Sim once;
+		once.run(10, sixty);
+		once.run(1, hitch);
+		once.run(12, sixty);
+		const bool oneOffQuiet = once.active().isEmpty() && once.events.isEmpty();
+		Sim again;
+		again.run(10, sixty);
+		for (int i = 0; i < 4; ++i) {
+			again.run(1, hitch);
+			again.run(1, sixty);
+		}
+		const bool recurringRaised = again.active() == QStringList{QStringLiteral("render")};
+		Sim enc; // the same for the encoder
+		enc.run(10, sixty);
+		Rates skip = sixty;
+		skip.skipped = 6;
+		enc.run(1, skip);
+		enc.run(12, sixty);
+		const bool encodeOneOffQuiet = enc.active().isEmpty() && enc.events.isEmpty();
+		QJsonObject h{{QStringLiteral("oneOffQuiet"), oneOffQuiet},
+			      {QStringLiteral("recurringRaised"), recurringRaised},
+			      {QStringLiteral("encodeOneOffQuiet"), encodeOneOffQuiet}};
+		const bool ok = oneOffQuiet && recurringRaised && encodeOneOffQuiet;
+		checks.append(QJsonObject{{QStringLiteral("check"), QStringLiteral("one-off hitch quiet, recurring raised")},
+					  {QStringLiteral("ok"), ok},
+					  {QStringLiteral("detail"), h}});
+		if (!ok)
+			failed << QStringLiteral("one-off hitch quiet, recurring raised");
 	}
 	{ // A counter reset (outputs restarted) must not produce a wrapped delta.
 		Sim s;
