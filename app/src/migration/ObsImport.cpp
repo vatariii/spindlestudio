@@ -45,10 +45,10 @@ const char *const kEncoderWhitelist[] = {"rate_control", "cqp", "crf", "cq", "bi
 const QHash<QString, QString> &knownModuleHints()
 {
 	static const QHash<QString, QString> hints = {
-		{QStringLiteral("browser_source"), QStringLiteral("obs-browser (not loaded in Stage 1)")},
-		{QStringLiteral("vlc_source"), QStringLiteral("vlc-video (not loaded in Stage 1)")},
-		{QStringLiteral("decklink-input"), QStringLiteral("decklink (not loaded in Stage 1)")},
-		{QStringLiteral("aja_source"), QStringLiteral("aja (not loaded in Stage 1)")},
+		{QStringLiteral("browser_source"), QStringLiteral("obs-browser")},
+		{QStringLiteral("vlc_source"), QStringLiteral("vlc-video (not loaded by Spindle Studio)")},
+		{QStringLiteral("decklink-input"), QStringLiteral("decklink (not loaded by Spindle Studio)")},
+		{QStringLiteral("aja_source"), QStringLiteral("aja (not loaded by Spindle Studio)")},
 		{QStringLiteral("text_ft2_source"), QStringLiteral("text-freetype2")},
 	};
 	return hints;
@@ -553,6 +553,7 @@ QVector<ImportRecord> importHistory()
 		r.destSha256 = m.value(QStringLiteral("dest_sha256")).toString();
 		r.rolledBack = m.value(QStringLiteral("rolled_back")).toBool();
 		r.manifestPath = manifestPath;
+		r.originalCopy = QDir::fromNativeSeparators(m.value(QStringLiteral("original_copy")).toString());
 		out.append(r);
 	}
 	return out;

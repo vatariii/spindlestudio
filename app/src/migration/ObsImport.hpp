@@ -78,6 +78,7 @@ struct ImportRecord {
 	QString destSha256;
 	bool rolledBack = false;
 	QString manifestPath;
+	QString originalCopy; // the untouched copy of the OBS file taken at import time
 	int heldWebPages = 0; // remote browser-source URLs held for review
 };
 

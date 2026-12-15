@@ -9,6 +9,8 @@
 #include "engine/BroadcastEngine.hpp"
 
 #include <QObject>
+#include "migration/TransitionReconcile.hpp"
+
 #include <QStringList>
 #include <QTimer>
 #include <QVector>
@@ -76,6 +78,16 @@ public:
 	bool isHeldWebPage(const QString &sourceUuid, QString *host = nullptr) const;
 	// Explicit user action only: restores the URL, which loads the page.
 	bool allowHeldWebPage(const QString &sourceUuid, QString *error);
+
+	// Transitions from OBS (contract 1.7) ---------------------------------
+	// The untouched OBS file copied when the open collection was imported,
+	// or empty when it was not imported (the owner can pick a file instead).
+	QString obsTransitionSource() const;
+	// Copies the open collection to collections/.backups/<timestamp>/.
+	bool backupActiveCollection(QString *backupPath, QString *error);
+	// Owner-confirmed only: saves, backs up, applies, saves again.
+	bool applyTransitionReconcile(const migration::TransitionPlan &plan, QStringList *applied, QString *backupPath,
+				      QString *error);
 
 	// Called once on shutdown.
 	void finalSave();

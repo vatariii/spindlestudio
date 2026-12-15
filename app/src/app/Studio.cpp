@@ -6,10 +6,12 @@
 #include "core/SecretStore.hpp"
 #include "core/TestMedia.hpp"
 #include "migration/ObsImport.hpp"
+#include "migration/TransitionReconcile.hpp"
 
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
@@ -42,6 +44,7 @@ Studio::Studio(BroadcastEngine *engine, AppSettings *settings, QObject *parent)
 	connect(engine, &BroadcastEngine::itemTransformChanged, this, dirty);
 	connect(engine, &BroadcastEngine::audioStateChanged, this, dirty);
 	connect(engine, &BroadcastEngine::audioChannelsChanged, this, dirty);
+	connect(engine, &BroadcastEngine::transitionsChanged, this, dirty);
 
 	connect(engine, &BroadcastEngine::recordingStatusChanged, this, [this](const OutputStatus &s) {
 		if (s.phase == OutputPhase::Inactive && !s.path.isEmpty()) {
@@ -126,6 +129,68 @@ bool Studio::saveCollectionNow(QString *error)
 		return false;
 	}
 	m_dirty = false;
+	return true;
+}
+
+QString Studio::obsTransitionSource() const
+{
+	const QString active = m_settings->activeCollection;
+	if (active.isEmpty())
+		return {};
+	for (const migration::ImportRecord &r : migration::importHistory())
+		if (!r.rolledBack && r.collectionName == active && !r.originalCopy.isEmpty() &&
+		    QFileInfo::exists(r.originalCopy))
+			return r.originalCopy;
+	return {};
+}
+
+bool Studio::backupActiveCollection(QString *backupPath, QString *error)
+{
+	const QString active = m_settings->activeCollection;
+	const QString src = collectionPath(active);
+	if (active.isEmpty() || !QFile::exists(src)) {
+		if (error)
+			*error = QStringLiteral("There is no saved collection to back up.");
+		return false;
+	}
+	const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss-zzz"));
+	const QString dir = QDir(paths::collectionsDir()).filePath(QStringLiteral(".backups/") + stamp);
+	if (!QDir().mkpath(dir)) {
+		if (error)
+			*error = QStringLiteral("Could not create the backup folder.");
+		return false;
+	}
+	const QString dest = QDir(dir).filePath(QFileInfo(src).fileName());
+	if (!QFile::copy(src, dest) ||
+	    migration::sha256File(dest) != migration::sha256File(src)) {
+		if (error)
+			*error = QStringLiteral("The backup copy could not be verified. Nothing was changed.");
+		return false;
+	}
+	if (backupPath)
+		*backupPath = dest;
+	log::info("[studio] collection backed up before a change: %s", paths::forDisplay(dest).toUtf8().constData());
+	return true;
+}
+
+bool Studio::applyTransitionReconcile(const migration::TransitionPlan &plan, QStringList *applied, QString *backupPath,
+				      QString *error)
+{
+	if (plan.isEmpty())
+		return true;
+	if (!saveCollectionNow(error) || !backupActiveCollection(backupPath, error))
+		return false;
+	QString err;
+	const bool ok = migration::applyTransitionPlan(plan, m_engine, applied, &err);
+	// Whatever was applied is saved; the backup restores the previous state.
+	saveCollectionNow();
+	if (!ok) {
+		log::warn("[studio] transition reconcile stopped: %s", err.toUtf8().constData());
+		if (error)
+			*error = err;
+		return false;
+	}
+	log::info("[studio] transitions brought over from OBS: %d change(s)", int(plan.changes.size()));
 	return true;
 }
 
@@ -306,7 +371,7 @@ bool Studio::buildTestScenes(QString *error)
 			m_engine->fitItemToScreen(main, id);
 	}
 	const int64_t caption = m_engine->addSource(main, QStringLiteral("text_gdiplus"), QStringLiteral("Caption"),
-						    textSettings(QStringLiteral("Spindle Studio · Stage 1 test scene"), 44),
+						    textSettings(QStringLiteral("Spindle Studio · test scene"), 44),
 						    nullptr);
 	if (caption) {
 		ItemTransform t;
@@ -361,8 +426,13 @@ void Studio::updateProfile(const ProfileConfig &profile)
 	const QString key = m_settings->activeProfile;
 	ProfileConfig p = profile;
 	p.name = key;
+	const TransitionConfig before = m_settings->profile().transition;
 	m_settings->profiles.insert(key, p);
-	m_engine->applyTransition(p.transition);
+	// Since contract 1.7 the scene collection owns its named transitions; the
+	// profile transition only matters when something still edits it.
+	if (before.type != p.transition.type || before.durationMs != p.transition.durationMs ||
+	    before.settingsJson != p.transition.settingsJson)
+		m_engine->applyTransition(p.transition);
 	saveSettings();
 	emit profileChanged();
 }
