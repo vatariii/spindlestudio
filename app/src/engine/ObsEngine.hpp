@@ -23,6 +23,15 @@ struct os_cpu_usage_info;
 
 namespace spindle::engine {
 
+// Private source setting (the OBS convention) that keeps a source out of the
+// audio mixer.
+inline constexpr const char *kMixerHiddenKey = "mixer_hidden";
+// Private setting on a filter Studio manages itself (the per-event alert
+// level); such filters stay out of the filter list and last in the chain.
+inline constexpr const char *kManagedFilterKey = "spindle_managed";
+bool isManagedFilter(obs_source_t *filter);
+void keepManagedFiltersLast(obs_source_t *source);
+
 class ObsAudioMeter;
 class ObsPreview;
 
@@ -97,6 +106,22 @@ public:
 	bool openFilterProperties(QWidget *parent, const QString &sourceUuid, const QString &filterName) override;
 	QVector<QString> transitionTypes() const override;
 
+	QVector<TransitionInfo> transitions() const override;
+	QString currentTransition() const override { return m_currentTransition; }
+	bool setCurrentTransition(const QString &name, QString *error) override;
+	int transitionDurationMs() const override { return m_transitionDurationMs; }
+	void setTransitionDurationMs(int ms) override;
+	bool addTransition(const QString &typeId, const QString &name, const QString &settingsJson,
+			   QString *error) override;
+	bool removeTransition(const QString &name, QString *error) override;
+	bool renameTransition(const QString &from, const QString &to, QString *error) override;
+	QString transitionSettingsJson(const QString &name) const override;
+	bool updateTransitionSettings(const QString &name, const QString &settingsJson, QString *error) override;
+	bool openTransitionProperties(QWidget *parent, const QString &name) override;
+	QString sceneTransitionOverride(const QString &sceneUuid, int *durationMs = nullptr) const override;
+	bool setSceneTransitionOverride(const QString &sceneUuid, const QString &name, int durationMs) override;
+	QString lastSwitchTransition() const override { return m_lastSwitchTransition; }
+
 	QVector<AudioChannelInfo> audioChannels() const override;
 	AudioLevels audioLevels(const QString &sourceUuid) const override;
 	bool setMuted(const QString &sourceUuid, bool muted) override;
@@ -131,6 +156,13 @@ public:
 	PreviewView *createProgramPreview(QWidget *parent) override;
 	SourceAudition *createAudition(const QString &typeId, const QString &settingsJson, QWidget *parent,
 				       QString *error) override;
+	bool dispatchBrowserEvent(const QString &sourceUuid, const QString &eventName,
+				  const QString &jsonObject) override;
+	bool reloadBrowserSource(const QString &sourceUuid) override;
+	AlertStage *createPrivateAlertStage(QWidget *parent, QString *error) override;
+	AlertStage *bindAlertStage(const QString &sceneUuid, int64_t videoItem, int64_t audioItem, int64_t captionItem,
+				   QString *error) override;
+	bool sourceOnProgram(const QString &sourceUuid) const override;
 
 	// Adapter-internal helpers used by ObsPreview (main thread only).
 	OBSScene currentSceneRef() const;
@@ -142,7 +174,22 @@ private:
 	void loadSpindlePlugins();
 	bool hookGuardAllowsWinCapture(QString *reason) const;
 	int resetVideo(const VideoConfig &video);
-	void createTransition(const TransitionConfig &config);
+	// Named transitions (ObsTransitions.cpp).
+	struct NamedTransition {
+		QString name;
+		OBSSourceAutoRelease source; // private transition source
+		bool builtin = false;
+	};
+	void initBuiltinTransitions();
+	NamedTransition *findTransition(const QString &name);
+	const NamedTransition *findTransition(const QString &name) const;
+	obs_source_t *createTransitionSource(const QString &typeId, const QString &name, obs_data_t *settings);
+	void setOutputTransition(obs_source_t *transition);
+	void releaseCustomTransitions();
+	void loadTransitions(obs_data_t *collection);
+	void saveTransitions(obs_data_t *save) const;
+	QString uniqueTransitionName(const QString &base) const;
+	TransitionInfo describeTransition(const NamedTransition &t) const;
 	void connectSceneSignals(obs_source_t *sceneSource);
 	void disconnectSceneSignals(const QString &uuid);
 	void rebuildAudioMeters();
@@ -201,8 +248,15 @@ private:
 	bool m_winCaptureAllowed = false;
 	QString m_winCaptureNote;
 
-	OBSSourceAutoRelease m_transition;
-	TransitionConfig m_transitionConfig;
+	// The transition set as program output (one of m_transitions, or an
+	// override used for the last switch).
+	OBSSource m_transition;
+	TransitionConfig m_transitionConfig; // profile transition (legacy, contract < 1.7)
+	std::vector<NamedTransition> m_transitions; // Fade, Cut, then the collection's own
+	QString m_currentTransition = QStringLiteral("Fade");
+	int m_transitionDurationMs = 300;
+	QString m_lastSwitchTransition;
+	QVector<QByteArray> m_opaqueTransitions; // entries whose type this build lacks, kept verbatim
 
 	// Scenes are owned here (strong refs, UI order). libobs destroys a scene
 	// as soon as nothing references it, exactly like the upstream frontend.

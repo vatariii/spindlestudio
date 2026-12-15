@@ -86,7 +86,7 @@ const char *const kGlobalAudioKeys[6] = {"DesktopAudioDevice1", "DesktopAudioDev
 // preserved verbatim.
 const char *const kOwnedCollectionKeys[] = {
 	"name",          "sources",          "groups",          "scene_order",     "current_scene",
-	"current_program_scene", "current_transition", "transition_duration", "version", "resolution",
+	"current_program_scene", "current_transition", "transition_duration", "transitions", "version", "resolution",
 	"spindle",       "DesktopAudioDevice1", "DesktopAudioDevice2", "AuxAudioDevice1", "AuxAudioDevice2",
 	"AuxAudioDevice3", "AuxAudioDevice4",
 };
@@ -314,7 +314,9 @@ bool ObsEngine::start(const ProfileConfig &profile, QString *error)
 			m_typeIdByUnversioned.insert(key, qstr(id));
 	}
 
-	createTransition(profile.transition);
+	m_transitionConfig = profile.transition;
+	initBuiltinTransitions();
+	applyTransition(profile.transition);
 
 	signal_handler_t *sh = obs_get_signal_handler();
 	m_globalSignals.emplace_back(sh, "source_create", &ObsEngine::onSourceCreate, this);
@@ -511,8 +513,9 @@ bool ObsEngine::applyVideo(const VideoConfig &video, QString *error)
 			*error = videoResetError(rc);
 		return false;
 	}
-	if (m_transition)
-		obs_transition_set_size(m_transition, video.baseWidth, video.baseHeight);
+	for (const auto &t : m_transitions)
+		if (t.source)
+			obs_transition_set_size(t.source, video.baseWidth, video.baseHeight);
 	emit videoConfigChanged();
 	return true;
 }
@@ -529,49 +532,38 @@ bool ObsEngine::applyMonitoringDevice(const AudioConfig &audio, QString *error)
 	return true;
 }
 
-void ObsEngine::createTransition(const TransitionConfig &config)
-{
-	m_transitionConfig = config;
-	const QByteArray type = config.type.toUtf8();
-	OBSDataAutoRelease settings = config.settingsJson.isEmpty()
-					      ? obs_data_create()
-					      : obs_data_create_from_json(config.settingsJson.toUtf8().constData());
-	m_transition = obs_source_create_private(type.constData(), "Spindle Program Transition",
-						 settings ? settings.Get() : nullptr);
-	if (!m_transition) {
-		log::warn("[engine] transition %s unavailable, using cut", type.constData());
-		m_transition = obs_source_create_private("cut_transition", "Spindle Program Transition", nullptr);
-	}
-	obs_video_info ovi;
-	if (obs_get_video_info(&ovi))
-		obs_transition_set_size(m_transition, ovi.base_width, ovi.base_height);
-	obs_set_output_source(0, m_transition);
-}
-
+// Profile transition (contracts before 1.7). Maps onto the named list: Fade
+// and Cut select the built-ins; any other type becomes (or updates) a named
+// transition called after its type.
 void ObsEngine::applyTransition(const TransitionConfig &transition)
 {
-	if (!m_started)
+	m_transitionConfig = transition;
+	if (!m_started && m_transitions.empty())
 		return;
-	if (transition.type == m_transitionConfig.type) {
-		if (transition.settingsJson != m_transitionConfig.settingsJson && m_transition) {
-			OBSDataAutoRelease settings = transition.settingsJson.isEmpty()
-							      ? obs_data_create()
-							      : obs_data_create_from_json(transition.settingsJson.toUtf8().constData());
-			if (settings)
-				obs_source_reset_settings(m_transition, settings);
+	if (transition.durationMs > 0)
+		m_transitionDurationMs = std::clamp(transition.durationMs, 50, 20000);
+	QString name;
+	if (transition.type == QLatin1String("cut_transition")) {
+		name = QStringLiteral("Cut");
+	} else if (transition.type.isEmpty() || transition.type == QLatin1String("fade_transition")) {
+		name = QStringLiteral("Fade");
+	} else {
+		name = qstr(obs_source_get_display_name(transition.type.toUtf8().constData()));
+		if (name.isEmpty())
+			name = transition.type;
+		NamedTransition *existing = findTransition(name);
+		if (existing && existing->source &&
+		    qstr(obs_source_get_id(existing->source)) == transition.type) {
+			if (!transition.settingsJson.isEmpty())
+				updateTransitionSettings(name, transition.settingsJson, nullptr);
+		} else {
+			name = uniqueTransitionName(name);
+			if (!addTransition(transition.type, name, transition.settingsJson, nullptr))
+				name = QStringLiteral("Fade");
 		}
-		m_transitionConfig = transition;
-		return;
 	}
-	OBSSource active;
-	if (m_transition) {
-		OBSSourceAutoRelease cur = obs_transition_get_active_source(m_transition);
-		active = cur.Get();
-		obs_transition_force_stop(m_transition);
-	}
-	createTransition(transition);
-	if (active)
-		obs_transition_set(m_transition, active);
+	setCurrentTransition(name, nullptr);
+	emit transitionsChanged();
 }
 
 bool ObsEngine::outputsActive() const
@@ -611,8 +603,14 @@ void ObsEngine::shutdown()
 
 	if (m_transition)
 		obs_transition_set(m_transition, nullptr);
+	for (const auto &t : m_transitions)
+		if (t.source)
+			obs_transition_set(t.source, nullptr);
 	for (uint32_t ch = 0; ch < MAX_CHANNELS; ch++)
 		obs_set_output_source(ch, nullptr);
+	m_transition = nullptr;
+	m_transitions.clear();
+	m_opaqueTransitions.clear();
 
 	m_sceneOrder.clear();
 	m_currentScene = nullptr;
@@ -969,12 +967,42 @@ bool ObsEngine::setCurrentScene(const QString &uuid)
 
 	const bool hadScene = cur.Get() != nullptr;
 	m_currentScene = OBSGetWeakRef(target);
+	// The target scene's override (OBS Studio's "Transition override") wins
+	// over the current transition for this switch.
+	NamedTransition *effective = findTransition(m_currentTransition);
+	int durationMs = m_transitionDurationMs;
+	{
+		OBSDataAutoRelease priv = obs_source_get_private_settings(target);
+		const QString overrideName = qstr(obs_data_get_string(priv, "transition"));
+		if (!overrideName.isEmpty()) {
+			if (NamedTransition *o = findTransition(overrideName); o && o->source) {
+				effective = o;
+				const int d = int(obs_data_get_int(priv, "transition_duration"));
+				if (d > 0)
+					durationMs = d;
+			}
+		}
+	}
+	if (effective && effective->source)
+		setOutputTransition(effective->source);
 	if (m_transition) {
-		if (!hadScene || m_transitionConfig.type == QLatin1String("cut_transition"))
+		const QString used = effective ? effective->name : QString();
+		const bool cut = qstr(obs_source_get_id(m_transition)) == QLatin1String("cut_transition");
+		// A stinger without its video would show nothing; cut instead, as the
+		// transition manager tells the owner.
+		const bool noMedia = effective && describeTransition(*effective).mediaMissing;
+		if (noMedia)
+			log::warn("[transition] \"%s\" has no media file; cutting instead", used.toUtf8().constData());
+		if (!hadScene || cut || noMedia) {
 			obs_transition_set(m_transition, target);
-		else
-			obs_transition_start(m_transition, OBS_TRANSITION_MODE_AUTO,
-					     uint32_t(std::max(0, m_transitionConfig.durationMs)), target);
+		} else if (!obs_transition_start(m_transition, OBS_TRANSITION_MODE_AUTO, uint32_t(std::max(0, durationMs)),
+						 target)) {
+			// A transition that cannot start (e.g. a stinger whose video is
+			// missing) must never leave the program on the old scene.
+			log::warn("[transition] \"%s\" could not start; cutting instead", used.toUtf8().constData());
+			obs_transition_set(m_transition, target);
+		}
+		m_lastSwitchTransition = used;
 	}
 	m_selectedItem = 0;
 	emit currentSceneChanged(uuid);
@@ -1512,6 +1540,10 @@ void ObsEngine::clearCollection()
 		obs_transition_force_stop(m_transition);
 		obs_transition_set(m_transition, nullptr);
 	}
+	// The collection's own transitions (a stinger holds a media source) go
+	// with it; Fade and Cut stay.
+	releaseCustomTransitions();
+	emit transitionsChanged();
 	for (uint32_t ch = 1; ch < MAX_CHANNELS; ch++)
 		obs_set_output_source(ch, nullptr);
 
@@ -1544,14 +1576,21 @@ void ObsEngine::clearCollection()
 	// Anything still alive now is held by something else (a plugin or a bug).
 	// Loading on top of it would rename the new sources and attach scene items
 	// to the old ones, so lock loading and saving until restart instead.
+	// Private sources other than filters (the transitions, the private alert
+	// audition stage) belong to no collection and cannot collide with what
+	// loads next; a filter left alive still counts, it belonged to a source.
 	struct Leftovers {
-		obs_source_t *transition;
+		QSet<obs_source_t *> keep;
 		QStringList names;
-	} leftovers{m_transition.Get(), {}};
+	} leftovers;
+	for (const auto &t : m_transitions)
+		leftovers.keep.insert(t.source.Get());
 	obs_enum_all_sources(
 		[](void *param, obs_source_t *source) {
 			auto *l = static_cast<Leftovers *>(param);
-			if (source != l->transition)
+			const bool ownPrivate = obs_obj_is_private(source) &&
+						obs_source_get_type(source) != OBS_SOURCE_TYPE_FILTER;
+			if (!l->keep.contains(source) && !ownPrivate)
 				l->names << QStringLiteral("%1 (%2)").arg(qstr(obs_source_get_name(source)),
 									qstr(obs_source_get_id(source)));
 			return true;
@@ -1642,6 +1681,7 @@ bool ObsEngine::loadCollection(const QString &file, QString *error)
 		obs_data_erase(m_collectionExtras, key);
 
 	m_loadingCollection = false;
+	loadTransitions(data);
 
 	QString current = qstr(obs_data_get_string(data, "current_program_scene"));
 	if (current.isEmpty())
@@ -1725,9 +1765,7 @@ bool ObsEngine::saveCollection(const QString &file, const QString &name, QString
 	const char *curName = cur ? obs_source_get_name(cur) : "";
 	obs_data_set_string(save, "current_scene", curName);
 	obs_data_set_string(save, "current_program_scene", curName);
-	obs_data_set_string(save, "current_transition",
-			    m_transitionConfig.type == QLatin1String("cut_transition") ? "Cut" : "Fade");
-	obs_data_set_int(save, "transition_duration", m_transitionConfig.durationMs);
+	saveTransitions(save);
 	obs_data_set_int(save, "version", 2);
 
 	obs_video_info ovi;
@@ -2060,6 +2098,10 @@ void ObsEngine::collectAudioSources(obs_scene_t *scene, std::vector<OBSSource> &
 				return true;
 			}
 			if (!(obs_source_get_output_flags(source) & OBS_SOURCE_AUDIO))
+				return true;
+			// Layers that never make a sound (the alerts scene's silent picture).
+			OBSDataAutoRelease priv = obs_source_get_private_settings(source);
+			if (obs_data_get_bool(priv, kMixerHiddenKey))
 				return true;
 			const QString uuid = qstr(obs_source_get_uuid(source));
 			if (c->seen->contains(uuid))

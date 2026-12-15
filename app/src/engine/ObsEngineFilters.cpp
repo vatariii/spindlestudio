@@ -12,8 +12,31 @@
 #include <QSet>
 
 #include <algorithm>
+#include <vector>
 
 namespace spindle::engine {
+
+bool isManagedFilter(obs_source_t *filter)
+{
+	if (!filter)
+		return false;
+	OBSDataAutoRelease priv = obs_source_get_private_settings(filter);
+	return obs_data_get_bool(priv, kManagedFilterKey);
+}
+
+void keepManagedFiltersLast(obs_source_t *source)
+{
+	std::vector<OBSSource> managed;
+	obs_source_enum_filters(
+		source,
+		[](obs_source_t *, obs_source_t *filter, void *param) {
+			if (isManagedFilter(filter))
+				static_cast<std::vector<OBSSource> *>(param)->emplace_back(filter);
+		},
+		&managed);
+	for (const OBSSource &f : managed)
+		obs_source_filter_set_order(source, f, OBS_ORDER_MOVE_BOTTOM);
+}
 
 namespace {
 
@@ -186,6 +209,8 @@ QVector<FilterInfo> ObsEngine::filters(const QString &sourceUuid) const
 	obs_source_enum_filters(
 		source,
 		[](obs_source_t *, obs_source_t *filter, void *param) {
+			if (isManagedFilter(filter))
+				return;
 			auto *list = static_cast<QVector<FilterInfo> *>(param);
 			FilterInfo info;
 			info.name = str(obs_source_get_name(filter));
@@ -272,6 +297,9 @@ bool ObsEngine::moveFilter(const QString &sourceUuid, const QString &filterName,
 	if (!filter)
 		return false;
 	obs_source_filter_set_order(source, filter, delta < 0 ? OBS_ORDER_MOVE_UP : OBS_ORDER_MOVE_DOWN);
+	// A filter Studio manages stays last, so moving the last listed filter down
+	// changes nothing that can be seen.
+	keepManagedFiltersLast(source);
 	emit filtersChanged(sourceUuid);
 	return true;
 }

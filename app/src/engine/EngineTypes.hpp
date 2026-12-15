@@ -20,9 +20,12 @@
 namespace spindle::engine {
 
 inline constexpr int kContractMajor = 1;
-inline constexpr int kContractMinor = 6; // 1.1: registeredTypeIds(); 1.2: preservedData(); 1.3: streaming;
+inline constexpr int kContractMinor = 9; // 1.1: registeredTypeIds(); 1.2: preservedData(); 1.3: streaming;
                                           // 1.4: filters, source settings, shared sources, stream scaling;
-                                          // 1.5: AudioLevels::inputPeakDb; 1.6: createAudition()
+                                          // 1.5: AudioLevels::inputPeakDb; 1.6: createAudition();
+                                          // 1.7: named transitions, per-scene transition overrides;
+                                          // 1.8: browser events and reload (dispatchBrowserEvent);
+                                          // 1.9: alert stages (media cue playback), sourceOnProgram()
 
 enum class EngineHealth { Stopped, Starting, Ready, Degraded, Failed };
 
@@ -268,6 +271,23 @@ struct EncoderTypeInfo {
 	bool hardware = false;
 };
 
+// Named transitions (contract 1.7). Like OBS Studio's Scene Transitions dock,
+// the open collection owns a list of transitions: the two built-ins (Fade and
+// Cut, always present) plus any number of configured ones (stingers, swipes,
+// ...), each with its own name and settings. One of them is the current
+// transition; a scene may override it for switches to that scene.
+struct TransitionInfo {
+	QString name;
+	QString typeId;
+	QString typeName;
+	bool builtin = false;       // Fade and Cut: cannot be removed or renamed
+	bool fixedDuration = false; // the transition decides its own length (Cut, Stinger)
+	bool configurable = false;  // has a properties view
+	bool available = true;      // false: type not loaded; the data is kept unchanged
+	QString mediaPath;          // stinger video (and track matte), for display and relink
+	bool mediaMissing = false;
+};
+
 struct MissingAsset {
 	QString sourceName;
 	QString path;
@@ -284,6 +304,35 @@ struct PreservedData {
 	QString typeId;    // unavailable type id
 	QString owner;     // scene (items) or source (filters) name; empty otherwise
 	QString ownerUuid; // scene or source uuid, when known
+};
+
+// --- alert stages (contract 1.9) ---------------------------------------------------
+
+enum class MediaState { None, Playing, Opening, Buffering, Paused, Stopped, Ended, Error };
+
+// One alert to play: a picture (usually a transparent video), an optional
+// separate sound and an optional caption, placed on the canvas. Files are
+// played as they are (never re-encoded); the caption is plain text.
+struct AlertCue {
+	QString videoFile;              // local file; required
+	QString audioFile;              // local file; empty = the video's own sound, if it has one
+	double volume = 1.0;            // linear 0..1, applied to the sound that plays
+	QString caption;                // plain text; empty = no caption
+	QString captionSettingsJson;    // text source settings (font, colours, outline) as a JSON object
+	ItemTransform videoTransform;   // position, alignment and scale on the canvas
+	ItemTransform captionTransform;
+};
+
+struct AlertPlayback {
+	bool loaded = false;   // a cue is set
+	bool playing = false;  // play() was called and stop() has not been
+	MediaState video = MediaState::None;
+	MediaState audio = MediaState::None;
+	int64_t videoMs = -1;  // position; -1 when unknown
+	int64_t videoDurationMs = -1;
+	int64_t audioMs = -1;
+	int64_t audioDurationMs = -1;
+	bool onProgram = false; // program stage: the alert scene is part of the output now
 };
 
 } // namespace spindle::engine

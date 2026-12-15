@@ -34,6 +34,8 @@ public:
 	bool updateSettings(const QString &patchJson, QString *error) override;
 	QSize sourceSize() const override;
 	void setRenderingEnabled(bool enabled) override;
+	bool dispatchBrowserEvent(const QString &eventName, const QString &jsonObject) override;
+	bool reloadBrowserPage() override;
 
 protected:
 	void paintEvent(QPaintEvent *event) override;

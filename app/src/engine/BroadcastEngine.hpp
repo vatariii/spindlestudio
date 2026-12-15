@@ -59,6 +59,44 @@ public:
 	// The copy's current size in canvas pixels (0x0 while it draws nothing).
 	virtual QSize sourceSize() const = 0;
 	virtual void setRenderingEnabled(bool enabled) = 0;
+	// Contract 1.8: for a browser-source copy, dispatches a DOM CustomEvent
+	// named eventName on the page's window, with detail = the JSON object.
+	// eventName must match [a-z][a-z0-9-]{0,31}; jsonObject must parse as a
+	// JSON object (max 256 KiB). False for other source types.
+	virtual bool dispatchBrowserEvent(const QString &eventName, const QString &jsonObject)
+	{
+		Q_UNUSED(eventName)
+		Q_UNUSED(jsonObject)
+		return false;
+	}
+	// Contract 1.8: reloads a browser-source copy's page (no cache).
+	virtual bool reloadBrowserPage() { return false; }
+};
+
+// Plays alert cues (contract 1.9). Two kinds:
+//  - A private stage owns a private scene the size of the canvas that is never
+//    part of the output: its picture shows only in widget(), its sound plays
+//    only on the monitoring device (and not at all while muted).
+//  - A program stage drives three items of a scene in the collection (video,
+//    sound, caption). The items stay hidden while idle; play() shows them
+//    together, so both media start in the same video frame. Nothing plays
+//    unless the scene is part of the output (onProgram).
+// load() opens the files while hidden so play() can start without delay.
+class AlertStage {
+public:
+	virtual ~AlertStage() = default;
+	virtual QWidget *widget() = 0; // private stage: its view; program stage: nullptr
+	virtual bool isPrivate() const = 0;
+	// Program stage: its scene and items still exist.
+	virtual bool valid() const = 0;
+	virtual bool load(const AlertCue &cue, QString *error) = 0;
+	virtual bool play(QString *error) = 0;
+	virtual void stop() = 0;
+	virtual AlertPlayback playback() const = 0;
+	// Private stage: mutes or unmutes its sound (the picture is unaffected).
+	virtual void setAudible(bool audible) = 0;
+	// Private stage: draw the view or not (hidden pages stop drawing).
+	virtual void setRenderingEnabled(bool enabled) = 0;
 };
 
 class BroadcastEngine : public QObject {
@@ -147,6 +185,30 @@ public:
 	virtual bool openFilterProperties(QWidget *parent, const QString &sourceUuid, const QString &filterName) = 0;
 	virtual QVector<QString> transitionTypes() const = 0;
 
+	// Named transitions (contract 1.7) ------------------------------------
+	// Saved in the scene collection exactly like OBS Studio does
+	// ("transitions", "current_transition", "transition_duration", and a
+	// scene's private "transition" / "transition_duration" override).
+	virtual QVector<TransitionInfo> transitions() const = 0;
+	virtual QString currentTransition() const = 0;
+	virtual bool setCurrentTransition(const QString &name, QString *error) = 0;
+	// Duration for transitions whose length is not fixed (Fade, Swipe, ...).
+	virtual int transitionDurationMs() const = 0;
+	virtual void setTransitionDurationMs(int ms) = 0;
+	virtual bool addTransition(const QString &typeId, const QString &name, const QString &settingsJson,
+				   QString *error) = 0;
+	virtual bool removeTransition(const QString &name, QString *error) = 0;
+	virtual bool renameTransition(const QString &from, const QString &to, QString *error) = 0;
+	virtual QString transitionSettingsJson(const QString &name) const = 0;
+	// Merges the JSON object into the transition's settings.
+	virtual bool updateTransitionSettings(const QString &name, const QString &settingsJson, QString *error) = 0;
+	virtual bool openTransitionProperties(QWidget *parent, const QString &name) = 0;
+	// Empty name = no override. durationMs 0 = the transition's default.
+	virtual QString sceneTransitionOverride(const QString &sceneUuid, int *durationMs = nullptr) const = 0;
+	virtual bool setSceneTransitionOverride(const QString &sceneUuid, const QString &name, int durationMs) = 0;
+	// The transition the last scene switch actually used (QA, diagnostics).
+	virtual QString lastSwitchTransition() const = 0;
+
 	// Audio --------------------------------------------------------------
 	virtual QVector<AudioChannelInfo> audioChannels() const = 0;
 	virtual AudioLevels audioLevels(const QString &sourceUuid) const = 0;
@@ -196,6 +258,27 @@ public:
 	virtual SourceAudition *createAudition(const QString &typeId, const QString &settingsJson, QWidget *parent,
 					       QString *error) = 0;
 
+	// Browser pages (contract 1.8) -----------------------------------------
+	// Dispatches a DOM CustomEvent on the window of a browser source's page
+	// (obs-browser's javascript_event). The page receives the JSON object as
+	// event.detail; obs-browser re-serializes it, so it cannot become script.
+	// Same rules as SourceAudition::dispatchBrowserEvent. Fire-and-forget: a
+	// page that has not finished loading does not receive the event.
+	virtual bool dispatchBrowserEvent(const QString &sourceUuid, const QString &eventName,
+					  const QString &jsonObject) = 0;
+	// Reloads a browser source's page without cache.
+	virtual bool reloadBrowserSource(const QString &sourceUuid) = 0;
+
+	// Alert stages (contract 1.9) -------------------------------------------
+	// A private stage with its own view. The caller owns the result.
+	virtual AlertStage *createPrivateAlertStage(QWidget *parent, QString *error) = 0;
+	// A program stage driving existing items of a scene: a media source for
+	// the video, one for the sound and a text source for the caption.
+	virtual AlertStage *bindAlertStage(const QString &sceneUuid, int64_t videoItem, int64_t audioItem,
+					   int64_t captionItem, QString *error) = 0;
+	// Whether a source is part of the program output right now.
+	virtual bool sourceOnProgram(const QString &sourceUuid) const = 0;
+
 signals:
 	void scenesChanged();
 	void currentSceneChanged(const QString &uuid);
@@ -209,6 +292,7 @@ signals:
 	void streamingStatusChanged(const spindle::engine::StreamStatus &status);
 	void videoConfigChanged();
 	void collectionLoaded();
+	void transitionsChanged(); // list, current transition, duration or a scene override (1.7)
 	void engineMessage(const QString &level, const QString &text);
 };
 
