@@ -59,7 +59,9 @@ ActivityDock::ActivityDock(twitch::TwitchBroker *broker, QWidget *parent) : QFra
 	if (m_broker) {
 		connect(m_broker, &twitch::TwitchBroker::stateChanged, this, &ActivityDock::updateState);
 		connect(m_broker, &twitch::TwitchBroker::eventSubStateChanged, this, &ActivityDock::updateState);
-		connect(m_broker, &twitch::TwitchBroker::activity, this, [this]() {
+		connect(m_broker, &twitch::TwitchBroker::activity, this, [this](const twitch::ActivityEvent &e) {
+			if (!twitch::listedInActivity(e))
+				return; // chat has its own dock; rebuilding per chat line would be wasteful
 			m_dirty = true;
 			if (isVisible())
 				rebuild();

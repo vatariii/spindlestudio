@@ -64,8 +64,8 @@ OnboardingDialog::OnboardingDialog(Studio *studio, QWidget *parent) : QDialog(pa
 	folderRow->addWidget(m_folder, 1);
 	folderRow->addWidget(browse);
 	lay->addLayout(folderRow);
-	lay->addWidget(label(QStringLiteral("Local recordings only: Stage 1 has no live streaming and asks for no "
-					    "account or stream key."),
+	lay->addWidget(label(QStringLiteral("This sets up local recording. Streaming and a Twitch account are optional "
+					    "and set up later in Settings, only when you choose."),
 			     "Hint", this));
 
 	lay->addWidget(label(QStringLiteral("Starting point"), "SectionTitle", this));

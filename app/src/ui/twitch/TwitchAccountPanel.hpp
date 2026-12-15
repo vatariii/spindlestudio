@@ -7,6 +7,12 @@
 // "Connected" is shown only for a token that validated against Twitch. The
 // stream key is never displayed: it goes straight to the Windows Credential
 // Manager. No network image is fetched for the avatar (a local placeholder).
+//
+// Stage 3: each permission shows what it is for and whether Twitch granted
+// it; the owner can add or drop permissions while signed in (a new sign-in
+// for exactly the checked set; the old token keeps working until the new one
+// arrives). Write permissions are off until chosen. A separate bot account
+// can be signed in for automated replies; it only ever gets "send chat".
 #pragma once
 
 #include "twitch/TwitchEvents.hpp"
@@ -53,6 +59,16 @@ private:
 	void openActivationPage();
 	void confirmSignOut();
 	void setStreamKeyStatus(const QString &text, const QString &tone);
+	void updatePermissions();
+	void refreshPermissions();
+	void refreshBot();
+
+	struct GroupRow {
+		QString key;
+		bool write = false;
+		QCheckBox *box = nullptr;
+		QLabel *status = nullptr;
+	};
 
 	twitch::TwitchBroker *m_broker;
 
@@ -60,7 +76,9 @@ private:
 	QLineEdit *m_clientId;
 	QPushButton *m_saveClientId;
 	QLabel *m_clientIdHint;
-	QList<QPair<QString, QCheckBox *>> m_groups;
+	QList<GroupRow> m_groups;
+	QPushButton *m_updatePermissions;
+	QLabel *m_permissionsHint;
 	QLabel *m_accountWarning;
 
 	QWidget *m_signedOutView;
@@ -90,6 +108,15 @@ private:
 	QPushButton *m_validate;
 	QPushButton *m_fetchKey;
 	QPushButton *m_signOut;
+
+	// Bot account
+	QLabel *m_botChip;
+	QLabel *m_botText;
+	QLabel *m_botCode;
+	QPushButton *m_botSignIn;
+	QPushButton *m_botOpen;
+	QPushButton *m_botCancel;
+	QPushButton *m_botSignOut;
 };
 
 } // namespace spindle::ui

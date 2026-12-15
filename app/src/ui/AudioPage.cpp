@@ -17,6 +17,7 @@
 #include <QLayoutItem>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QVBoxLayout>
@@ -246,6 +247,16 @@ AudioPage::AudioPage(Studio *studio, QWidget *parent) : QWidget(parent), m_studi
 	inspScroll->setWidget(inspBody);
 	m_inspectorStack->addWidget(inspScroll);
 	inspLay->addWidget(m_inspectorStack, 1);
+	// The inspector never scrolls sideways, so it is at least as wide as its
+	// widest row (the filter toolbar, the level readouts) at this scale, plus
+	// room for its vertical scroll bar.
+	inspBody->ensurePolished();
+	{
+		const QMargins m = inspLay->contentsMargins();
+		const int need = inspBody->minimumSizeHint().width() + inspScroll->verticalScrollBar()->sizeHint().width() +
+				 m.left() + m.right() + insp->contentsMargins().left() + insp->contentsMargins().right() + 2;
+		insp->setMinimumWidth(std::max(360, need));
+	}
 	hsplit->addWidget(insp);
 	hsplit->setStretchFactor(0, 1);
 	hsplit->setStretchFactor(1, 0);

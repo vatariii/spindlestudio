@@ -21,9 +21,12 @@
 #include <QSpinBox>
 #include <QSplitter>
 #include <QStackedLayout>
+#include <QTabBar>
 #include <QTabWidget>
 #include <QToolButton>
 #include <QVBoxLayout>
+
+#include <algorithm>
 
 namespace spindle::ui {
 
@@ -124,22 +127,41 @@ BroadcastPage::BroadcastPage(Studio *studio, QWidget *parent) : QWidget(parent),
 	toolbar->addWidget(transIcon);
 	m_transition = new QComboBox(center);
 	m_transition->setAccessibleName(QStringLiteral("Scene transition"));
-	m_transition->setToolTip(QStringLiteral("Transition used when you switch scenes. Applies at the next switch."));
+	m_transition->setToolTip(QStringLiteral("Transition used when you switch scenes. A scene can override it."));
 	m_transition->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-	m_transition->setMinimumContentsLength(9);
+	m_transition->setMinimumContentsLength(10);
 	m_transition->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-	for (const QString &id : studio->engine()->transitionTypes())
-		m_transition->addItem(transitionLabel(id), id);
 	toolbar->addWidget(m_transition);
 	m_transitionMs = new QSpinBox(center);
-	m_transitionMs->setRange(50, 10000);
+	m_transitionMs->setRange(50, 20000);
 	m_transitionMs->setSingleStep(50);
 	m_transitionMs->setSuffix(QStringLiteral(" ms"));
 	m_transitionMs->setKeyboardTracking(false);
 	m_transitionMs->setAccessibleName(QStringLiteral("Transition duration"));
-	m_transitionMs->setToolTip(QStringLiteral("Transition duration"));
 	m_transitionMs->setMaximumWidth(96);
 	toolbar->addWidget(m_transitionMs);
+	m_transitionMenu = toolButton(QStringLiteral("more"), QStringLiteral("Transition options"), center);
+	m_transitionMenu->setPopupMode(QToolButton::InstantPopup);
+	auto *tmenu = new QMenu(m_transitionMenu);
+	QAction *tprops = tmenu->addAction(icon(QStringLiteral("settings")), QStringLiteral("Transition properties…"));
+	QAction *tmanage = tmenu->addAction(icon(QStringLiteral("transition")), QStringLiteral("Manage transitions…"));
+	m_transitionMenu->setMenu(tmenu);
+	connect(tmenu, &QMenu::aboutToShow, this, [this, tprops]() {
+		const QString cur = m_studio->engine()->currentTransition();
+		bool configurable = false;
+		for (const TransitionInfo &t : m_studio->engine()->transitions())
+			if (t.name == cur)
+				configurable = t.configurable;
+		tprops->setEnabled(configurable);
+		tprops->setText(configurable ? QStringLiteral("Properties of %1…").arg(cur)
+					     : QStringLiteral("%1 has no properties").arg(cur));
+	});
+	connect(tprops, &QAction::triggered, this, [this]() {
+		m_studio->engine()->openTransitionProperties(this, m_studio->engine()->currentTransition());
+	});
+	connect(tmanage, &QAction::triggered, this,
+		[this]() { emit openSettingsSection(QStringLiteral("transitions")); });
+	toolbar->addWidget(m_transitionMenu);
 	toolbar->addWidget(vline(center));
 
 	m_zoom = new QComboBox(center);
@@ -286,7 +308,8 @@ BroadcastPage::BroadcastPage(Studio *studio, QWidget *parent) : QWidget(parent),
 
 	connect(m_transition, &QComboBox::activated, this, &BroadcastPage::applyTransitionFromToolbar);
 	connect(m_transitionMs, &QSpinBox::valueChanged, this, &BroadcastPage::applyTransitionFromToolbar);
-	connect(studio, &Studio::profileChanged, this, &BroadcastPage::loadTransition);
+	connect(studio->engine(), &BroadcastEngine::transitionsChanged, this, &BroadcastPage::loadTransition);
+	connect(studio, &Studio::profileChanged, this, &BroadcastPage::updateSceneTitle);
 
 	BroadcastEngine *engine = studio->engine();
 	connect(engine, &BroadcastEngine::currentSceneChanged, this, &BroadcastPage::updateSceneTitle);
@@ -321,39 +344,54 @@ void BroadcastPage::updateSceneTitle()
 
 void BroadcastPage::loadTransition()
 {
-	const TransitionConfig &t = m_studio->settings().profile().transition;
+	BroadcastEngine *engine = m_studio->engine();
+	const QString current = engine->currentTransition();
 	const QSignalBlocker b1(m_transition);
 	const QSignalBlocker b2(m_transitionMs);
-	const int index = m_transition->findData(t.type);
+	m_transition->clear();
+	bool fixed = false;
+	QString tip = QStringLiteral("Transition used when you switch scenes. A scene can override it.");
+	for (const TransitionInfo &t : engine->transitions()) {
+		if (!t.available)
+			continue; // kept in the collection, but its plugin is not loaded
+		QIcon ic = t.mediaMissing ? icon(QStringLiteral("warning")) : QIcon();
+		m_transition->addItem(ic, t.name, t.name);
+		const int row = m_transition->count() - 1;
+		QString itemTip = t.typeName;
+		if (t.mediaMissing)
+			itemTip += QStringLiteral(" · media file not found, relink it in Manage transitions");
+		m_transition->setItemData(row, itemTip, Qt::ToolTipRole);
+		if (t.name == current) {
+			fixed = t.fixedDuration;
+			if (t.mediaMissing)
+				tip = QStringLiteral("%1: the media file is missing, so switches fall back to a cut. Relink it in "
+						     "Manage transitions.")
+					      .arg(t.name);
+		}
+	}
+	const int index = m_transition->findData(current);
 	m_transition->setCurrentIndex(index < 0 ? 0 : index);
-	m_transitionMs->setValue(t.durationMs);
-	const bool timed = t.type != QLatin1String("cut_transition") && t.type != QLatin1String("obs_stinger_transition");
-	m_transitionMs->setEnabled(timed);
-	updateSceneTitle(); // the canvas line follows the profile too
+	m_transition->setToolTip(tip);
+	m_transitionMs->setValue(engine->transitionDurationMs());
+	m_transitionMs->setEnabled(!fixed);
+	m_transitionMs->setToolTip(fixed ? QStringLiteral("This transition sets its own length")
+					 : QStringLiteral("Transition duration"));
 }
 
 void BroadcastPage::applyTransitionFromToolbar()
 {
-	ProfileConfig p = m_studio->settings().profile();
-	const QString type = m_transition->currentData().toString();
-	if (type.isEmpty())
+	BroadcastEngine *engine = m_studio->engine();
+	const QString name = m_transition->currentData().toString();
+	if (name.isEmpty())
 		return;
-	if (type == QLatin1String("obs_stinger_transition")) {
-		// A stinger needs a video file; it is chosen in Settings.
-		const QJsonObject s = QJsonDocument::fromJson(p.transition.settingsJson.toUtf8()).object();
-		if (p.transition.type != type || s.value(QStringLiteral("path")).toString().isEmpty()) {
-			loadTransition();
-			emit openSettingsSection(QStringLiteral("transitions"));
-			return;
-		}
+	QString error;
+	if (name != engine->currentTransition() && !engine->setCurrentTransition(name, &error)) {
+		emit m_studio->notify(QStringLiteral("error"), error);
+		loadTransition();
+		return;
 	}
-	if (p.transition.type == type && p.transition.durationMs == m_transitionMs->value())
-		return;
-	if (p.transition.type != type)
-		p.transition.settingsJson.clear(); // type-specific settings belong to the old type
-	p.transition.type = type;
-	p.transition.durationMs = m_transitionMs->value();
-	m_studio->updateProfile(p);
+	if (m_transitionMs->isEnabled())
+		engine->setTransitionDurationMs(m_transitionMs->value());
 }
 
 bool BroadcastPage::eventFilter(QObject *obj, QEvent *event)
@@ -506,6 +544,11 @@ void BroadcastPage::addSideTab(QWidget *widget, const QString &key, const QStrin
 {
 	m_side->addTab(widget, title);
 	m_sideKeys << key;
+	// The column never gets narrower than its tabs, so no tab is cut off
+	// (the tab bar has no scroll buttons).
+	m_side->tabBar()->ensurePolished();
+	const QMargins m = m_sideColumn->layout()->contentsMargins();
+	m_sideColumn->setMinimumWidth(std::max(260, m_side->tabBar()->sizeHint().width() + m.left() + m.right() + 8));
 }
 
 void BroadcastPage::showSideTab(const QString &key)

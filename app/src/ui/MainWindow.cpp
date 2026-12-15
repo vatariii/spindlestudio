@@ -2,6 +2,7 @@
 #include "ui/MainWindow.hpp"
 
 #include "BuildInfo.hpp"
+#include "app/HealthMonitor.hpp"
 #include "app/Studio.hpp"
 #include "assets/AssetLibrary.hpp"
 #include "core/Log.hpp"
@@ -14,7 +15,14 @@
 #include "ui/Icons.hpp"
 #include "ui/OutputBar.hpp"
 #include "ui/PerformanceStrip.hpp"
-#include "ui/PlannedPage.hpp"
+#include "alerts/AlertEngine.hpp"
+#include "ui/chat/ChatPage.hpp"
+#include "ui/alerts/AlertsPage.hpp"
+#include "automation/AutomationEngine.hpp"
+#include "automation/Rewards.hpp"
+#include "ui/automation/AutomationPage.hpp"
+#include "ui/insights/InsightsPage.hpp"
+#include "chat/ChatService.hpp"
 #include "ui/ScenesPage.hpp"
 #include "ui/SettingsPage.hpp"
 #include "ui/Sidebar.hpp"
@@ -91,7 +99,9 @@ MainWindow::MainWindow(Studio *studio, QWidget *parent) : QMainWindow(parent), m
 
 	m_stack = new QStackedWidget(content);
 	contentLay->addWidget(m_stack, 1);
-	m_strip = new PerformanceStrip(studio, content);
+	// One health collector for the status strip and Insights.
+	m_healthMonitor = new HealthMonitor(studio, this);
+	m_strip = new PerformanceStrip(studio, m_healthMonitor, content);
 	contentLay->addWidget(m_strip);
 	root->addWidget(content, 1);
 	setCentralWidget(central);
@@ -150,6 +160,18 @@ MainWindow::MainWindow(Studio *studio, QWidget *parent) : QMainWindow(parent), m
 			showPage(QStringLiteral("settings"));
 			m_settings->showSection(QStringLiteral("connections"));
 		});
+		if (chat::ChatService *chatService = chat::ChatService::instance()) {
+			auto *chatPage = new ChatPage(chatService, false, m_stack);
+			m_pages.insert(QStringLiteral("chat"), chatPage);
+			auto *chatDock = new ChatPage(chatService, true);
+			m_broadcast->addSideTab(chatDock, QStringLiteral("chat"), QStringLiteral("Chat"));
+			auto openConnections = [this]() {
+				showPage(QStringLiteral("settings"));
+				m_settings->showSection(QStringLiteral("connections"));
+			};
+			connect(chatPage, &ChatPage::openConnectionsRequested, this, openConnections);
+			connect(chatDock, &ChatPage::openConnectionsRequested, this, openConnections);
+		}
 		// The Go Live confirmation names the connected channel.
 		m_output->setChannelNameProvider([broker]() -> QString {
 			if (broker->state() != twitch::ConnectionState::Connected &&
@@ -159,11 +181,25 @@ MainWindow::MainWindow(Studio *studio, QWidget *parent) : QMainWindow(parent), m
 			return id.displayName.isEmpty() ? id.login : id.displayName;
 		});
 	}
-	for (const NavEntry &e : Sidebar::entries())
-		if (e.planned || !m_pages.contains(e.key))
-			m_pages.insert(e.key, new PlannedPage(e.key, m_stack));
-	for (const NavEntry &e : Sidebar::entries())
-		m_stack->addWidget(m_pages.value(e.key));
+	if (alerts::AlertEngine *alertEngine = alerts::AlertEngine::instance())
+		m_pages.insert(QStringLiteral("alerts"), new AlertsPage(alertEngine, m_stack));
+	if (automation::AutomationEngine *automationEngine = automation::AutomationEngine::instance()) {
+		auto *automationPage = new AutomationPage(automationEngine, automation::RewardsService::instance(),
+							  twitch::TwitchBroker::instance(), m_stack);
+		connect(automationPage, &AutomationPage::openConnectionsRequested, this, [this]() {
+			showPage(QStringLiteral("settings"));
+			m_settings->showSection(QStringLiteral("connections"));
+		});
+		m_pages.insert(QStringLiteral("automation"), automationPage);
+	}
+	m_pages.insert(QStringLiteral("insights"), new InsightsPage(studio, m_healthMonitor, m_stack));
+	// Every sidebar entry has a real page; the creator services above are
+	// always constructed before the window (main.cpp).
+	for (const NavEntry &e : Sidebar::entries()) {
+		Q_ASSERT(m_pages.contains(e.key));
+		if (QWidget *page = m_pages.value(e.key))
+			m_stack->addWidget(page);
+	}
 
 	connect(m_sidebar, &Sidebar::pageRequested, this, &MainWindow::showPage);
 	connect(m_sidebar, &Sidebar::expandedChanged, this,
@@ -178,6 +214,8 @@ MainWindow::MainWindow(Studio *studio, QWidget *parent) : QMainWindow(parent), m
 		auto *s = new QShortcut(QKeySequence(Qt::CTRL | keys[i]), this);
 		connect(s, &QShortcut::activated, this, [this, key]() { showPage(key); });
 	}
+	auto *prefs = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_Comma), this);
+	connect(prefs, &QShortcut::activated, this, [this]() { showPage(QStringLiteral("settings")); });
 	auto *rec = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_R), this);
 	connect(rec, &QShortcut::activated, this, [this]() { m_output->toggleRecording(); });
 	auto *nav = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_B), this);
@@ -224,7 +262,7 @@ QString MainWindow::currentPage() const
 
 void MainWindow::applyLowImpact(bool on)
 {
-	m_strip->setLowImpact(on);
+	m_healthMonitor->setLowImpact(on);
 	m_broadcast->setLowImpact(on);
 	m_audio->setLowImpact(on);
 }

@@ -1,8 +1,11 @@
 <!DOCTYPE RCC>
 <RCC version="1.0">
   <qresource prefix="/">
+    <file>res/images/chevron-down.svg</file>
     <file>res/images/help.svg</file>
     <file>res/images/help_light.svg</file>
     <file>res/images/spindle-mark.png</file>
+    <file>res/overlay/lgm-studio-guard.js</file>
+    <file>res/overlay/lgm-studio-bridge.js</file>
   </qresource>
 </RCC>

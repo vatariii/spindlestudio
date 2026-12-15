@@ -88,6 +88,7 @@ FilterChainWidget::FilterChainWidget(Studio *studio, bool audio, QWidget *parent
 	m_add->setIcon(icon(QStringLiteral("plus")));
 	m_add->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
 	m_add->setPopupMode(QToolButton::InstantPopup);
+	m_add->setProperty("menuButton", true);
 	m_add->setAccessibleName(QStringLiteral("Add filter"));
 	auto *menu = new QMenu(m_add);
 	m_add->setMenu(menu);

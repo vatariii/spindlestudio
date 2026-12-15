@@ -105,6 +105,7 @@ private:
 	QWidget *m_center = nullptr;
 	QComboBox *m_transition;
 	QSpinBox *m_transitionMs;
+	QToolButton *m_transitionMenu;
 	QComboBox *m_zoom;
 	QToolButton *m_safe;
 	QToolButton *m_previewToggle;

@@ -61,7 +61,10 @@ if ($Reconfigure -or $stale -or -not (Test-Path $cache)) {
 }
 
 $target = if ($UpstreamOnly) { 'obs-studio' } else { 'spindle-studio' }
-Invoke-Checked 'build' { cmake --build $build --config $Config --target $target --parallel -- '/v:minimal' '/nologo' }
+# No lingering MSBuild worker nodes: the nested 32-bit helper build (win-capture)
+# otherwise races reused nodes for its log files.
+$env:MSBUILDDISABLENODEREUSE = '1'
+Invoke-Checked 'build' { cmake --build $build --config $Config --target $target --parallel -- '/v:minimal' '/nologo' '/nr:false' }
 
 $exeName = if ($UpstreamOnly) { 'obs64.exe' } else { 'spindle-studio.exe' }
 $exe = Join-Path $build "rundir\$Config\bin\64bit\$exeName"

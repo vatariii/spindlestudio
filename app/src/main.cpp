@@ -11,6 +11,9 @@
 //               results and screenshots to --qa-out and exits.
 // --scale       forces a UI scale factor (1.0 / 1.25 / 1.5) for DPI checks.
 #include "BuildInfo.hpp"
+#include "alerts/AlertEngine.hpp"
+#include "automation/AutomationEngine.hpp"
+#include "automation/Rewards.hpp"
 #include "app/Onboarding.hpp"
 #include "app/Studio.hpp"
 #include "core/AppSettings.hpp"
@@ -19,6 +22,10 @@
 #include "core/SecretStore.hpp"
 #include "engine/ObsEngine.hpp"
 #include "engine/ObsTranslator.hpp"
+#include "events/EngineEvents.hpp"
+#include "events/EventBus.hpp"
+#include "chat/ChatService.hpp"
+#include "overlay/LiquidGlassOverlay.hpp"
 #include "qa/QaRunner.hpp"
 #include "twitch/TwitchBroker.hpp"
 #include "ui/MainWindow.hpp"
@@ -182,6 +189,11 @@ int main(int argc, char *argv[])
 
 		Studio studio(engine.get(), &settings);
 
+		// One path for channel and Studio events to chat, alerts, the
+		// overlay and automation (see events/EventBus.hpp).
+		events::EventBus eventBus;
+		events::connectEngineEvents(engine.get(), &eventBus);
+
 		// Twitch broker: public Client ID only (no secret); tokens live in
 		// the Windows Credential Manager. start() only re-validates a saved
 		// sign-in; it never begins a new one.
@@ -194,6 +206,27 @@ int main(int argc, char *argv[])
 					 studio.settings().twitchClientId = id;
 					 studio.saveSettings();
 				 });
+		QObject::connect(&twitchBroker, &twitch::TwitchBroker::activity, &eventBus,
+				 [&eventBus](const twitch::ActivityEvent &e) { eventBus.publishTwitch(e); });
+
+		// Creator features, fed by the bus (Stage 3).
+		chat::ChatService chatService(&twitchBroker, &eventBus);
+		overlay::LiquidGlassOverlay chatOverlay(&studio, &eventBus, &chatService);
+		alerts::AlertEngine alertEngine(&studio, &eventBus);
+		// Channel points and automation: read-only and dry run until the owner
+		// grants permissions and arms rules (never armed at start).
+		automation::RewardsService rewardsService(&twitchBroker, &eventBus);
+		automation::AutomationEngine automationEngine(&studio, &eventBus, &alertEngine, &twitchBroker,
+							      &rewardsService);
+
+		// A QA run never reads the owner's Spindle database (its request
+		// history would end up in screenshots and evidence): the read-only
+		// queue view reads a QA-owned path that exists only if a step makes it.
+		if (qa && settings.spindleDbPath.isEmpty()) {
+			const QString qaDir = args.qaOut.isEmpty() ? QDir(paths::configDir()).filePath(QStringLiteral("qa"))
+								   : args.qaOut;
+			settings.spindleDbPath = QDir(qaDir).filePath(QStringLiteral("spindle-qa/requests.db"));
+		}
 
 		auto window = std::make_unique<ui::MainWindow>(&studio);
 

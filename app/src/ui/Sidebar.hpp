@@ -16,10 +16,12 @@ struct NavEntry {
 	QString label;
 	QString iconName;
 	bool planned = false;
+	QString group; // heading the entry sits under: Studio, Creator, System
 };
 
-// Collapsible primary navigation. Stage 1 modules first; planned modules
-// are grouped under a clear "Planned" heading and open honest roadmap pages.
+// Collapsible primary navigation, in three groups: Studio (production),
+// Creator (chat, alerts, channel activity, music, automation) and System.
+// Headings show when the bar is expanded; thin dividers when collapsed.
 class Sidebar final : public QFrame {
 	Q_OBJECT
 
@@ -36,6 +38,9 @@ signals:
 	void pageRequested(const QString &key);
 	void expandedChanged(bool expanded);
 
+protected:
+	bool eventFilter(QObject *watched, QEvent *event) override;
+
 private:
 	QToolButton *makeNavButton(const NavEntry &e);
 
@@ -44,8 +49,7 @@ private:
 	QHash<QString, QToolButton *> m_buttons;
 	QLabel *m_brand;
 	QLabel *m_mark;
-	QLabel *m_plannedHeading;
-	QFrame *m_plannedDivider;
+	QList<QLabel *> m_headings;
 	QToolButton *m_toggle;
 };
 

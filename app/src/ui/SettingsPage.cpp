@@ -9,6 +9,7 @@
 #include "ui/Icons.hpp"
 #include "ui/MainWindow.hpp"
 #include "ui/Theme.hpp"
+#include "ui/TransitionsManager.hpp"
 #include "ui/Widgets.hpp"
 
 #include <QCheckBox>
@@ -107,6 +108,15 @@ QLabel *formLabel(const QString &text, QWidget *buddy, QWidget *parent)
 	return l;
 }
 
+// The encoder's own display name ("NVIDIA NVENC H.264"), not its internal id.
+QString encoderName(BroadcastEngine *engine, const QString &id)
+{
+	for (const EncoderTypeInfo &e : engine->videoEncoders())
+		if (e.id == id && !e.displayName.isEmpty())
+			return e.displayName;
+	return id;
+}
+
 QString encoderSummary(BroadcastEngine *engine, const QString &chosen, const QString &json, const QString &autoLabel)
 {
 	int overrides = 0;
@@ -117,7 +127,7 @@ QString encoderSummary(BroadcastEngine *engine, const QString &chosen, const QSt
 		which = autoLabel;
 	else
 		which = engine->resolveVideoEncoder(chosen).isEmpty() ? QStringLiteral("%1 is not available").arg(chosen)
-								     : chosen;
+								     : encoderName(engine, chosen);
 	return overrides ? QStringLiteral("%1 · %2 changed option(s)").arg(which).arg(overrides)
 			 : QStringLiteral("%1 · encoder defaults").arg(which);
 }
@@ -141,7 +151,8 @@ QString sectionNotes(const QString &id)
 		 QStringLiteral("Applied when you press Apply. The engine resets video to do it, so it is locked while "
 				"recording or streaming.")},
 		{QStringLiteral("transitions"),
-		 QStringLiteral("Applied when you press Apply transition. The next scene switch uses it.")},
+		 QStringLiteral("Applied as you change it and saved with the scene collection, like in OBS. Bringing "
+				"transitions over from OBS asks first and backs the collection up.")},
 		{QStringLiteral("hotkeys"),
 		 QStringLiteral("Shortcuts work while Spindle Studio is the active window. There is no shortcut for Go "
 				"Live, on purpose.")},
@@ -220,8 +231,7 @@ SettingsPage::SettingsPage(Studio *studio, MainWindow *window, QWidget *parent)
 	m_startChannels = start.audio.channelSetup;
 	m_startBrowserHw = m_studio->settings().browserHwAccel;
 	capFieldWidths();
-	for (const QString &id : {QStringLiteral("stream"), QStringLiteral("output"), QStringLiteral("video"),
-				  QStringLiteral("transitions")})
+	for (const QString &id : {QStringLiteral("stream"), QStringLiteral("output"), QStringLiteral("video")})
 		trackPending(id);
 	connect(m_sampleRate, &QComboBox::activated, this, &SettingsPage::updateSide);
 	connect(m_channels, &QComboBox::activated, this, &SettingsPage::updateSide);
@@ -318,10 +328,8 @@ void SettingsPage::updateSide()
 		    ? QStringLiteral("Not applied yet. Press Apply video settings; the preview resets briefly.")
 		    : QStringLiteral("Applied. The engine is running these settings."),
 	    active ? QStringLiteral("warn") : m_pending.contains(QStringLiteral("video")) ? QStringLiteral("accent") : QStringLiteral("ok"));
-	set(QStringLiteral("transitions"),
-	    m_pending.contains(QStringLiteral("transitions")) ? QStringLiteral("Not applied yet. Press Apply transition.")
-							       : QStringLiteral("Applied."),
-	    m_pending.contains(QStringLiteral("transitions")) ? QStringLiteral("accent") : QStringLiteral("ok"));
+	set(QStringLiteral("transitions"), QStringLiteral("Applied. Saved with the scene collection."),
+	    QStringLiteral("ok"));
 	const ProfileConfig &p = m_studio->settings().profile();
 	const bool audioRestart = p.audio.sampleRate != m_startSampleRate || p.audio.channelSetup != m_startChannels;
 	set(QStringLiteral("audio"),
@@ -1092,94 +1100,13 @@ void SettingsPage::buildVideo()
 void SettingsPage::buildTransitions()
 {
 	QVBoxLayout *lay = nullptr;
-	QWidget *content = addSection(QStringLiteral("transitions"), QStringLiteral("Transitions"),
-				      QStringLiteral("The transition used when you switch scenes. Applies immediately."),
-				      &lay);
-	QVBoxLayout *tLay = nullptr;
-	auto *tCard = card(content, QString(), QString(), &tLay);
-	auto *tf = form();
-	m_transition = new QComboBox(tCard);
-	m_transition->setAccessibleName(QStringLiteral("Transition type"));
-	for (const QString &id : m_studio->engine()->transitionTypes())
-		m_transition->addItem(transitionLabel(id), id);
-	m_transitionMs = new QSpinBox(tCard);
-	m_transitionMs->setRange(50, 10000);
-	m_transitionMs->setSingleStep(50);
-	m_transitionMs->setSuffix(QStringLiteral(" ms"));
-	m_transitionMs->setKeyboardTracking(false);
-	tf->addRow(formLabel(QStringLiteral("Type"), m_transition, tCard), m_transition);
-	tf->addRow(formLabel(QStringLiteral("Duration"), m_transitionMs, tCard), m_transitionMs);
-
-	m_directionBox = new QWidget(tCard);
-	auto *dirLay = new QHBoxLayout(m_directionBox);
-	dirLay->setContentsMargins(0, 0, 0, 0);
-	m_direction = new QComboBox(m_directionBox);
-	for (const char *d : {"left", "right", "up", "down"})
-		m_direction->addItem(QString::fromLatin1(d).replace(0, 1, QString::fromLatin1(d).left(1).toUpper()),
-				     QLatin1String(d));
-	dirLay->addWidget(m_direction);
-	tf->addRow(formLabel(QStringLiteral("Direction"), m_direction, tCard), m_directionBox);
-
-	m_stingerBox = new QWidget(tCard);
-	auto *stLay = new QHBoxLayout(m_stingerBox);
-	stLay->setContentsMargins(0, 0, 0, 0);
-	m_stingerPath = new QLineEdit(m_stingerBox);
-	m_stingerPath->setPlaceholderText(QStringLiteral("Video file with alpha (WebM VP9, MOV ProRes 4444) or a plain clip"));
-	auto *browse = button(QStringLiteral("Browse…"), QString(), m_stingerBox);
-	m_stingerPoint = new QSpinBox(m_stingerBox);
-	m_stingerPoint->setRange(0, 120000);
-	m_stingerPoint->setSuffix(QStringLiteral(" ms cut point"));
-	stLay->addWidget(m_stingerPath, 1);
-	stLay->addWidget(browse);
-	stLay->addWidget(m_stingerPoint);
-	tf->addRow(label(QStringLiteral("Stinger"), "Muted", tCard), m_stingerBox);
-	tLay->addLayout(tf);
-	auto *apply = button(QStringLiteral("Apply transition"), QStringLiteral("primary"), tCard);
-	tLay->addWidget(apply, 0, Qt::AlignRight);
-	lay->addWidget(tCard);
-	lay->addStretch(1);
-
-	auto updateVisibility = [this]() {
-		const QString t = m_transition->currentData().toString();
-		m_directionBox->setVisible(t == QLatin1String("swipe_transition") || t == QLatin1String("slide_transition"));
-		m_direction->parentWidget()->setVisible(m_directionBox->isVisible());
-		m_stingerBox->setVisible(t == QLatin1String("obs_stinger_transition"));
-		m_transitionMs->setEnabled(t != QLatin1String("cut_transition") &&
-					   t != QLatin1String("obs_stinger_transition"));
-	};
-	connect(m_transition, &QComboBox::currentIndexChanged, this, updateVisibility);
-	connect(browse, &QPushButton::clicked, this, [this]() {
-		const QString f = QFileDialog::getOpenFileName(this, QStringLiteral("Stinger video"), m_stingerPath->text(),
-							       QStringLiteral("Video (*.webm *.mov *.mp4 *.mkv)"));
-		if (!f.isEmpty())
-			m_stingerPath->setText(QDir::toNativeSeparators(f));
-	});
-	connect(apply, &QPushButton::clicked, this, [this]() {
-		ProfileConfig p = m_studio->settings().profile();
-		p.transition.type = m_transition->currentData().toString();
-		p.transition.durationMs = m_transitionMs->value();
-		QJsonObject s;
-		if (p.transition.type == QLatin1String("swipe_transition") ||
-		    p.transition.type == QLatin1String("slide_transition"))
-			s.insert(QStringLiteral("direction"), m_direction->currentData().toString());
-		if (p.transition.type == QLatin1String("obs_stinger_transition")) {
-			const QString path = QDir::fromNativeSeparators(m_stingerPath->text().trimmed());
-			if (path.isEmpty() || !QFileInfo::exists(path)) {
-				showError(this, QStringLiteral("Stinger"), QStringLiteral("Choose an existing video file."));
-				return;
-			}
-			s.insert(QStringLiteral("path"), QDir::toNativeSeparators(path));
-			s.insert(QStringLiteral("tp_type"), 0);
-			s.insert(QStringLiteral("transition_point"), m_stingerPoint->value());
-		}
-		p.transition.settingsJson =
-			s.isEmpty() ? QString() : QString::fromUtf8(QJsonDocument(s).toJson(QJsonDocument::Compact));
-		commitProfile(p);
-		setPending(QStringLiteral("transitions"), false);
-		emit m_studio->notify(QStringLiteral("info"),
-				      QStringLiteral("Transition set to %1.").arg(transitionLabel(p.transition.type)));
-	});
-	updateVisibility();
+	QWidget *content =
+		addSection(QStringLiteral("transitions"), QStringLiteral("Transitions"),
+			   QStringLiteral("Named transitions of the open scene collection, which one switches scenes, and "
+					  "per-scene overrides. Changes apply immediately."),
+			   &lay);
+	m_transitions = new TransitionsManager(m_studio, content);
+	lay->addWidget(m_transitions);
 }
 
 // --- Hotkeys ----------------------------------------------------------------
@@ -1205,8 +1132,11 @@ void SettingsPage::buildHotkeys()
 		hf->addRow(label(k.first, "Value", hCard), label(k.second, "Muted", hCard));
 	hLay->addLayout(hf);
 	lay->addWidget(hCard);
-	lay->addWidget(chip(QStringLiteral("Global and customisable hotkeys — Stage 3"), QStringLiteral("planned"), content),
-		       0, Qt::AlignLeft);
+	auto *hotkeysNote = label(QStringLiteral("These shortcuts are fixed and work while Spindle Studio is the active "
+						 "window. Changing them, and global hotkeys, are not available yet."),
+				  "Muted", content);
+	hotkeysNote->setWordWrap(true);
+	lay->addWidget(hotkeysNote);
 	lay->addStretch(1);
 }
 
@@ -1337,7 +1267,6 @@ void SettingsPage::loadFromProfile()
 		}
 	} done{this};
 	const ProfileConfig &p = m_studio->settings().profile();
-	const QSignalBlocker b1(m_transitionMs);
 	m_base->setCurrentText(QStringLiteral("%1x%2").arg(p.video.baseWidth).arg(p.video.baseHeight));
 	m_output->setCurrentText(QStringLiteral("%1x%2").arg(p.video.outputWidth).arg(p.video.outputHeight));
 	selectData(m_fps, QStringLiteral("%1/%2").arg(p.video.fpsNum).arg(p.video.fpsDen));
@@ -1393,12 +1322,6 @@ void SettingsPage::loadFromProfile()
 
 	selectData(m_sampleRate, int(p.audio.sampleRate));
 	selectData(m_channels, p.audio.channelSetup);
-	selectData(m_transition, p.transition.type);
-	m_transitionMs->setValue(p.transition.durationMs);
-	const QJsonObject ts = QJsonDocument::fromJson(p.transition.settingsJson.toUtf8()).object();
-	selectData(m_direction, ts.value(QStringLiteral("direction")).toString(QStringLiteral("left")));
-	m_stingerPath->setText(ts.value(QStringLiteral("path")).toString());
-	m_stingerPoint->setValue(ts.value(QStringLiteral("transition_point")).toInt(500));
 	{
 		const QSignalBlocker b3(m_lowImpact);
 		m_lowImpact->setChecked(m_studio->settings().workspace.lowImpactMode);
@@ -1452,7 +1375,8 @@ void SettingsPage::updateEncoderSummary()
 	const QString autoId = m_studio->engine()->resolveVideoEncoder(QString());
 	m_encoderSummary->setText(encoderSummary(m_studio->engine(), chosen, m_encoderJson,
 						 autoId.isEmpty() ? QStringLiteral("No encoder available")
-								  : QStringLiteral("Automatic uses %1").arg(autoId)));
+								  : QStringLiteral("Automatic uses %1")
+										    .arg(encoderName(m_studio->engine(), autoId))));
 	int overrides = m_encoderJson.isEmpty() ? 0 : QJsonDocument::fromJson(m_encoderJson.toUtf8()).object().size();
 	m_encoderReset->setEnabled(overrides > 0);
 	m_encoderOptions->setEnabled(!chosen.isEmpty() && !m_studio->engine()->outputsActive());

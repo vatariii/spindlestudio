@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "ui/twitch/ActivityPage.hpp"
+
+#include "events/TestEvents.hpp"
 #include "ui/twitch/ActivityFormat.hpp"
 
 #include "twitch/TwitchBroker.hpp"
@@ -226,9 +228,10 @@ ActivityPage::ActivityPage(twitch::TwitchBroker *broker, QWidget *parent) : QWid
 		const char *text;
 	} kinds[] = {{"follow", "Test follow"},
 		     {"sub", "Test subscription"},
+		     {"resub", "Test resubscription"},
+		     {"gift", "Test gifted subs"},
 		     {"cheer", "Test cheer"},
 		     {"raid", "Test raid"},
-		     {"chat", "Test chat message"},
 		     {"redemption", "Test channel points redemption"}};
 	for (const auto &k : kinds) {
 		QAction *action = menu->addAction(QString::fromLatin1(k.text));
@@ -288,6 +291,8 @@ ActivityPage::ActivityPage(twitch::TwitchBroker *broker, QWidget *parent) : QWid
 	connect(m_clearButton, &QPushButton::clicked, this, [this]() { m_broker->clearRecentActivity(); });
 	connect(m_openConnections, &QPushButton::clicked, this, &ActivityPage::openConnectionsRequested);
 	connect(m_broker, &twitch::TwitchBroker::activity, this, [this](const ActivityEvent &e) {
+		if (!twitch::listedInActivity(e))
+			return;
 		addRow(e);
 		refreshEmptyState();
 	});
@@ -394,36 +399,9 @@ void ActivityPage::refreshEmptyState()
 
 void ActivityPage::sendTestEvent(const QString &kind)
 {
-	ActivityEvent e;
-	const int n = int(QRandomGenerator::global()->bounded(100, 1000));
-	e.userLogin = QStringLiteral("test_viewer_%1").arg(n);
-	e.userName = QStringLiteral("Test_Viewer_%1").arg(n);
-	if (kind == QLatin1String("follow")) {
-		e.type = QStringLiteral("channel.follow");
-	} else if (kind == QLatin1String("sub")) {
-		e.type = QStringLiteral("channel.subscription.message");
-		e.detail = QStringLiteral("Tier 1");
-		e.amount = 3;
-		e.text = QStringLiteral("Three months already! (test message)");
-	} else if (kind == QLatin1String("cheer")) {
-		e.type = QStringLiteral("channel.cheer");
-		e.amount = 100;
-		e.text = QStringLiteral("Cheer100 This is a test cheer.");
-	} else if (kind == QLatin1String("raid")) {
-		e.type = QStringLiteral("channel.raid");
-		e.userLogin = QStringLiteral("test_raider_%1").arg(n);
-		e.userName = QStringLiteral("Test_Raider_%1").arg(n);
-		e.amount = 25;
-	} else if (kind == QLatin1String("chat")) {
-		e.type = QStringLiteral("channel.chat.message");
-		e.text = QStringLiteral("Hello from a test chat message.");
-	} else if (kind == QLatin1String("redemption")) {
-		e.type = QStringLiteral("channel.channel_points_custom_reward_redemption.add");
-		e.detail = QStringLiteral("Hydrate (test reward)");
-		e.amount = 500;
-	} else {
+	twitch::ActivityEvent e = events::makeTestEvent(kind);
+	if (e.type.isEmpty())
 		return;
-	}
 	m_broker->injectFakeEvent(e); // the broker marks it fake; rows show TEST
 }
 

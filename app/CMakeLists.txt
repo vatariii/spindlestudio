@@ -7,7 +7,7 @@
 cmake_minimum_required(VERSION 3.28...3.30)
 
 set(SPINDLE_STUDIO_VERSION_MAJOR 0)
-set(SPINDLE_STUDIO_VERSION_MINOR 2)
+set(SPINDLE_STUDIO_VERSION_MINOR 3)
 set(SPINDLE_STUDIO_VERSION_PATCH 0)
 set(SPINDLE_STUDIO_VERSION
     "${SPINDLE_STUDIO_VERSION_MAJOR}.${SPINDLE_STUDIO_VERSION_MINOR}.${SPINDLE_STUDIO_VERSION_PATCH}"
@@ -70,7 +70,7 @@ target_include_directories(
 target_link_libraries(
   spindle-studio
   PRIVATE OBS::libobs OBS::frontend-api OBS::properties-view Qt::Core Qt::Gui Qt::Widgets Qt::Svg Qt::Network FFmpeg::avcodec
-          FFmpeg::avformat FFmpeg::avutil FFmpeg::swscale dwmapi version advapi32 credui
+          FFmpeg::avformat FFmpeg::avutil FFmpeg::swscale dwmapi version advapi32 credui pdh iphlpapi
 )
 
 target_compile_definitions(

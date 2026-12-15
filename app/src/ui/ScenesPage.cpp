@@ -36,7 +36,7 @@ ScenesPage::ScenesPage(Studio *studio, QWidget *parent) : QScrollArea(parent), m
 	lay->addWidget(label(QStringLiteral("Scenes"), "PageTitle", content));
 	auto *intro = label(QStringLiteral("Scene collections are Spindle Studio's own files in %1. OBS Studio's "
 					   "collections are never modified; use Import to bring in copies.")
-				    .arg(QDir::toNativeSeparators(paths::collectionsDir())),
+				    .arg(paths::forDisplay(paths::collectionsDir())),
 			    "Muted", content);
 	intro->setWordWrap(true);
 	intro->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -192,11 +192,11 @@ void ScenesPage::refreshDetails()
 	for (const SceneInfo &s : scenes)
 		items += engine->sceneItems(s.uuid).size();
 	m_activeStats->setText(QStringLiteral("%1 scene(s) · %2 scene item(s)").arg(scenes.size()).arg(items));
-	m_activePath->setText(active.isEmpty() ? QString() : QDir::toNativeSeparators(m_studio->collectionPath(active)));
+	m_activePath->setText(active.isEmpty() ? QString() : paths::forDisplay(m_studio->collectionPath(active)));
 	m_missing->clear();
 	const QVector<MissingAsset> missing = engine->missingAssets();
 	for (const MissingAsset &m : missing)
-		m_missing->addItem(QStringLiteral("%1 — %2").arg(m.sourceName, QDir::toNativeSeparators(m.path)));
+		m_missing->addItem(QStringLiteral("%1 — %2").arg(m.sourceName, paths::forDisplay(m.path)));
 	m_missingTitle->setText(missing.isEmpty() ? QStringLiteral("Missing media: none")
 						  : QStringLiteral("Missing media (%1)").arg(missing.size()));
 	m_missing->setVisible(!missing.isEmpty());

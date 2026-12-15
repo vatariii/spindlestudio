@@ -156,13 +156,7 @@ private:
 	// Audio / transitions / workspace
 	QComboBox *m_sampleRate;
 	QComboBox *m_channels;
-	QComboBox *m_transition;
-	QSpinBox *m_transitionMs;
-	QLineEdit *m_stingerPath;
-	QSpinBox *m_stingerPoint;
-	QWidget *m_stingerBox;
-	QComboBox *m_direction;
-	QWidget *m_directionBox;
+	class TransitionsManager *m_transitions = nullptr;
 	QCheckBox *m_lowImpact;
 	QCheckBox *m_browserHw;
 	QVBoxLayout *m_connectionsLay = nullptr;

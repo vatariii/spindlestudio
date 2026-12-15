@@ -11,6 +11,7 @@ class QStackedWidget;
 class QToolButton;
 
 namespace spindle {
+class HealthMonitor;
 class Studio;
 }
 namespace spindle::music {
@@ -45,6 +46,7 @@ public:
 	BroadcastPage *broadcastPage() const { return m_broadcast; }
 	MusicPage *musicPage() const { return m_music; }
 	PerformanceStrip *performanceStrip() const { return m_strip; }
+	HealthMonitor *healthMonitor() const { return m_healthMonitor; }
 	OutputBar *outputBar() const { return m_output; }
 	SettingsPage *settingsPage() const { return m_settings; }
 	Sidebar *sidebar() const { return m_sidebar; }
@@ -71,6 +73,7 @@ private:
 	Sidebar *m_sidebar;
 	QStackedWidget *m_stack;
 	PerformanceStrip *m_strip;
+	HealthMonitor *m_healthMonitor = nullptr;
 	OutputBar *m_output;
 	BroadcastPage *m_broadcast;
 	ScenesPage *m_scenes;

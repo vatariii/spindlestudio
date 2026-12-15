@@ -9,6 +9,7 @@
 
 #include <QDateTime>
 #include <QEvent>
+#include <QFontMetricsF>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -20,6 +21,7 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <cmath>
 
 namespace spindle::ui {
 
@@ -114,7 +116,13 @@ void VerticalMeter::paintEvent(QPaintEvent *)
 	QPainter p(this);
 	p.fillRect(rect(), theme::bg1);
 	const int clipH = 6;
-	const QRectF bars(kScaleWidth, clipH + 3, width() - kScaleWidth, height() - clipH - 3 - 1);
+	QFont f = font();
+	f.setPointSizeF(7.5);
+	// Room below the bars for the lower half of the last label (-60), so it
+	// is not cut off at any display scale.
+	const double labelH = std::ceil(QFontMetricsF(f).height());
+	const QRectF bars(kScaleWidth, clipH + 3, width() - kScaleWidth,
+			  height() - clipH - 3 - 1 - std::ceil(labelH / 2.0));
 	const int channels = std::max(1, std::min(2, m_levels.channels > 0 ? m_levels.channels : 2));
 	const double gap = 2;
 	const double barW = (bars.width() - gap * (channels - 1)) / channels;
@@ -123,14 +131,12 @@ void VerticalMeter::paintEvent(QPaintEvent *)
 	const double yHot = y(-9.0f);
 
 	// Scale: ticks and labels in dBFS.
-	QFont f = font();
-	f.setPointSizeF(7.5);
 	p.setFont(f);
 	for (float t : kTicks) {
 		const double ty = y(t);
 		p.setPen(theme::text2);
 		const QString text = t == 0.0f ? QStringLiteral("0") : QString::number(int(t)).replace(QLatin1Char('-'), QChar(0x2212));
-		p.drawText(QRectF(0, ty - 6, kScaleWidth - 4, 12), Qt::AlignRight | Qt::AlignVCenter, text);
+		p.drawText(QRectF(0, ty - labelH / 2.0, kScaleWidth - 4, labelH), Qt::AlignRight | Qt::AlignVCenter, text);
 		p.setPen(QColor(255, 255, 255, 28));
 		p.drawLine(QPointF(bars.left(), ty), QPointF(bars.right(), ty));
 	}

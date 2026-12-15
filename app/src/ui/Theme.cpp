@@ -5,7 +5,10 @@
 #include <QFont>
 #include <QFontDatabase>
 #include <QPalette>
+#include <QProxyStyle>
 #include <QStyleFactory>
+
+#include <windows.h>
 
 namespace spindle::ui::theme {
 
@@ -14,6 +17,30 @@ QString hex(const QColor &c)
 {
 	return c.name(QColor::HexRgb);
 }
+
+// Fusion always underlines access keys ("&Frame rate"). Windows shows them
+// only when the "Underline access keys" accessibility setting is on, so
+// follow that setting; the keys themselves work either way.
+class StudioStyle final : public QProxyStyle {
+public:
+	explicit StudioStyle(QStyle *base) : QProxyStyle(base)
+	{
+		BOOL cues = FALSE;
+		if (SystemParametersInfoW(SPI_GETKEYBOARDCUES, 0, &cues, 0))
+			m_cues = cues != FALSE;
+	}
+
+	int styleHint(StyleHint hint, const QStyleOption *option, const QWidget *widget,
+		      QStyleHintReturn *returnData) const override
+	{
+		if (hint == SH_UnderlineShortcut)
+			return m_cues ? 1 : 0;
+		return QProxyStyle::styleHint(hint, option, widget, returnData);
+	}
+
+private:
+	bool m_cues = false;
+};
 } // namespace
 
 QString fontFamily()
@@ -64,7 +91,18 @@ QLabel#SectionTitle { font-size: 12pt; font-weight: 600; color: @text0; }
 QLabel#Hint, QLabel#Muted { color: @text2; font-size: 9.75pt; }
 QLabel#Value { color: @text0; }
 QLabel#Metric { color: @text1; }
+QLabel#TileValue { font-size: 15pt; font-weight: 600; color: @text0; }
+QLabel#TileValue[tone="warn"] { color: @warn; }
+QLabel#TileValue[tone="error"] { color: @rec; }
+QLabel#TileValue[tone="muted"] { color: @text2; font-size: 12pt; font-weight: 500; }
 QLabel#Brand { font-size: 11pt; font-weight: 600; color: @text0; }
+QLabel#NavHeading { color: @text2; font-size: 8.25pt; font-weight: 600; letter-spacing: 0.4px; }
+QLabel#NavHeading[collapsed="true"] { border-top: 1px solid @line; margin: 4px 12px 0 12px; }
+QListView#ChatList { background: transparent; border: none; padding: 4px 0; }
+QListView#ChatList::item { border: none; padding: 0; }
+QListView#ChatList::item:selected { background: transparent; }
+QFrame#ChatListFrame { background: @bg1; border: 1px solid @line; border-radius: 10px; }
+QPushButton#ChatNewMessages { border-radius: 14px; padding: 5px 14px; }
 QLabel[chip="true"] { border-radius: 9px; padding: 1px 8px; font-size: 9pt; border: 1px solid @line; color: @text1; background: @bg2; }
 QLabel[chip="true"][tone="accent"] { color: @lilac; border-color: #4b4466; background: #1f1d2b; }
 QLabel[tone="ok"] { color: @ok; }
@@ -89,21 +127,29 @@ QPushButton[variant="primary"]:focus { border: 2px solid @text0; }
 QPushButton[variant="primary"]:disabled { background: @bg3; color: @text2; border-color: @bg3; }
 QPushButton[variant="danger"] { color: @rec; border-color: #5c3039; }
 QPushButton[variant="danger"]:hover { background: #241519; }
+QPushButton[variant="danger"]:disabled { color: @text2; background: @bg1; border-color: @bg3; }
 QPushButton[variant="record"] { color: @text0; border: 1px solid #6e3442; background: #221419; font-weight: 600; padding: 7px 16px; }
 QPushButton[variant="record"]:hover { background: #2c1920; }
+QPushButton[variant="record"]:disabled { color: @text2; background: @bg1; border-color: @bg3; }
 QPushButton[variant="record"][state="active"] { background: @rec; color: @onRec; border-color: @rec; }
 QPushButton[variant="onair"] { background: @rec; color: @onRec; border: 1px solid @rec; font-weight: 600; }
 QPushButton[variant="onair"]:hover { background: #f38aa0; }
 QPushButton[variant="onair"]:focus { border: 2px solid @text0; }
+QPushButton[variant="onair"]:disabled { background: @bg3; color: @text2; border-color: @bg3; }
 QPushButton[variant="record"][state="pending"] { background: #2c1920; color: @text1; border-color: #6e3442; }
 QPushButton[variant="record"]:focus { border: 2px solid @lilac; }
 QPushButton[variant="ghost"] { background: transparent; border: 1px solid transparent; color: @text1; }
 QPushButton[variant="ghost"]:hover { background: @bg3; color: @text0; }
 QPushButton[variant="ghost"]:focus { border: 1px solid @lilac; }
+QPushButton[variant="ghost"]:disabled { background: transparent; color: @text2; }
 QPushButton#TransportButton { min-height: 24px; padding: 7px 16px; font-size: 10.5pt; }
 QPushButton[toggle="true"] { padding: 3px 8px; min-height: 20px; min-width: 22px; border-radius: 6px; color: @text2; font-size: 9.5pt; }
 QPushButton[toggle="true"]:checked { background: #2a2540; color: @lilac; border-color: #4b4466; font-weight: 600; }
 QPushButton[toggle="true"]:checked:hover { background: #312b4b; }
+QPushButton[toggle="true"]:disabled { color: @text2; background: @bg1; border-color: @bg3; }
+QPushButton[toggle="true"]:checked:disabled { color: @text2; background: #211e2e; border-color: @bg3; font-weight: 600; }
+QProgressBar#AlertProgress { background: @bg0; border: none; border-radius: 3px; }
+QProgressBar#AlertProgress::chunk { background: @lavender; border-radius: 3px; }
 
 QToolButton { background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 4px; color: @text1; }
 QToolButton:hover { background: @bg3; color: @text0; }
@@ -111,10 +157,19 @@ QToolButton:pressed { background: @bg4; }
 QToolButton:checked { background: @bg4; color: @text0; }
 QToolButton:focus { border: 1px solid @lilac; }
 QToolButton:disabled { color: #545262; }
+QToolButton::menu-indicator { image: none; width: 0px; }
+QToolButton[menuButton="true"] { background: @bg2; color: @text0; border: 1px solid @line; border-radius: 8px; padding: 6px 28px 6px 14px; min-height: 22px; }
+QToolButton[menuButton="true"]:hover { background: @bg3; }
+QToolButton[menuButton="true"]:pressed, QToolButton[menuButton="true"]:open { background: @bg4; }
+QToolButton[menuButton="true"]:focus { border: 1px solid @lilac; }
+QToolButton[menuButton="true"]:disabled { color: @text2; background: @bg1; border-color: @bg3; }
+QToolButton[menuButton="true"]::menu-indicator { image: url(:/res/images/chevron-down.svg); subcontrol-origin: padding; subcontrol-position: center right; right: 10px; width: 10px; height: 10px; }
 QToolButton#NavButton { text-align: left; padding: 8px 10px; border-radius: 8px; color: @text1; border-left: 3px solid transparent; }
 QToolButton#NavButton:hover { background: @bg3; color: @text0; }
 QToolButton#NavButton:checked { background: @bg3; color: @text0; border-left: 3px solid @lilac; }
-QToolButton#NavButton:focus { border: 1px solid @lilac; border-left: 3px solid @lilac; }
+QToolButton#NavButton:focus { border: none; border-left: 3px solid transparent; }
+QToolButton#NavButton:checked:focus { border: none; border-left: 3px solid @lilac; }
+QToolButton#NavButton[kbdFocus="true"] { border: 1px solid @lilac; border-left: 3px solid @lilac; }
 
 QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QPlainTextEdit, QTextEdit {
   background: @bg2; color: @text0; border: 1px solid @line; border-radius: 6px; padding: 4px 8px; selection-background-color: @bg4; min-height: 20px; }
@@ -204,7 +259,7 @@ QDialogButtonBox QPushButton { min-width: 72px; }
 
 void apply(QApplication &app)
 {
-	app.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
+	app.setStyle(new StudioStyle(QStyleFactory::create(QStringLiteral("Fusion"))));
 
 	QPalette p;
 	p.setColor(QPalette::Window, bg0);

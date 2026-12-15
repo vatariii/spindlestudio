@@ -133,9 +133,9 @@ TwitchAccountPanel::TwitchAccountPanel(twitch::TwitchBroker *broker, QWidget *pa
 	titleRow->addWidget(m_stateChip);
 	lay->addLayout(titleRow);
 	lay->addWidget(plainLabel(QStringLiteral("Connect your Twitch account to see chat, follows, subscriptions, cheers, "
-						 "raids and channel point redemptions on the Activity page, and to fetch "
-						 "your stream key. You approve access on twitch.tv: Spindle Studio never "
-						 "sees your Twitch password and only asks to read."),
+						 "raids and channel point redemptions in Chat, Activity, Alerts and "
+						 "Automation, and to fetch your stream key. You approve access on "
+						 "twitch.tv: Spindle Studio never sees your Twitch password."),
 				  "Muted", this));
 
 	// --- Twitch application ------------------------------------------------
@@ -167,22 +167,55 @@ TwitchAccountPanel::TwitchAccountPanel(twitch::TwitchBroker *broker, QWidget *pa
 	// --- Features / scopes -------------------------------------------------
 	QVBoxLayout *featLay = nullptr;
 	auto *featSection = section(this, &featLay);
-	featLay->addWidget(label(QStringLiteral("What Spindle Studio may read"), "PanelTitle", featSection));
+	featLay->addWidget(label(QStringLiteral("Permissions"), "PanelTitle", featSection));
+	featLay->addWidget(plainLabel(QStringLiteral("Reading is on by default. Sending chat, moderating and managing "
+						     "rewards stay off until you turn them on, and each of those "
+						     "actions still asks you before anything is sent to Twitch."),
+				      "Hint", featSection));
 	for (const twitch::FeatureGroup &g : twitch::featureGroups()) {
-		auto *box = new QCheckBox(g.title, featSection);
-		box->setChecked(g.defaultOn);
-		box->setAccessibleName(QStringLiteral("Allow %1").arg(g.title));
-		box->setToolTip(QStringLiteral("Twitch permission: %1").arg(g.scopes.join(QStringLiteral(", "))));
-		featLay->addWidget(box);
+		GroupRow row;
+		row.key = g.key;
+		row.write = g.write;
+		auto *head = new QHBoxLayout;
+		head->setSpacing(8);
+		row.box = new QCheckBox(g.title, featSection);
+		row.box->setChecked(g.defaultOn);
+		row.box->setAccessibleName(QStringLiteral("Allow %1").arg(g.title));
+		row.box->setToolTip(QStringLiteral("Twitch permission: %1").arg(g.scopes.join(QStringLiteral(", "))));
+		head->addWidget(row.box);
+		if (g.write) {
+			auto *w = chip(QStringLiteral("Changes Twitch"), QStringLiteral("warn"), featSection);
+			w->setToolTip(QStringLiteral("This permission lets Spindle Studio change something on Twitch when you "
+						     "ask it to."));
+			head->addWidget(w);
+		}
+		head->addStretch(1);
+		row.status = label(QString(), "Hint", featSection);
+		row.status->setTextFormat(Qt::PlainText);
+		head->addWidget(row.status);
+		featLay->addLayout(head);
 		auto *desc = plainLabel(g.description, "Hint", featSection);
 		desc->setContentsMargins(26, 0, 0, 4);
 		featLay->addWidget(desc);
-		m_groups.append({g.key, box});
+		connect(row.box, &QCheckBox::toggled, this, [this, key = g.key](bool on) {
+			// Managing rewards includes reading them.
+			if (on && key == QLatin1String("rewards"))
+				for (const GroupRow &r : m_groups)
+					if (r.key == QLatin1String("redemptions"))
+						r.box->setChecked(true);
+			refreshPermissions();
+		});
+		m_groups.append(row);
 	}
-	featLay->addWidget(plainLabel(QStringLiteral("Raids and going live or offline need no permission. Spindle Studio "
-						     "never asks to post, moderate or change your channel. To change "
-						     "these choices later, sign out and sign in again."),
-				      "Hint", featSection));
+	auto *permRow = new QHBoxLayout;
+	m_permissionsHint = plainLabel(QStringLiteral("Raids and going live or offline need no permission."), "Hint",
+				       featSection);
+	permRow->addWidget(m_permissionsHint, 1);
+	m_updatePermissions = button(QStringLiteral("Update permissions…"), QString(), featSection);
+	m_updatePermissions->setToolTip(QStringLiteral("Signs in again for exactly the checked permissions. Your current "
+						       "sign-in keeps working until you approve on Twitch."));
+	permRow->addWidget(m_updatePermissions, 0, Qt::AlignTop);
+	featLay->addLayout(permRow);
 	lay->addWidget(featSection);
 	lay->addWidget(divider(this));
 
@@ -302,6 +335,66 @@ TwitchAccountPanel::TwitchAccountPanel(twitch::TwitchBroker *broker, QWidget *pa
 	}
 	lay->addWidget(m_connectedView);
 
+	// --- Bot account -------------------------------------------------------
+	lay->addWidget(divider(this));
+	{
+		auto *head = new QHBoxLayout;
+		head->addWidget(label(QStringLiteral("Bot account (optional)"), "PanelTitle", this));
+		head->addStretch(1);
+		m_botChip = chip(QString(), QString(), this);
+		head->addWidget(m_botChip);
+		lay->addLayout(head);
+		lay->addWidget(plainLabel(QStringLiteral("A second Twitch account that sends the bot's replies, so they "
+							 "are not posted as you. It only gets permission to send chat, and "
+							 "nothing is sent until you arm the bot in Automation. Sign in with "
+							 "the bot account on twitch.tv, not your own."),
+					  "Hint", this));
+		m_botText = plainLabel(QString(), "Muted", this);
+		lay->addWidget(m_botText);
+		m_botCode = label(QString(), "Value", this);
+		m_botCode->setTextFormat(Qt::PlainText);
+		m_botCode->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+		m_botCode->setAccessibleName(QStringLiteral("Bot sign-in code"));
+		m_botCode->setStyleSheet(QStringLiteral("QLabel { font-size: 18pt; font-weight: 600; color: %1; }")
+						 .arg(theme::lilac.name(QColor::HexRgb)));
+		lay->addWidget(m_botCode);
+		auto *row = new QHBoxLayout;
+		m_botSignIn = button(QStringLiteral("Sign in bot account"), QString(), this);
+		m_botOpen = button(QStringLiteral("Open activation page"), QStringLiteral("primary"), this);
+		m_botCancel = button(QStringLiteral("Cancel"), QString(), this);
+		m_botSignOut = button(QStringLiteral("Sign out bot"), QStringLiteral("danger"), this);
+		row->addWidget(m_botSignIn);
+		row->addWidget(m_botOpen);
+		row->addStretch(1);
+		row->addWidget(m_botCancel);
+		row->addWidget(m_botSignOut);
+		lay->addLayout(row);
+		connect(m_botSignIn, &QPushButton::clicked, this, [this]() {
+			if (m_broker->state() != ConnectionState::Connected) {
+				showError(this, QStringLiteral("Sign in first"),
+					  QStringLiteral("Sign in with your own account before adding a bot account."));
+				return;
+			}
+			m_broker->botSignIn();
+		});
+		connect(m_botOpen, &QPushButton::clicked, this, [this]() {
+			const QUrl url(m_broker->botAuth()->verificationUri());
+			if (url.isValid() && url.scheme().toLower() == QLatin1String("https"))
+				QDesktopServices::openUrl(url);
+		});
+		connect(m_botCancel, &QPushButton::clicked, this, [this]() { m_broker->botCancelSignIn(); });
+		connect(m_botSignOut, &QPushButton::clicked, this, [this]() {
+			if (confirm(this, QStringLiteral("Sign out the bot account?"),
+				    QStringLiteral("The bot's access is revoked and removed from the Windows Credential "
+						   "Manager. Bot replies stop until it signs in again."),
+				    QStringLiteral("Sign out bot"), true))
+				m_broker->botSignOut();
+		});
+		connect(m_broker, &twitch::TwitchBroker::botStateChanged, this, [this]() { refreshBot(); });
+		connect(m_broker, &twitch::TwitchBroker::botDeviceCode, this, [this]() { refreshBot(); });
+		connect(m_broker, &twitch::TwitchBroker::botIdentityChanged, this, [this]() { refreshBot(); });
+	}
+
 	m_countdownTimer.setInterval(1000);
 	connect(&m_countdownTimer, &QTimer::timeout, this, &TwitchAccountPanel::updateCountdown);
 
@@ -329,6 +422,7 @@ TwitchAccountPanel::TwitchAccountPanel(twitch::TwitchBroker *broker, QWidget *pa
 		m_broker->fetchStreamKeyToStore();
 	});
 	connect(m_signOut, &QPushButton::clicked, this, &TwitchAccountPanel::confirmSignOut);
+	connect(m_updatePermissions, &QPushButton::clicked, this, &TwitchAccountPanel::updatePermissions);
 
 	connect(m_broker, &twitch::TwitchBroker::stateChanged, this, [this]() { refresh(); });
 	connect(m_broker, &twitch::TwitchBroker::deviceCode, this, [this]() { refresh(); });
@@ -366,16 +460,16 @@ TwitchAccountPanel::TwitchAccountPanel(twitch::TwitchBroker *broker, QWidget *pa
 QStringList TwitchAccountPanel::selectedGroups() const
 {
 	QStringList keys;
-	for (const auto &g : m_groups)
-		if (g.second->isChecked())
-			keys << g.first;
+	for (const GroupRow &g : m_groups)
+		if (g.box->isChecked())
+			keys << g.key;
 	return keys;
 }
 
 void TwitchAccountPanel::setSelectedGroups(const QStringList &groupKeys)
 {
-	for (const auto &g : m_groups)
-		g.second->setChecked(groupKeys.contains(g.first));
+	for (const GroupRow &g : m_groups)
+		g.box->setChecked(groupKeys.contains(g.key));
 }
 
 bool TwitchAccountPanel::saveClientIdFromField(QString *error)
@@ -485,10 +579,11 @@ void TwitchAccountPanel::refresh()
 			    s == ConnectionState::AwaitingUser || s == ConnectionState::Authorizing || validated;
 	m_clientId->setReadOnly(locked);
 	m_saveClientId->setEnabled(!locked && m_clientId->text().trimmed() != m_broker->clientId());
-	for (const auto &g : m_groups)
-		g.second->setEnabled(!locked);
+	const bool flowRunning = s == ConnectionState::AwaitingUser || s == ConnectionState::Authorizing;
+	for (const GroupRow &g : m_groups)
+		g.box->setEnabled(!flowRunning);
 	if (locked)
-		m_clientIdHint->setText(QStringLiteral("Sign out to change the Client ID or the permissions."));
+		m_clientIdHint->setText(QStringLiteral("Sign out to change the Client ID."));
 	else if (m_clientIdHint->text().startsWith(QLatin1String("Sign out")))
 		m_clientIdHint->clear();
 
@@ -538,6 +633,92 @@ void TwitchAccountPanel::refresh()
 
 	if (showConnected)
 		refreshIdentity();
+	refreshPermissions();
+	refreshBot();
+}
+
+void TwitchAccountPanel::refreshPermissions()
+{
+	const bool signedIn = m_broker->auth()->isValidated() && m_broker->auth()->hasToken();
+	const QStringList granted = signedIn ? m_broker->grantedGroups() : QStringList();
+	for (const GroupRow &g : m_groups) {
+		if (!signedIn) {
+			g.status->clear();
+			continue;
+		}
+		const bool has = granted.contains(g.key);
+		g.status->setText(has ? QStringLiteral("Granted") : QStringLiteral("Not granted"));
+		setTone(g.status, has ? QStringLiteral("ok") : QString());
+	}
+	const QStringList wanted = selectedGroups();
+	QStringList a = wanted, b = granted;
+	std::sort(a.begin(), a.end());
+	std::sort(b.begin(), b.end());
+	const bool differs = signedIn && a != b;
+	m_updatePermissions->setVisible(signedIn);
+	m_updatePermissions->setEnabled(differs && m_broker->state() == ConnectionState::Connected);
+	m_permissionsHint->setText(differs ? QStringLiteral("Your choices differ from what Twitch granted. Update to "
+							    "approve the new set on twitch.tv.")
+					   : QStringLiteral("Raids and going live or offline need no permission."));
+}
+
+void TwitchAccountPanel::updatePermissions()
+{
+	const QStringList granted = m_broker->grantedGroups();
+	const QStringList wanted = selectedGroups();
+	QStringList added, removed;
+	for (const twitch::FeatureGroup &g : twitch::featureGroups()) {
+		if (wanted.contains(g.key) && !granted.contains(g.key))
+			added << (g.write ? QStringLiteral("%1 (changes Twitch when you ask)").arg(g.title) : g.title);
+		if (!wanted.contains(g.key) && granted.contains(g.key))
+			removed << g.title;
+	}
+	QString text;
+	if (!added.isEmpty())
+		text += QStringLiteral("Add: %1.\n").arg(added.join(QStringLiteral(", ")));
+	if (!removed.isEmpty())
+		text += QStringLiteral("Drop: %1.\n").arg(removed.join(QStringLiteral(", ")));
+	text += QStringLiteral("\nTwitch shows a new code to approve. Your current sign-in keeps working until you "
+			       "approve, and stays if you cancel.");
+	if (!confirm(this, QStringLiteral("Change Twitch permissions?"), text, QStringLiteral("Continue"), false))
+		return;
+	m_accountWarning->hide();
+	m_broker->signIn(wanted);
+}
+
+void TwitchAccountPanel::refreshBot()
+{
+	const ConnectionState s = m_broker->botState();
+	const twitch::TwitchIdentity bot = m_broker->botIdentity();
+	const bool ready = m_broker->botReady();
+	const bool awaiting = s == ConnectionState::AwaitingUser;
+	const bool busy = s == ConnectionState::Authorizing || s == ConnectionState::Refreshing;
+	m_botChip->setText(ready ? QStringLiteral("Ready") : awaiting ? QStringLiteral("Waiting for approval")
+						  : busy    ? QStringLiteral("Checking…")
+						  : s == ConnectionState::Error ? QStringLiteral("Problem")
+										: QStringLiteral("Not signed in"));
+	setTone(m_botChip, ready ? QStringLiteral("live") : s == ConnectionState::Error ? QStringLiteral("error")
+							: awaiting || busy ? QStringLiteral("accent")
+									   : QString());
+	QString text;
+	if (ready)
+		text = QStringLiteral("Signed in as %1 (@%2). It can send chat only.")
+			       .arg(bot.displayName.isEmpty() ? bot.login : bot.displayName, bot.login);
+	else if (awaiting)
+		text = QStringLiteral("On twitch.tv, sign in as the bot account and enter this code:");
+	else if (!m_broker->botStateDetail().isEmpty() && s != ConnectionState::SignedOut)
+		text = m_broker->botStateDetail();
+	else
+		text = QStringLiteral("No bot account. Automation replies can only be previewed until one signs in.");
+	m_botText->setText(text);
+	setTone(m_botText, s == ConnectionState::Error ? QStringLiteral("error") : QString());
+	m_botCode->setVisible(awaiting);
+	m_botCode->setText(awaiting ? m_broker->botAuth()->userCode() : QString());
+	m_botOpen->setVisible(awaiting);
+	m_botCancel->setVisible(awaiting || busy);
+	m_botSignIn->setVisible(!ready && !awaiting && !busy);
+	m_botSignIn->setEnabled(m_broker->state() == ConnectionState::Connected);
+	m_botSignOut->setVisible(ready || (m_broker->botAuth()->hasToken() && !awaiting));
 }
 
 void TwitchAccountPanel::refreshIdentity()
