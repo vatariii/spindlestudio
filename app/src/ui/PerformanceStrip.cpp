@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "ui/PerformanceStrip.hpp"
 
+#include "app/HealthMonitor.hpp"
 #include "app/Studio.hpp"
 #include "ui/Widgets.hpp"
 
@@ -11,7 +12,8 @@ namespace spindle::ui {
 
 using namespace engine;
 
-PerformanceStrip::PerformanceStrip(Studio *studio, QWidget *parent) : QFrame(parent), m_studio(studio)
+PerformanceStrip::PerformanceStrip(Studio *studio, HealthMonitor *monitor, QWidget *parent)
+	: QFrame(parent), m_studio(studio), m_monitor(monitor)
 {
 	setObjectName(QStringLiteral("StatusStrip"));
 	auto *lay = new QHBoxLayout(this);
@@ -36,17 +38,14 @@ PerformanceStrip::PerformanceStrip(Studio *studio, QWidget *parent) : QFrame(par
 	lay->addStretch(1);
 	m_canvas = metric(QStringLiteral("Base canvas → scaled output resolution"));
 
-	m_clock.start();
-	m_timer.setInterval(1000);
-	m_timer.setTimerType(Qt::CoarseTimer);
-	connect(&m_timer, &QTimer::timeout, this, &PerformanceStrip::refresh);
-	m_timer.start();
+	connect(m_monitor, &HealthMonitor::engineTicked, this, &PerformanceStrip::refresh);
+	connect(m_monitor, &HealthMonitor::hostSampled, this, &PerformanceStrip::refreshProcess);
 	refresh();
 }
 
-void PerformanceStrip::setLowImpact(bool on)
+const OverloadAnalyzer &PerformanceStrip::overload() const
 {
-	m_timer.setInterval(on ? 2000 : 1000);
+	return m_monitor->overload();
 }
 
 void PerformanceStrip::refresh()
@@ -74,8 +73,8 @@ void PerformanceStrip::refresh()
 	repolish(m_health);
 	m_health->setToolTip(engine->description());
 
-	const EngineStats s = engine->stats(m_studio->settings().profile().recording.directory);
-	if (s.targetFps <= 0) {
+	const EngineStats &s = m_monitor->engineStats();
+	if (!m_monitor->engineRunning()) {
 		for (QLabel *l : {m_fps, m_render, m_lagged, m_skipped, m_cpu, m_memory, m_disk, m_canvas})
 			l->setText(QStringLiteral("—"));
 		return;
@@ -96,25 +95,7 @@ void PerformanceStrip::refresh()
 	setTone(m_skipped, s.encodeSkipped > m_lastSkipped ? QStringLiteral("warn") : QString());
 	m_lastSkipped = s.encodeSkipped;
 
-	// Whole application: the main process plus its children (CEF helpers of
-	// browser sources run out of process and would otherwise be invisible).
-	const procstats::Totals pt = m_proc.sample();
-	const double cpu = pt.cpuPercent >= 0 ? pt.cpuPercent : s.cpuPercent;
-	const QString procs = pt.childCount > 0 ? QStringLiteral(" · %1 processes").arg(pt.processCount) : QString();
-	m_cpu->setText(cpu >= 0 ? QStringLiteral("CPU %1%%2").arg(cpu, 0, 'f', 1).arg(procs) : QStringLiteral("CPU —"));
-	const quint64 mem = pt.privateBytes ? pt.privateBytes : s.residentBytes;
-	m_memory->setText(mem ? QStringLiteral("Memory %1").arg(formatBytes(mem)) : QStringLiteral("Memory —"));
-	QStringList detail;
-	for (const procstats::ProcessInfo &p : pt.processes)
-		detail << QStringLiteral("%1 (%2): CPU %3 · %4 private")
-				  .arg(p.name)
-				  .arg(p.pid)
-				  .arg(p.cpuPercent >= 0 ? QStringLiteral("%1%").arg(p.cpuPercent, 0, 'f', 1) : QStringLiteral("—"))
-				  .arg(formatBytes(p.privateBytes));
-	const QString tip = detail.isEmpty() ? QString() : detail.join(QLatin1Char('\n'));
-	m_cpu->setToolTip(QStringLiteral("CPU used by Spindle Studio and the processes it started (share of all "
-					 "logical processors). GPU use is not measured.\n") + tip);
-	m_memory->setToolTip(QStringLiteral("Private memory of Spindle Studio and the processes it started.\n") + tip);
+	refreshProcess();
 	m_disk->setText(s.diskKnown ? QStringLiteral("Disk %1 free").arg(formatBytes(s.diskFreeBytes))
 				    : QStringLiteral("Disk —"));
 	setTone(m_disk, s.diskKnown && s.diskFreeBytes < 10ull * 1024 * 1024 * 1024 ? QStringLiteral("warn") : QString());
@@ -123,8 +104,39 @@ void PerformanceStrip::refresh()
 				  .arg(s.baseHeight)
 				  .arg(s.outputWidth)
 				  .arg(s.outputHeight));
-	diagnose(s);
+	showOverload();
 	fitCanvasLabel();
+}
+
+// Whole application: the main process plus its children (CEF helpers of
+// browser sources run out of process and would otherwise be invisible),
+// from the monitor's latest host sample. Until the first one arrives, the
+// main process figures libobs keeps are shown.
+void PerformanceStrip::refreshProcess()
+{
+	if (!m_monitor->engineRunning())
+		return;
+	const EngineStats &s = m_monitor->engineStats();
+	const procstats::Totals &pt = m_monitor->latestHost().app;
+	const bool have = m_monitor->hasHost();
+	const double cpu = have && pt.cpuPercent >= 0 ? pt.cpuPercent : s.cpuPercent;
+	const QString procs = have && pt.childCount > 0 ? QStringLiteral(" · %1 processes").arg(pt.processCount) : QString();
+	m_cpu->setText(cpu >= 0 ? QStringLiteral("CPU %1%%2").arg(cpu, 0, 'f', 1).arg(procs) : QStringLiteral("CPU —"));
+	const quint64 mem = have && pt.privateBytes ? pt.privateBytes : s.residentBytes;
+	m_memory->setText(mem ? QStringLiteral("Memory %1").arg(formatBytes(mem)) : QStringLiteral("Memory —"));
+	QStringList detail;
+	if (have)
+		for (const procstats::ProcessInfo &p : pt.processes)
+			detail << QStringLiteral("%1 (%2): CPU %3 · %4 private")
+					  .arg(p.name)
+					  .arg(p.pid)
+					  .arg(p.cpuPercent >= 0 ? QStringLiteral("%1%").arg(p.cpuPercent, 0, 'f', 1)
+								 : QStringLiteral("—"))
+					  .arg(formatBytes(p.privateBytes));
+	const QString tip = detail.isEmpty() ? QString() : detail.join(QLatin1Char('\n'));
+	m_cpu->setToolTip(QStringLiteral("CPU used by Spindle Studio and the processes it started (share of all "
+					 "logical processors). Insights has the history and the GPU engines.\n") + tip);
+	m_memory->setToolTip(QStringLiteral("Private memory of Spindle Studio and the processes it started.\n") + tip);
 }
 
 // The canvas label is the least important metric: it gives way when the
@@ -153,49 +165,10 @@ void PerformanceStrip::resizeEvent(QResizeEvent *event)
 	fitCanvasLabel();
 }
 
-void PerformanceStrip::diagnose(const EngineStats &s)
+void PerformanceStrip::showOverload()
 {
 	BroadcastEngine *engine = m_studio->engine();
-	const StreamStatus st = engine->streamingStatus();
-	const OutputStatus rec = engine->recordingStatus();
-	HealthSample h;
-	h.tMs = m_clock.elapsed();
-	h.targetFps = s.targetFps;
-	h.activeFps = s.activeFps;
-	h.avgRenderMs = s.avgRenderMs;
-	h.renderLagged = s.renderLagged;
-	h.renderTotal = s.renderTotal;
-	h.encodeSkipped = s.encodeSkipped;
-	h.encodeTotal = s.encodeTotal;
-	h.streaming = st.phase == StreamPhase::Connecting || st.phase == StreamPhase::Live ||
-		      st.phase == StreamPhase::Reconnecting;
-	h.streamLive = st.phase == StreamPhase::Live;
-	h.reconnecting = st.phase == StreamPhase::Reconnecting;
-	h.reconnectAttempts = st.reconnectAttempts;
-	h.streamDropped = st.droppedFrames;
-	h.streamTotal = st.totalFrames;
-	h.congestion = st.congestion;
-	h.recording = rec.phase == OutputPhase::Active;
-	h.recordDropped = rec.droppedFrames;
-	h.recordTotal = rec.totalFrames;
-	h.diskKnown = s.diskKnown;
-	h.diskFreeBytes = s.diskFreeBytes;
-	h.captureSources = s.captureSources;
-	h.captureStalled = s.captureStalled;
-	m_overload.add(h);
-
-	for (const OverloadEvent &ev : m_overload.takeEvents()) {
-		if (!ev.announce)
-			continue;
-		if (ev.kind == OverloadEvent::Kind::Recovered)
-			m_studio->notify(QStringLiteral("info"), QStringLiteral("Recovered: %1.").arg(ev.issue.title));
-		else
-			m_studio->notify(ev.issue.severity == OverloadSeverity::Critical ? QStringLiteral("error")
-											   : QStringLiteral("warn"),
-					 QStringLiteral("%1. %2").arg(ev.issue.title, ev.issue.evidence));
-	}
-
-	const QVector<OverloadIssue> issues = m_overload.active();
+	const QVector<OverloadIssue> issues = m_monitor->overload().active();
 	if (issues.isEmpty() || engine->health() != EngineHealth::Ready)
 		return;
 	const OverloadIssue &top = issues.first();

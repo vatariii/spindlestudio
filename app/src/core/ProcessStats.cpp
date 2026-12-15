@@ -20,12 +20,9 @@ quint64 fileTime100ns(const FILETIME &ft)
 
 } // namespace
 
-Totals Sampler::sample()
+void Sampler::scan()
 {
-	Totals t;
 	const quint32 self = GetCurrentProcessId();
-
-	// Snapshot of every process, then the descendants of this one.
 	struct Entry {
 		quint32 pid, parent;
 		QString name;
@@ -54,38 +51,87 @@ Totals Sampler::sample()
 		}
 	}
 
+	// Creation times are learned again on the first open after the scan, so
+	// a PID that was reused while it was out of the family is never confused
+	// with the process it used to name.
+	m_family.clear();
+	for (const Entry &e : all)
+		if (e.pid == self)
+			m_family.append({e.pid, e.parent, e.name, 0});
+	if (m_family.isEmpty())
+		m_family.append({self, 0, QStringLiteral("spindle-studio.exe"), 0});
+	for (const Entry &e : all)
+		if (e.pid != self && family.contains(e.pid))
+			m_family.append({e.pid, e.parent, e.name, 0});
+}
+
+Totals Sampler::sample()
+{
+	Totals t;
 	if (!m_clock.isValid())
 		m_clock.start();
 	const qint64 nowMs = m_clock.elapsed();
+
+	m_lastScanned = m_family.isEmpty() || m_lost || m_lastScanMs < 0 || nowMs - m_lastScanMs >= m_rescanMs;
+	if (m_lastScanned) {
+		scan();
+		m_lastScanMs = nowMs;
+		m_lost = false;
+	}
+
 	const qint64 wallMs = m_lastMs >= 0 ? nowMs - m_lastMs : 0;
 	SYSTEM_INFO si{};
 	GetSystemInfo(&si);
 	const double cpus = (std::max)(DWORD(1), si.dwNumberOfProcessors);
+	const quint32 self = GetCurrentProcessId();
 
 	QHash<quint32, Prev> next;
 	double cpuSum = 0.0;
-	bool cpuKnown = wallMs > 0;
-	auto add = [&](quint32 pid, quint32 parent, const QString &name) {
-		HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, FALSE, pid);
+	const bool cpuKnown = wallMs > 0;
+	for (Member &m : m_family) {
+		HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ | SYNCHRONIZE, FALSE, m.pid);
 		if (!h)
-			h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-		if (!h)
-			return;
+			h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, m.pid);
+		if (!h) {
+			if (m.pid != self)
+				m_lost = true; // gone, or no longer ours to read: rescan next time
+			continue;
+		}
+		bool running = true;
+		const DWORD wait = WaitForSingleObject(h, 0);
+		if (wait == WAIT_OBJECT_0) {
+			running = false;
+		} else if (wait == WAIT_FAILED) {
+			DWORD code = 0;
+			running = !GetExitCodeProcess(h, &code) || code == STILL_ACTIVE;
+		}
+		FILETIME c{}, e{}, k{}, u{};
+		const bool timesOk = GetProcessTimes(h, &c, &e, &k, &u) != FALSE;
+		const quint64 created = timesOk ? fileTime100ns(c) : 0;
+		if (!running || (m.created != 0 && created != 0 && created != m.created)) {
+			// Exited, or the PID now names a different process.
+			CloseHandle(h);
+			if (m.pid != self)
+				m_lost = true;
+			continue;
+		}
+		if (m.created == 0)
+			m.created = created;
+
 		ProcessInfo p;
-		p.pid = pid;
-		p.parentPid = parent;
-		p.name = name;
+		p.pid = m.pid;
+		p.parentPid = m.parent;
+		p.name = m.name;
 		PROCESS_MEMORY_COUNTERS_EX mc{};
 		if (GetProcessMemoryInfo(h, reinterpret_cast<PROCESS_MEMORY_COUNTERS *>(&mc), sizeof(mc))) {
 			p.workingSetBytes = mc.WorkingSetSize;
 			p.privateBytes = mc.PrivateUsage;
 		}
-		FILETIME c{}, e{}, k{}, u{};
-		if (GetProcessTimes(h, &c, &e, &k, &u)) {
+		if (timesOk) {
 			const quint64 cpu = fileTime100ns(k) + fileTime100ns(u);
-			next.insert(pid, {cpu});
-			const auto it = m_prev.constFind(pid);
-			if (wallMs > 0 && it != m_prev.constEnd() && cpu >= it->cpu100ns) {
+			next.insert(m.pid, {cpu, created});
+			const auto it = m_prev.constFind(m.pid);
+			if (cpuKnown && it != m_prev.constEnd() && it->created == created && cpu >= it->cpu100ns) {
 				p.cpuPercent = double(cpu - it->cpu100ns) / 10000.0 / double(wallMs) * 100.0 / cpus;
 				cpuSum += p.cpuPercent;
 			}
@@ -94,14 +140,7 @@ Totals Sampler::sample()
 		t.workingSetBytes += p.workingSetBytes;
 		t.privateBytes += p.privateBytes;
 		t.processes.append(p);
-	};
-
-	for (const Entry &e : all)
-		if (e.pid == self)
-			add(e.pid, e.parent, e.name);
-	for (const Entry &e : all)
-		if (e.pid != self && family.contains(e.pid))
-			add(e.pid, e.parent, e.name);
+	}
 
 	m_prev = next;
 	m_lastMs = nowMs;

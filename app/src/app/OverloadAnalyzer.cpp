@@ -11,6 +11,7 @@ constexpr double kWarnFraction = 0.01;     // 1 % of frames
 constexpr double kCriticalFraction = 0.05; // 5 % of frames
 constexpr double kOffFraction = 0.005;     // recovered below 0.5 %
 constexpr uint32_t kMinFrames = 30;
+constexpr int kRecurringIntervals = 2; // render/encode lateness must recur to be raised
 constexpr uint64_t kGiB = 1024ull * 1024ull * 1024ull;
 
 QString pct(double f)
@@ -116,6 +117,17 @@ OverloadAnalyzer::Reading OverloadAnalyzer::evaluate(OverloadCause cause) const
 	const QString span = QString::number(seconds, 'f', 0);
 	const bool engineWarm = b.tMs - m_engineStart >= m_tuning.warmupMs;
 
+	// Sample intervals in the window in which a counter grew. A single
+	// hitch (a game loading, a dialog opening) lands in one interval and
+	// is not "can't keep up"; lateness that recurs is. The counters, the
+	// status bar and Insights still show every late frame.
+	const auto intervalsWith = [this](uint32_t HealthSample::*counter) {
+		int n = 0;
+		for (int i = 1; i < m_window.size(); ++i)
+			n += m_window[i].*counter > m_window[i - 1].*counter;
+		return n;
+	};
+
 	switch (cause) {
 	case OverloadCause::Render: {
 		const uint32_t total = b.renderTotal - a.renderTotal;
@@ -123,7 +135,8 @@ OverloadAnalyzer::Reading OverloadAnalyzer::evaluate(OverloadCause cause) const
 		if (!engineWarm || total < kMinFrames)
 			return r;
 		const double f = double(late) / double(total);
-		r.level = levelFor(f);
+		r.level = intervalsWith(&HealthSample::renderLagged) >= kRecurringIntervals ? levelFor(f)
+											      : OverloadSeverity::None;
 		r.aboveOff = f >= kOffFraction;
 		const double budget = b.targetFps > 0 ? 1000.0 / b.targetFps : 0.0;
 		r.evidence = QStringLiteral("%1 of %2 frames were rendered late in the last %3 s (%4). Average render "
@@ -142,7 +155,8 @@ OverloadAnalyzer::Reading OverloadAnalyzer::evaluate(OverloadCause cause) const
 		if (!engineWarm || total < kMinFrames)
 			return r;
 		const double f = double(skipped) / double(total);
-		r.level = levelFor(f);
+		r.level = intervalsWith(&HealthSample::encodeSkipped) >= kRecurringIntervals ? levelFor(f)
+											       : OverloadSeverity::None;
 		r.aboveOff = f >= kOffFraction;
 		r.evidence = QStringLiteral("The encoder skipped %1 of %2 frames in the last %3 s (%4).")
 				     .arg(skipped)
@@ -218,9 +232,11 @@ OverloadAnalyzer::Reading OverloadAnalyzer::evaluate(OverloadCause cause) const
 	case OverloadCause::Unknown: {
 		if (!engineWarm || b.targetFps <= 0)
 			return r;
-		// Only when nothing else explains a low frame rate.
+		// Only when nothing else explains a low frame rate: neither a raised
+		// cause nor counters that show lateness not yet raised (it must
+		// recur first, see intervalsWith).
 		for (OverloadCause other : {OverloadCause::Render, OverloadCause::Encode, OverloadCause::Capture})
-			if (m_states[size_t(other)].active)
+			if (m_states[size_t(other)].active || evaluate(other).aboveOff)
 				return r;
 		const double ratio = b.activeFps / b.targetFps;
 		r.level = ratio < 0.9 ? OverloadSeverity::Warning : OverloadSeverity::None;
