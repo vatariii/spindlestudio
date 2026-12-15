@@ -128,7 +128,19 @@ as they change:
   compared, and requests that were in flight are reported as uncertain.
 - `contentPolicy`: `allow`, `clean` (prefer clean versions) or `block`
   (refuse explicit songs).
+- `contentPolicySupported` (optional, default `true`): `false` when the owner
+  has no explicit-content setting. Studio then shows no control for it, and
+  `content.setPolicy` is answered `unavailable`.
 - `limits`: 0 means no limit.
+- `limitRanges` (optional): `{"perUser":[min,max],"queueMax":[min,max]}`, the
+  values the owner accepts. Without it, 0–50 and 0–200 with 0 meaning no
+  limit. When a minimum is 1 or more there is no "no limit".
+- `itemsTruncated` (optional): the owner left items out to keep the message
+  under 64 KiB.
+- Item `streamer` (optional): the streamer's own request.
+- Item `notSent` (optional, `needs_look` only): the owner set the request
+  aside before anything reached the player. There is nothing to re-check or
+  resolve; it can be removed.
 - Item `state`:
 
 | State | Shown as | Meaning |
@@ -166,12 +178,12 @@ by recent finished items.
 | `queue.snapshot` | — | Always allowed; no lease needed. |
 | `request.add` | `{title, artist, requester, explicit?}` | Spindle's normal admission rules: requests on, explicit policy, no duplicate active song, queue and per-viewer limits. Adds made from Studio are the streamer's own and post nothing to chat. |
 | `request.cancel` | `{id}` | Only while `queued` (not yet sent to the player). |
-| `request.remove` | `{id, acknowledgePlayer?}` | For `in_player` items, `acknowledgePlayer: true` is required. The song stays in the player's Play Next; removing it only takes it off Spindle's list. Refused while `placing` or `confirming`. |
+| `request.remove` | `{id, acknowledgePlayer?}` | For `in_player` items, `acknowledgePlayer: true` is required. The song stays in the player's Play Next; removing it only takes it off Spindle's list. Refused while `placing` or `confirming`. An owner may also refuse it for `uncertain` and `needs_look` items that may be in the player (Spindle does): resolve those instead. Set-aside items (`notSent`) can be removed. |
 | `request.markPlayed` | `{id}` | Only for `in_player`. |
-| `request.retry` | `{id}` | Only for `uncertain` / `needs_look`. A read-only re-check of the player; never a second add. |
-| `request.resolve` | `{id, outcome: "delivered" \| "not_delivered"}` | Only for `uncertain` / `needs_look`. The streamer's own answer after looking at the player; Spindle does not touch the player. |
+| `request.retry` | `{id}` | Only for a request that may already be in the player: `confirming`, `uncertain`, or `needs_look` without `notSent`. A read-only re-check of the player; never a second add. |
+| `request.resolve` | `{id, outcome: "delivered" \| "not_delivered"}` | Only for `uncertain` / `needs_look` without `notSent`. The streamer's own answer after looking at the player; Spindle does not touch the player. Spindle has no "delivered" state: either answer takes the request off its list and is recorded. |
 | `requests.setEnabled` | `{enabled}` | Same effect as the chat command that opens or closes requests. |
-| `limits.set` | `{perUser 0–50, queueMax 0–200}` | Out of range → `rejected`. |
+| `limits.set` | `{perUser, queueMax}` | Within `limitRanges` (default 0–50 and 0–200). Out of range → `rejected`. Spindle: 1–15 and 1–200. |
 | `content.setPolicy` | `{policy: allow \| clean \| block}` | |
 
 **Not offered**, on purpose: skipping, reordering, sending an uncertain add

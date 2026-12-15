@@ -135,6 +135,7 @@ private:
 	QPushButton *m_limits = nullptr;
 	QComboBox *m_policy = nullptr;
 	QPushButton *m_addRequest = nullptr;
+	QWidget *m_controlBox = nullptr; // the rows above; shown only with a live snapshot
 	QLabel *m_lastResult = nullptr;
 	QLabel *m_queueSource = nullptr;
 

@@ -593,7 +593,9 @@ void MusicPage::refreshQueue()
 			m_runChip->setText(running ? QStringLiteral("Spindle running") : QStringLiteral("Spindle not running"));
 			setTone(m_runChip, running ? QStringLiteral("live") : QString());
 		}
-		m_runChip->setVisible(checked);
+		// The run check is about the Spindle app on this PC; a test copy on a
+		// test pipe is not that app, so the chip would only contradict it.
+		m_runChip->setVisible(checked && m_control->isProductionPipe());
 		clearLayout(m_queueListLay);
 		clearLayout(m_recentLay);
 		m_queueStatus->hide();
@@ -626,15 +628,22 @@ void MusicPage::refreshQueue()
 		if (active == 0)
 			m_queueListLay->addWidget(label(QStringLiteral("The queue is empty."), "Muted", m_queueList));
 		m_recentBox->setVisible(recent > 0);
-		m_queueCounts->setText(QStringLiteral("%1 in the queue · requests %2")
+		m_queueCounts->setText(QStringLiteral("%1 in the queue · requests %2%3")
 					       .arg(active)
-					       .arg(cs.requestsEnabled ? QStringLiteral("on") : QStringLiteral("off")));
+					       .arg(cs.requestsEnabled ? QStringLiteral("on") : QStringLiteral("off"))
+					       .arg(cs.itemsTruncated ? QStringLiteral(" · Spindle sent only part of a very long list")
+								      : QString()));
 		m_queueCounts->show();
-		m_queueSource->setText(m_control->isProductionPipe()
-					       ? QStringLiteral("From Spindle's control interface, revision %1.").arg(cs.revision)
-					       : QStringLiteral("From the QA test owner (not Spindle), revision %1. Songs and "
-								"requesters are invented.")
-							 .arg(cs.revision));
+		m_queueSource->setText(
+			m_control->isProductionPipe()
+				? QStringLiteral("From Spindle's control interface, revision %1.").arg(cs.revision)
+			: m_control->isSpindleTestPipe()
+				? QStringLiteral("From a test copy of Spindle (temporary database), revision %1. Songs and "
+						 "requesters are invented.")
+					  .arg(cs.revision)
+				: QStringLiteral("From the QA test owner (not Spindle), revision %1. Songs and "
+						 "requesters are invented.")
+					  .arg(cs.revision));
 		m_queueUpdated->setText(QStringLiteral("Updated by Spindle as it changes · released while this page is "
 						       "hidden"));
 		m_queueUpdated->show();
@@ -657,7 +666,9 @@ void MusicPage::refreshQueue()
 
 	m_runChip->setText(s.spindleRunning ? QStringLiteral("Spindle running") : QStringLiteral("Spindle not running"));
 	setTone(m_runChip, s.spindleRunning ? QStringLiteral("live") : QString());
-	m_runChip->setVisible(!notYet);
+	// As above: beside a test copy's connection state the chip would only
+	// contradict it.
+	m_runChip->setVisible(!notYet && (!m_control || m_control->isProductionPipe()));
 
 	QString dbText;
 	QString dbTone;
@@ -863,9 +874,16 @@ QWidget *MusicPage::buildCompanion(QWidget *parent)
 	m_companionDetail = wrapped(QString(), "Muted", c);
 	body->addWidget(m_companionDetail);
 
+	// The controls show Spindle's own values, so they appear only while a
+	// connection supplies them; otherwise the detail text says why not.
+	m_controlBox = new QWidget(c);
+	auto *controls = new QVBoxLayout(m_controlBox);
+	controls->setContentsMargins(0, 0, 0, 0);
+	controls->setSpacing(body->spacing());
 	auto *row = new QHBoxLayout;
 	row->setSpacing(8);
 	m_requestsToggle = button(QStringLiteral("Requests on"), QString(), c);
+	m_requestsToggle->setObjectName(QStringLiteral("SpindleRequestsToggle"));
 	m_requestsToggle->setCheckable(true);
 	m_requestsToggle->setProperty("toggle", true);
 	m_requestsToggle->setToolTip(QStringLiteral("Whether Spindle takes new song requests from chat"));
@@ -873,23 +891,27 @@ QWidget *MusicPage::buildCompanion(QWidget *parent)
 	// does not clip or shift (the toggle style's own min-width is smaller).
 	m_requestsToggle->setStyleSheet(QStringLiteral("QPushButton { min-width: 8em; }"));
 	m_policy = new QComboBox(c);
+	m_policy->setObjectName(QStringLiteral("SpindlePolicy"));
 	m_policy->setAccessibleName(QStringLiteral("Explicit songs"));
 	m_policy->addItem(QStringLiteral("Explicit allowed"), QStringLiteral("allow"));
 	m_policy->addItem(QStringLiteral("Clean versions only"), QStringLiteral("clean"));
 	m_policy->addItem(QStringLiteral("Block explicit"), QStringLiteral("block"));
 	m_limits = button(QStringLiteral("Limits…"), QStringLiteral("ghost"), c);
+	m_limits->setObjectName(QStringLiteral("SpindleLimits"));
 	row->addWidget(m_requestsToggle);
 	row->addWidget(m_policy);
 	row->addWidget(m_limits);
 	row->addStretch(1);
-	body->addLayout(row);
+	controls->addLayout(row);
 	m_addRequest = button(QStringLiteral("Add a song…"), QString(), c);
+	m_addRequest->setObjectName(QStringLiteral("SpindleAdd"));
 	m_addRequest->setIcon(icon(QStringLiteral("plus")));
 	m_addRequest->setToolTip(QStringLiteral("Ask Spindle to add a song as the broadcaster"));
 	auto *row2 = new QHBoxLayout;
 	row2->addWidget(m_addRequest);
 	row2->addStretch(1);
-	body->addLayout(row2);
+	controls->addLayout(row2);
+	body->addWidget(m_controlBox);
 	m_lastResult = wrapped(QString(), "Hint", c);
 	m_lastResult->hide();
 	body->addWidget(m_lastResult);
@@ -934,9 +956,10 @@ void MusicPage::refreshCompanion()
 	setTone(m_controlChip, tone);
 	QString detail;
 	if (!m_control || state == State::Unavailable || state == State::Off || state == State::Connecting)
-		detail = QStringLiteral("This Spindle does not offer a control interface yet, so the queue below is "
-					"read-only. Requests, limits and the queue are managed in Spindle. Control needs "
-					"Spindle's control extension (see docs/SPINDLE_CONTROL_PROTOCOL.md).");
+		detail = QStringLiteral("Spindle is not offering control right now, so the queue below is read-only and "
+					"requests are managed in Spindle. To manage them here, turn on \u201CLet Spindle "
+					"Studio manage requests\u201D in Spindle's Settings (a Spindle version with Studio "
+					"control is needed).");
 	else if (state == State::Refused)
 		detail = QStringLiteral("The control pipe was not opened: %1").arg(m_control->detail());
 	else if (state == State::ReadOnly)
@@ -947,6 +970,10 @@ void MusicPage::refreshCompanion()
 		detail = m_control->isProductionPipe()
 				 ? QStringLiteral("Spindle owns the queue and its chat commands; changes made here are "
 						  "requests to Spindle and show up once Spindle confirms them.")
+			 : m_control->isSpindleTestPipe()
+				 ? QStringLiteral("Connected to a test copy of Spindle: its own control server and request "
+						  "rules, with a temporary database and a stand-in song search. Nothing "
+						  "reaches chat or a music player.")
 				 : QStringLiteral("Connected to the QA test owner, not to Spindle. Nothing reaches chat or "
 						  "a music player.");
 	m_companionDetail->setText(detail);
@@ -965,17 +992,29 @@ void MusicPage::refreshCompanion()
 						.arg(cs.perUserLimit ? QString::number(cs.perUserLimit) : QStringLiteral("no limit"),
 						     cs.queueLimit ? QString::number(cs.queueLimit) : QStringLiteral("no limit"))
 				      : QString());
+	// An owner without an explicit-content setting gets no control for one.
+	m_policy->setVisible(!cs.valid || cs.contentPolicySupported);
 	for (QWidget *w : {static_cast<QWidget *>(m_requestsToggle), static_cast<QWidget *>(m_policy),
 			   static_cast<QWidget *>(m_limits), static_cast<QWidget *>(m_addRequest)}) {
 		w->setEnabled(can);
 		if (!can)
 			w->setToolTip(QStringLiteral("Available when Spindle's control interface is connected"));
 	}
+	// Values come only from a live connection (read-only included); a
+	// dropped or closed one would show stale or invented settings.
+	const bool live = cs.valid && (state == State::Connected || state == State::ReadOnly);
+	m_controlBox->setVisible(live);
+	// A "done" note belongs to the connection that answered it; warnings
+	// and failures stay until the next answer replaces them.
+	if (!live && m_lastResult->property("tone").toString() == QLatin1String("live"))
+		m_lastResult->hide();
 }
 
 QWidget *MusicPage::controlRow(const music::ControlItem &r, QWidget *parent)
 {
 	auto *row = new QFrame(parent);
+	row->setObjectName(QStringLiteral("SpindleControlRow"));
+	row->setProperty("requestId", r.id);
 	auto *h = new QHBoxLayout(row);
 	h->setContentsMargins(0, 4, 0, 4);
 	h->setSpacing(10);
@@ -1082,8 +1121,10 @@ void MusicPage::addRequest()
 	applyDarkTitleBar(&dialog);
 	auto *form = new QFormLayout(&dialog);
 	auto *title = new QLineEdit(&dialog);
+	title->setObjectName(QStringLiteral("AddSongTitle"));
 	title->setMaxLength(200);
 	auto *artist = new QLineEdit(&dialog);
+	artist->setObjectName(QStringLiteral("AddSongArtist"));
 	artist->setMaxLength(200);
 	form->addRow(QStringLiteral("Song"), title);
 	form->addRow(QStringLiteral("Artist"), artist);
@@ -1112,13 +1153,18 @@ void MusicPage::editLimits()
 	dialog.setWindowTitle(QStringLiteral("Request limits"));
 	applyDarkTitleBar(&dialog);
 	auto *form = new QFormLayout(&dialog);
+	// The ranges Spindle accepts; "No limit" only where 0 is one of them.
 	auto *perUser = new QSpinBox(&dialog);
-	perUser->setRange(0, 50);
-	perUser->setSpecialValueText(QStringLiteral("No limit"));
+	perUser->setObjectName(QStringLiteral("LimitsPerUser"));
+	perUser->setRange(cs.perUserMin, cs.perUserMax);
+	if (cs.perUserMin == 0)
+		perUser->setSpecialValueText(QStringLiteral("No limit"));
 	perUser->setValue(cs.perUserLimit);
 	auto *queueMax = new QSpinBox(&dialog);
-	queueMax->setRange(0, 200);
-	queueMax->setSpecialValueText(QStringLiteral("No limit"));
+	queueMax->setObjectName(QStringLiteral("LimitsQueue"));
+	queueMax->setRange(cs.queueMin, cs.queueMax);
+	if (cs.queueMin == 0)
+		queueMax->setSpecialValueText(QStringLiteral("No limit"));
 	queueMax->setValue(cs.queueLimit);
 	form->addRow(QStringLiteral("Songs per viewer"), perUser);
 	form->addRow(QStringLiteral("Songs in the queue"), queueMax);

@@ -65,7 +65,7 @@ QString ControlItem::stateLabel() const
 	if (state == QLatin1String("in_player"))
 		return QStringLiteral("In Play Next");
 	if (state == QLatin1String("needs_look"))
-		return QStringLiteral("Needs a look");
+		return notSent ? QStringLiteral("Set aside") : QStringLiteral("Needs a look");
 	if (state == QLatin1String("uncertain"))
 		return QStringLiteral("Not confirmed");
 	if (state == QLatin1String("played"))
@@ -87,6 +87,9 @@ QString ControlItem::stateDetail() const
 		return QStringLiteral("Spindle is checking that the player took it.");
 	if (state == QLatin1String("in_player"))
 		return QStringLiteral("Confirmed in the player's Play Next. Removing it here does not take it out of the player.");
+	if (state == QLatin1String("needs_look") && notSent)
+		return QStringLiteral("Spindle set it aside before sending it: it is not in the player. Send it again from "
+				      "Spindle's window, or remove it here.");
 	if (state == QLatin1String("needs_look"))
 		return QStringLiteral("Spindle could not tell whether the player took it. Check the player, then resolve it.");
 	if (state == QLatin1String("uncertain"))
@@ -99,19 +102,24 @@ bool ControlItem::canCancel() const
 	return state == QLatin1String("queued");
 }
 
+// Removing only takes a request off Spindle's list. A request that may or
+// may not be in the player is resolved instead, so the streamer says which.
 bool ControlItem::canRemove() const
 {
-	return active() && state != QLatin1String("placing") && state != QLatin1String("confirming");
+	return state == QLatin1String("queued") || state == QLatin1String("in_player") ||
+	       (state == QLatin1String("needs_look") && notSent);
 }
 
+// A read-only re-check, for a request that may already be in the player.
 bool ControlItem::canRetry() const
 {
-	return state == QLatin1String("uncertain") || state == QLatin1String("needs_look");
+	return state == QLatin1String("uncertain") || state == QLatin1String("confirming") ||
+	       (state == QLatin1String("needs_look") && !notSent);
 }
 
 bool ControlItem::canResolve() const
 {
-	return state == QLatin1String("needs_look") || state == QLatin1String("uncertain");
+	return state == QLatin1String("uncertain") || (state == QLatin1String("needs_look") && !notSent);
 }
 
 bool ControlItem::canMarkPlayed() const
@@ -132,7 +140,22 @@ ControlSnapshot ControlSnapshot::fromJson(const QJsonObject &o)
 	const QJsonObject limits = o.value(QStringLiteral("limits")).toObject();
 	s.perUserLimit = limits.value(QStringLiteral("perUser")).toInt();
 	s.queueLimit = limits.value(QStringLiteral("queueMax")).toInt();
+	const QJsonObject ranges = o.value(QStringLiteral("limitRanges")).toObject();
+	auto range = [&ranges](const QString &key, int *lo, int *hi) {
+		const QJsonArray r = ranges.value(key).toArray();
+		if (r.size() != 2 || !r.at(0).isDouble() || !r.at(1).isDouble())
+			return;
+		const int a = r.at(0).toInt(), b = r.at(1).toInt();
+		if (a >= 0 && b >= a && b <= 1000) {
+			*lo = a;
+			*hi = b;
+		}
+	};
+	range(QStringLiteral("perUser"), &s.perUserMin, &s.perUserMax);
+	range(QStringLiteral("queueMax"), &s.queueMin, &s.queueMax);
 	s.contentPolicy = o.value(QStringLiteral("contentPolicy")).toString(QStringLiteral("allow"));
+	s.contentPolicySupported = o.value(QStringLiteral("contentPolicySupported")).toBool(true);
+	s.itemsTruncated = o.value(QStringLiteral("itemsTruncated")).toBool();
 	s.provider = o.value(QStringLiteral("provider")).toString();
 	for (const QJsonValue &v : o.value(QStringLiteral("items")).toArray()) {
 		const QJsonObject i = v.toObject();
@@ -145,6 +168,8 @@ ControlSnapshot ControlSnapshot::fromJson(const QJsonObject &o)
 		item.state = i.value(QStringLiteral("state")).toString();
 		item.explicitContent = i.value(QStringLiteral("explicit")).toBool();
 		item.cleanVersion = i.value(QStringLiteral("clean")).toBool();
+		item.notSent = item.state == QLatin1String("needs_look") && i.value(QStringLiteral("notSent")).toBool();
+		item.streamer = i.value(QStringLiteral("streamer")).toBool();
 		item.createdAt = QDateTime::fromString(i.value(QStringLiteral("createdAt")).toString(), Qt::ISODate);
 		if (!item.id.isEmpty())
 			s.items.append(item);
@@ -208,6 +233,10 @@ void SpindleControl::setPipeName(const QString &name)
 	m_epoch.clear();
 	m_snapshot = ControlSnapshot();
 	m_backoffMs = 2000;
+	m_retry.stop();
+	// The state described the old pipe ("Reconnecting" to it, say): the new
+	// one starts from nothing.
+	setState(State::Off);
 	if (!m_viewers.isEmpty())
 		tryConnect();
 }
@@ -301,8 +330,9 @@ void SpindleControl::tryConnect()
 		if (error == QLocalSocket::ServerNotFoundError || error == QLocalSocket::ConnectionRefusedError) {
 			if (m_state != State::Lost)
 				setState(State::Unavailable,
-					 QStringLiteral("This Spindle does not offer a control interface. The queue is shown "
-							"read-only from Spindle's database."));
+					 QStringLiteral("Spindle is not offering control (it is closed, or Studio control is "
+							"off in Spindle's Settings). The queue is shown read-only from "
+							"Spindle's database."));
 			scheduleRetry();
 		} else if (error == QLocalSocket::PeerClosedError) {
 			// handled by disconnected()

@@ -2,6 +2,7 @@
 #include "music/SpindleQueue.hpp"
 
 #include "core/Log.hpp"
+#include "core/Paths.hpp"
 
 #include <QDir>
 #include <QFileInfo>
@@ -469,7 +470,7 @@ bool SpindleDbReader::poll(bool force)
 		setStatus(SpindleQueueSnapshot::Status::NotInstalled,
 			  QStringLiteral("Spindle's request database was not found at %1. Spindle creates it the first "
 					 "time it runs.")
-				  .arg(QDir::toNativeSeparators(m_path)));
+				  .arg(paths::forDisplay(m_path)));
 		return changed();
 	}
 

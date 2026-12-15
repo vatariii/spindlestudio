@@ -61,6 +61,10 @@ struct ControlItem {
 	QString state;
 	bool explicitContent = false;
 	bool cleanVersion = false;
+	// needs_look only: Spindle set it aside before anything reached the
+	// player, so there is nothing to re-check or resolve; it can be removed.
+	bool notSent = false;
+	bool streamer = false; // the streamer's own request
 	QDateTime createdAt;
 
 	bool delivered() const { return state == QLatin1String("in_player"); }
@@ -82,9 +86,15 @@ struct ControlSnapshot {
 	bool requestsEnabled = true;
 	int perUserLimit = 0; // 0 = no limit
 	int queueLimit = 0;   // 0 = no limit
+	// The ranges the owner accepts (limitRanges); without them, the
+	// protocol's 0-50 and 0-200 with 0 meaning no limit.
+	int perUserMin = 0, perUserMax = 50;
+	int queueMin = 0, queueMax = 200;
 	QString contentPolicy = QStringLiteral("allow"); // allow, clean, block
+	bool contentPolicySupported = true; // false: the owner has no such setting
 	QString provider;
 	QVector<ControlItem> items; // active first, in queue order; then recent
+	bool itemsTruncated = false; // the owner left items out to fit one message
 	QJsonObject raw;
 
 	static ControlSnapshot fromJson(const QJsonObject &o);
@@ -128,6 +138,9 @@ public:
 	void setPipeName(const QString &name);
 	QString pipeName() const { return m_pipeName; }
 	bool isProductionPipe() const { return m_pipeName == productionPipeName(); }
+	// A test copy of Spindle's own control server (temporary database, stub
+	// catalog), as Spindle's tests and Studio's end-to-end QA run it.
+	bool isSpindleTestPipe() const { return m_pipeName.startsWith(QLatin1String("Vatari.Spindle.control-test.")); }
 
 	// Demand-counted like the other readers: connects while any view wants
 	// it, retrying with back-off; disconnects (releasing the lease) when none
