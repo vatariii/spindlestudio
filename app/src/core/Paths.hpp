@@ -19,6 +19,9 @@ QString mediaDir();
 QString importsDir();
 QString settingsFile();
 QString defaultRecordingDir();
+// A path for on-screen text: the home folder shown as "~" so messages stay
+// short and screenshots do not carry the account name.
+QString forDisplay(const QString &path);
 QString exeDir();
 QString obsConfigDir(); // read-only discovery target (%APPDATA%/obs-studio)
 

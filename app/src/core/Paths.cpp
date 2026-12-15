@@ -84,6 +84,15 @@ QString settingsFile()
 	return sub(QStringLiteral("settings.json"));
 }
 
+QString forDisplay(const QString &path)
+{
+	const QString home = QDir::cleanPath(QDir::homePath());
+	const QString clean = QDir::cleanPath(path);
+	if (clean.startsWith(home + QLatin1Char('/'), Qt::CaseInsensitive))
+		return QDir::toNativeSeparators(QStringLiteral("~") + clean.mid(home.size()));
+	return QDir::toNativeSeparators(clean);
+}
+
 QString defaultRecordingDir()
 {
 	QString videos = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);

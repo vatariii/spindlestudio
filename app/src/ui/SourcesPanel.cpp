@@ -345,4 +345,10 @@ void SourcesPanel::toggleVisible()
 		m_studio->engine()->setItemVisible(m_scene, info->id, !info->visible);
 }
 
+void SourcesPanel::showAddMenu()
+{
+	if (m_add->isEnabled())
+		m_add->showMenu();
+}
+
 } // namespace spindle::ui

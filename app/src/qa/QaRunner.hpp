@@ -73,6 +73,8 @@ private:
 	QString shot(QWidget *window, const QString &name, QJsonObject *previewStats = nullptr);
 	// The program preview region of the main window, as captured on screen.
 	QImage previewGrab();
+	// A native child window (preview, audition) as captured on screen.
+	QImage nativeGrab(QWidget *widget);
 	// ffmpeg listening on a loopback RTMP URL, writing what it receives.
 	QProcess *startRtmpListener(const QString &url, const QString &outFile);
 	void finishAll();
@@ -107,6 +109,15 @@ private:
 	void stepAssets();
 	void stepGoLiveSheet();
 	void stepMaximized();
+	// Stage 2 final refinement (QaFinal.cpp).
+	void stepWorkspace();
+	void stepTonearm();
+	void stepSpindleControl();
+	void stepPages();
+	void stepOverload();
+	void stepTwitchAuth();
+	void stepStreamRecord();
+	void stepMeters();
 
 	QString mainSceneUuid() const;
 	void removeQaScene(const QString &scene);

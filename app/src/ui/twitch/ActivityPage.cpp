@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "ui/twitch/ActivityPage.hpp"
+#include "ui/twitch/ActivityFormat.hpp"
 
 #include "twitch/TwitchBroker.hpp"
 #include "ui/Icons.hpp"
@@ -25,12 +26,7 @@ using twitch::ActivityEvent;
 using twitch::ConnectionState;
 using twitch::EventSubState;
 
-namespace {
-
-struct TypeInfo {
-	QString label;
-	QString icon;
-};
+namespace activityfmt {
 
 TypeInfo typeInfo(const QString &type)
 {
@@ -57,19 +53,19 @@ TypeInfo typeInfo(const QString &type)
 	return {QStringLiteral("Event"), QStringLiteral("info")};
 }
 
-QString who(const ActivityEvent &e)
+static QString who(const ActivityEvent &e)
 {
 	if (!e.userName.isEmpty())
 		return e.userName;
 	return e.userLogin.isEmpty() ? QStringLiteral("Someone") : e.userLogin;
 }
 
-QString withDetail(const QString &text, const QString &detail)
+static QString withDetail(const QString &text, const QString &detail)
 {
 	return detail.isEmpty() ? text : QStringLiteral("%1 · %2").arg(text, detail);
 }
 
-QString plural(int n)
+static QString plural(int n)
 {
 	return n == 1 ? QString() : QStringLiteral("s");
 }
@@ -200,7 +196,9 @@ QString eventSubChipTone(EventSubState s)
 	return QString();
 }
 
-} // namespace
+} // namespace activityfmt
+
+using namespace activityfmt;
 
 ActivityPage::ActivityPage(twitch::TwitchBroker *broker, QWidget *parent) : QWidget(parent), m_broker(broker)
 {

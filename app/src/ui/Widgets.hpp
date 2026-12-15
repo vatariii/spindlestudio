@@ -42,4 +42,7 @@ QString formatDuration(qint64 ms);
 // Applies the dark title bar to a top-level window (Windows 10 20H1+ / 11).
 void applyDarkTitleBar(QWidget *window);
 
+// Display name of a libobs transition id ("fade_transition" -> "Fade").
+QString transitionLabel(const QString &id);
+
 } // namespace spindle::ui

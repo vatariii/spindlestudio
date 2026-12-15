@@ -171,7 +171,14 @@ or `-FFmpeg <path>`):
 powershell -File scripts/run-qa-stage2.ps1 -Clean [-BrowserFixture <local index.html>]
 powershell -File scripts/run-qa-stage2.ps1 -Only twitch,migration    # focused run
 powershell -File scripts/run-qa-stage2.ps1 -ChecksOnly               # ffprobe checks again
+powershell -File scripts/run-qa-stage2.ps1 -Only meters,overload,twitch-auth -Scale 1.5
 ```
+
+`-Scale` sets the display scaling of the QA window (1.5 = 150 %). The final-refinement steps are
+`workspace`, `meters`, `tonearm`, `spindle-control`, `pages`, `overload`, `twitch-auth` and
+`stream-record` (recording and a local stream at the same time with the studio preset).
+`spindle-control` runs against a fake owner on a random pipe name and only probes the production
+pipe; `twitch-auth` runs against a mock on 127.0.0.1.
 
 It generates its own media (alpha WebM, looping MP4, stinger), streams only to an ffmpeg listener
 on 127.0.0.1 that the app starts itself, uses an isolated config folder and Credential Manager

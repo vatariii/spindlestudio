@@ -32,6 +32,9 @@ public:
 	void openProperties();
 	void moveSelected(int delta);
 	void toggleVisible();
+	// Opens the add-source menu under its button (for the inspector's empty
+	// state).
+	void showAddMenu();
 
 private:
 	void refresh();

@@ -1,0 +1,464 @@
+{
+    "applyBoundary": {
+        "applied": true,
+        "applyError": "",
+        "liveAfterApply": "neon",
+        "liveBefore": "glass",
+        "liveKeptItsOwnSourceSettings": true,
+        "liveWhilePending": "glass",
+        "ok": true,
+        "overlayInProgramScene": true,
+        "pendingShownAfterChange": true
+    },
+    "arcade": [
+        {
+            "arcade_art": "pixelated",
+            "arcade_detail": "chunky",
+            "arcade_theme": "scarlet",
+            "captured": true,
+            "frame": "arcade-1.png"
+        },
+        {
+            "arcade_art": "palette",
+            "arcade_detail": "fine",
+            "arcade_dither": true,
+            "arcade_theme": "album",
+            "captured": true,
+            "frame": "arcade-2.png"
+        },
+        {
+            "arcade_art": "original",
+            "arcade_cadence": "12fps",
+            "arcade_theme": "scarlet",
+            "captured": true,
+            "frame": "arcade-3.png"
+        }
+    ],
+    "contactSheet": "s2-focus-dpi150-tonearm-matrix.png",
+    "frequency": {
+        "frameDelta": 4.591386602990416,
+        "note": "Frames 450 ms apart; a non-zero delta shows the bars are animating. Bar heights for a steady tone are near-constant, so this proves rendering and the audio tap, not band accuracy.",
+        "source": "Tone (fixture), 220 Hz"
+    },
+    "lifecycle": {
+        "recreatedWhenShown": true,
+        "releasedWhenHidden": true
+    },
+    "looksShowingTransparency": 40,
+    "looksWithExpectedSize": 40,
+    "matrix": [
+        {
+            "expected": "460x100",
+            "frame": "matrix-glass-compact.png",
+            "layout": "compact",
+            "preset": "glass",
+            "seconds": 3.083,
+            "size": "460x100",
+            "sizeOk": true,
+            "transparentShare": 0.20076576576576577
+        },
+        {
+            "expected": "600x196",
+            "frame": "matrix-glass-expanded.png",
+            "layout": "expanded",
+            "preset": "glass",
+            "seconds": 4.515,
+            "size": "600x196",
+            "sizeOk": true,
+            "transparentShare": 0.22395102284605048
+        },
+        {
+            "expected": "360x360",
+            "frame": "matrix-glass-square.png",
+            "layout": "square",
+            "preset": "glass",
+            "seconds": 5.895,
+            "size": "360x360",
+            "sizeOk": true,
+            "transparentShare": 0.1803577294036848
+        },
+        {
+            "expected": "300x460",
+            "frame": "matrix-glass-vertical.png",
+            "layout": "vertical",
+            "preset": "glass",
+            "seconds": 7.266,
+            "size": "300x460",
+            "sizeOk": true,
+            "transparentShare": 0.1833126693300271
+        },
+        {
+            "expected": "420x88",
+            "frame": "matrix-minimal-compact.png",
+            "layout": "compact",
+            "preset": "minimal",
+            "seconds": 8.635,
+            "size": "420x88",
+            "sizeOk": true,
+            "transparentShare": 0.26385523454488974
+        },
+        {
+            "expected": "600x164",
+            "frame": "matrix-minimal-expanded.png",
+            "layout": "expanded",
+            "preset": "minimal",
+            "seconds": 9.997,
+            "size": "600x164",
+            "sizeOk": true,
+            "transparentShare": 0.22082214664996122
+        },
+        {
+            "expected": "360x360",
+            "frame": "matrix-minimal-square.png",
+            "layout": "square",
+            "preset": "minimal",
+            "seconds": 11.353,
+            "size": "360x360",
+            "sizeOk": true,
+            "transparentShare": 0.14548060557197887
+        },
+        {
+            "expected": "300x460",
+            "frame": "matrix-minimal-vertical.png",
+            "layout": "vertical",
+            "preset": "minimal",
+            "seconds": 12.707,
+            "size": "300x460",
+            "sizeOk": true,
+            "transparentShare": 0.13156082104973138
+        },
+        {
+            "expected": "460x100",
+            "frame": "matrix-neon-compact.png",
+            "layout": "compact",
+            "preset": "neon",
+            "seconds": 14.125,
+            "size": "460x100",
+            "sizeOk": true,
+            "transparentShare": 0.08593093093093093
+        },
+        {
+            "expected": "600x196",
+            "frame": "matrix-neon-expanded.png",
+            "layout": "expanded",
+            "preset": "neon",
+            "seconds": 15.536,
+            "size": "600x196",
+            "sizeOk": true,
+            "transparentShare": 0.1342790304116271
+        },
+        {
+            "expected": "360x360",
+            "frame": "matrix-neon-square.png",
+            "layout": "square",
+            "preset": "neon",
+            "seconds": 16.896,
+            "size": "360x360",
+            "sizeOk": true,
+            "transparentShare": 0.10681119173459942
+        },
+        {
+            "expected": "300x460",
+            "frame": "matrix-neon-vertical.png",
+            "layout": "vertical",
+            "preset": "neon",
+            "seconds": 18.247,
+            "size": "300x460",
+            "sizeOk": true,
+            "transparentShare": 0.10827937732470037
+        },
+        {
+            "expected": "480x108",
+            "frame": "matrix-editorial-compact.png",
+            "layout": "compact",
+            "preset": "editorial",
+            "seconds": 19.632,
+            "size": "480x108",
+            "sizeOk": true,
+            "transparentShare": 0.202034292356873
+        },
+        {
+            "expected": "600x212",
+            "frame": "matrix-editorial-expanded.png",
+            "layout": "expanded",
+            "preset": "editorial",
+            "seconds": 21.061,
+            "size": "600x212",
+            "sizeOk": true,
+            "transparentShare": 0.21549563156183463
+        },
+        {
+            "expected": "360x360",
+            "frame": "matrix-editorial-square.png",
+            "layout": "square",
+            "preset": "editorial",
+            "seconds": 22.439,
+            "size": "360x360",
+            "sizeOk": true,
+            "transparentShare": 0.19092836453760936
+        },
+        {
+            "expected": "300x500",
+            "frame": "matrix-editorial-vertical.png",
+            "layout": "vertical",
+            "preset": "editorial",
+            "seconds": 23.792,
+            "size": "300x500",
+            "sizeOk": true,
+            "transparentShare": 0.18137108792846499
+        },
+        {
+            "expected": "540x132",
+            "frame": "matrix-turntable-compact.png",
+            "layout": "compact",
+            "preset": "turntable",
+            "seconds": 25.19,
+            "size": "540x132",
+            "sizeOk": true,
+            "transparentShare": 0.24436436436436437
+        },
+        {
+            "expected": "650x220",
+            "frame": "matrix-turntable-expanded.png",
+            "layout": "expanded",
+            "preset": "turntable",
+            "seconds": 26.631,
+            "size": "650x220",
+            "sizeOk": true,
+            "transparentShare": 0.1918293956927033
+        },
+        {
+            "expected": "400x400",
+            "frame": "matrix-turntable-square.png",
+            "layout": "square",
+            "preset": "turntable",
+            "seconds": 28.04,
+            "size": "400x400",
+            "sizeOk": true,
+            "transparentShare": 0.15849980590641705
+        },
+        {
+            "expected": "340x540",
+            "frame": "matrix-turntable-vertical.png",
+            "layout": "vertical",
+            "preset": "turntable",
+            "seconds": 29.433,
+            "size": "340x540",
+            "sizeOk": true,
+            "transparentShare": 0.15618911855547635
+        },
+        {
+            "expected": "500x104",
+            "frame": "matrix-apex-compact.png",
+            "layout": "compact",
+            "preset": "apex",
+            "seconds": 30.83,
+            "size": "500x104",
+            "sizeOk": true,
+            "transparentShare": 0.2915471993732863
+        },
+        {
+            "expected": "640x184",
+            "frame": "matrix-apex-expanded.png",
+            "layout": "expanded",
+            "preset": "apex",
+            "seconds": 32.239,
+            "size": "640x184",
+            "sizeOk": true,
+            "transparentShare": 0.30581902657374355
+        },
+        {
+            "expected": "380x380",
+            "frame": "matrix-apex-square.png",
+            "layout": "square",
+            "preset": "apex",
+            "seconds": 33.658,
+            "size": "380x380",
+            "sizeOk": true,
+            "transparentShare": 0.17799874585684852
+        },
+        {
+            "expected": "320x480",
+            "frame": "matrix-apex-vertical.png",
+            "layout": "vertical",
+            "preset": "apex",
+            "seconds": 35.041,
+            "size": "320x480",
+            "sizeOk": true,
+            "transparentShare": 0.17316133655827287
+        },
+        {
+            "expected": "500x100",
+            "frame": "matrix-halo-compact.png",
+            "layout": "compact",
+            "preset": "halo",
+            "seconds": 36.46,
+            "size": "500x100",
+            "sizeOk": true,
+            "transparentShare": 0.2899099099099099
+        },
+        {
+            "expected": "640x180",
+            "frame": "matrix-halo-expanded.png",
+            "layout": "expanded",
+            "preset": "halo",
+            "seconds": 37.888,
+            "size": "640x180",
+            "sizeOk": true,
+            "transparentShare": 0.21405636405636405
+        },
+        {
+            "expected": "380x380",
+            "frame": "matrix-halo-square.png",
+            "layout": "square",
+            "preset": "halo",
+            "seconds": 39.288,
+            "size": "380x380",
+            "sizeOk": true,
+            "transparentShare": 0.15688733614022515
+        },
+        {
+            "expected": "320x500",
+            "frame": "matrix-halo-vertical.png",
+            "layout": "vertical",
+            "preset": "halo",
+            "seconds": 40.689,
+            "size": "320x500",
+            "sizeOk": true,
+            "transparentShare": 0.14959600205501844
+        },
+        {
+            "expected": "520x100",
+            "frame": "matrix-frequency-compact.png",
+            "layout": "compact",
+            "preset": "frequency",
+            "seconds": 42.077,
+            "size": "520x100",
+            "sizeOk": true,
+            "transparentShare": 0.19014108448070713
+        },
+        {
+            "expected": "680x188",
+            "frame": "matrix-frequency-expanded.png",
+            "layout": "expanded",
+            "preset": "frequency",
+            "seconds": 43.485,
+            "size": "680x188",
+            "sizeOk": true,
+            "transparentShare": 0.2176176176176176
+        },
+        {
+            "expected": "380x380",
+            "frame": "matrix-frequency-square.png",
+            "layout": "square",
+            "preset": "frequency",
+            "seconds": 44.873,
+            "size": "380x380",
+            "sizeOk": true,
+            "transparentShare": 0.1601421362238347
+        },
+        {
+            "expected": "320x500",
+            "frame": "matrix-frequency-vertical.png",
+            "layout": "vertical",
+            "preset": "frequency",
+            "seconds": 46.243,
+            "size": "320x500",
+            "sizeOk": true,
+            "transparentShare": 0.1626733921815889
+        },
+        {
+            "expected": "520x116",
+            "frame": "matrix-chromatic-compact.png",
+            "layout": "compact",
+            "preset": "chromatic",
+            "seconds": 47.669,
+            "size": "520x116",
+            "sizeOk": true,
+            "transparentShare": 0.2106057276788984
+        },
+        {
+            "expected": "640x200",
+            "frame": "matrix-chromatic-expanded.png",
+            "layout": "expanded",
+            "preset": "chromatic",
+            "seconds": 49.112,
+            "size": "640x200",
+            "sizeOk": true,
+            "transparentShare": 0.20898817893037547
+        },
+        {
+            "expected": "380x380",
+            "frame": "matrix-chromatic-square.png",
+            "layout": "square",
+            "preset": "chromatic",
+            "seconds": 50.498,
+            "size": "380x380",
+            "sizeOk": true,
+            "transparentShare": 0.16265042252679984
+        },
+        {
+            "expected": "320x500",
+            "frame": "matrix-chromatic-vertical.png",
+            "layout": "vertical",
+            "preset": "chromatic",
+            "seconds": 51.873,
+            "size": "320x500",
+            "sizeOk": true,
+            "transparentShare": 0.16080519359207884
+        },
+        {
+            "expected": "500x112",
+            "frame": "matrix-arcade-compact.png",
+            "layout": "compact",
+            "preset": "arcade",
+            "seconds": 53.261,
+            "size": "500x112",
+            "sizeOk": true,
+            "transparentShare": 0.2408166230746876
+        },
+        {
+            "expected": "640x196",
+            "frame": "matrix-arcade-expanded.png",
+            "layout": "expanded",
+            "preset": "arcade",
+            "seconds": 54.649,
+            "size": "640x196",
+            "sizeOk": true,
+            "transparentShare": 0.18783517245055706
+        },
+        {
+            "expected": "380x380",
+            "frame": "matrix-arcade-square.png",
+            "layout": "square",
+            "preset": "arcade",
+            "seconds": 56.022,
+            "size": "380x380",
+            "sizeOk": true,
+            "transparentShare": 0.1451820000597211
+        },
+        {
+            "expected": "320x500",
+            "frame": "matrix-arcade-vertical.png",
+            "layout": "vertical",
+            "preset": "arcade",
+            "seconds": 57.386,
+            "size": "320x500",
+            "sizeOk": true,
+            "transparentShare": 0.14413152118070152
+        }
+    ],
+    "musicScreenshot": "s2-focus-dpi150-music-tonearm.png",
+    "network": "artwork_mode static and sample tracks only; no lookups",
+    "outputCapture": {
+        "bytes": 5704419,
+        "droppedFrames": 0,
+        "file": "Spindle 2026-12-15 01-08-29.mp4",
+        "ok": true,
+        "totalFrames": 251
+    },
+    "previewFrames": 20,
+    "problems": [
+    ],
+    "programScreenshot": "s2-focus-dpi150-tonearm-program.png"
+}

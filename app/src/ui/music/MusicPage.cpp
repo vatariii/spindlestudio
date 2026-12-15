@@ -3,15 +3,23 @@
 
 #include "app/Studio.hpp"
 #include "music/NowPlayingService.hpp"
+#include "music/SpindleControl.hpp"
 #include "music/SpindleQueue.hpp"
+#include "ui/music/TonearmPanel.hpp"
 #include "ui/Icons.hpp"
 #include "ui/Theme.hpp"
 #include "ui/Widgets.hpp"
 
+#include <QScrollBar>
 #include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QLineEdit>
+#include <QMenu>
+#include <QSpinBox>
+#include <QCheckBox>
 #include <QDateTime>
 #include <QDir>
-#include <QFontDatabase>
 #include <QFormLayout>
 #include <QFrame>
 #include <QHBoxLayout>
@@ -42,29 +50,6 @@ namespace {
 constexpr int kArtworkSide = 168;
 constexpr int kMaxQueueRows = 50;
 constexpr int kRecentRows = 5;
-constexpr int kItemIdRole = Qt::UserRole + 1;
-const char *const kTonearmType = "tonearm_now_playing";
-
-struct Choice {
-	const char *id;
-	const char *label;
-};
-
-// Tonearm's own preset and layout ids (src/core/style.cpp, src/obs/settings.cpp).
-// A value stored on a source that is not listed here (a newer preset, or
-// "arcade" from the Arcade build) is added to the list when it is seen.
-const Choice kPresets[] = {
-	{"glass", "Glass"},         {"minimal", "Minimal"}, {"neon", "Neon"},           {"editorial", "Editorial"},
-	{"turntable", "Turntable"}, {"apex", "Apex"},       {"halo", "Halo"},           {"frequency", "Frequency"},
-	{"chromatic", "Chromatic"},
-};
-const Choice kLayouts[] = {
-	{"compact", "Compact"},
-	{"expanded", "Expanded"},
-	{"square", "Square"},
-	{"vertical", "Vertical"},
-};
-
 QFrame *card(QWidget *parent, const QString &title, QVBoxLayout **body)
 {
 	auto *c = panel(parent, "Card");
@@ -176,48 +161,48 @@ void clearLayout(QVBoxLayout *lay)
 	}
 }
 
-QString capitalized(const QString &id)
-{
-	if (id.isEmpty())
-		return id;
-	return id.left(1).toUpper() + id.mid(1);
-}
 
 } // namespace
 
-MusicPage::MusicPage(Studio *studio, music::NowPlayingService *nowPlaying, music::SpindleQueue *queue, QWidget *parent)
+MusicPage::MusicPage(Studio *studio, music::NowPlayingService *nowPlaying, music::SpindleQueue *queue,
+		     music::SpindleControl *control, QWidget *parent)
 	: QScrollArea(parent),
 	  m_studio(studio),
 	  m_nowPlaying(nowPlaying),
-	  m_queue(queue)
+	  m_queue(queue),
+	  m_control(control)
 {
 	setWidgetResizable(true);
 	setFrameShape(QFrame::NoFrame);
+	// The Tonearm audition is a native child window; Qt's scroll blit can
+	// leave stale pixels around it, so repaint the viewport after a scroll.
+	connect(verticalScrollBar(), &QScrollBar::valueChanged, this, [this]() { viewport()->update(); });
 	auto *content = new QWidget(this);
 	auto *lay = new QVBoxLayout(content);
 	lay->setContentsMargins(28, 24, 28, 24);
 	lay->setSpacing(16);
-	lay->addWidget(label(QStringLiteral("Music"), "PageTitle", content));
-	lay->addWidget(wrapped(QStringLiteral("What is playing, Spindle's request queue and the Tonearm overlay. All of it "
-					      "is read on this PC; nothing on this page uses the internet."),
-			       "Muted", content));
-	lay->addWidget(buildNowPlaying(content));
+	auto *head = new QHBoxLayout;
+	head->setSpacing(12);
+	head->addWidget(label(QStringLiteral("Music"), "PageTitle", content));
+	head->addWidget(label(QStringLiteral("What is playing, Spindle's song requests and the Tonearm overlay. Read on "
+					     "this PC; only Tonearm's animated artwork, if you allow it, uses the internet."),
+			      "Muted", content),
+			1, Qt::AlignBottom);
+	lay->addLayout(head);
+	auto *top = new QHBoxLayout;
+	top->setSpacing(14);
+	top->addWidget(buildNowPlaying(content), 3);
+	top->addWidget(buildCompanion(content), 2);
+	lay->addLayout(top);
 	lay->addWidget(buildQueue(content));
-	auto *row = new QHBoxLayout;
-	row->setSpacing(14);
-	row->addWidget(buildOverlay(content), 3);
-	row->addWidget(buildRouting(content), 2);
-	lay->addLayout(row);
+	lay->addWidget(buildOverlay(content));
+	lay->addWidget(buildRouting(content));
 	lay->addStretch(1);
 	setWidget(content);
 
 	m_progressTimer.setInterval(500);
 	m_progressTimer.setTimerType(Qt::CoarseTimer);
 	connect(&m_progressTimer, &QTimer::timeout, this, &MusicPage::refreshProgress);
-
-	m_overlayRefresh.setSingleShot(true);
-	m_overlayRefresh.setInterval(0);
-	connect(&m_overlayRefresh, &QTimer::timeout, this, &MusicPage::refreshOverlay);
 
 	if (m_nowPlaying)
 		connect(m_nowPlaying, &music::NowPlayingService::changed, this, [this]() {
@@ -229,11 +214,57 @@ MusicPage::MusicPage(Studio *studio, music::NowPlayingService *nowPlaying, music
 			if (isVisible())
 				refreshQueue();
 		});
-	if (engine::BroadcastEngine *e = m_studio ? m_studio->engine() : nullptr) {
-		connect(e, &engine::BroadcastEngine::scenesChanged, this, &MusicPage::scheduleOverlayRefresh);
-		connect(e, &engine::BroadcastEngine::currentSceneChanged, this, &MusicPage::scheduleOverlayRefresh);
-		connect(e, &engine::BroadcastEngine::sceneItemsChanged, this, &MusicPage::scheduleOverlayRefresh);
-		connect(e, &engine::BroadcastEngine::collectionLoaded, this, &MusicPage::scheduleOverlayRefresh);
+	if (m_control) {
+		connect(m_control, &music::SpindleControl::stateChanged, this, [this]() {
+			if (isVisible()) {
+				refreshCompanion();
+				refreshQueue();
+			}
+		});
+		connect(m_control, &music::SpindleControl::snapshotChanged, this, [this]() {
+			if (isVisible()) {
+				refreshCompanion();
+				refreshQueue();
+			}
+		});
+		connect(m_control, &music::SpindleControl::ownerRestarted, this, [this]() {
+			m_lastResult->setText(QStringLiteral("Spindle restarted. The queue was read again; check any change "
+							     "that was in flight."));
+			setTone(m_lastResult, QStringLiteral("warn"));
+			m_lastResult->show();
+		});
+		connect(m_control, &music::SpindleControl::replied, this, [this](const music::ControlReply &r) {
+			static const QHash<QString, QString> names{
+				{QStringLiteral("request.add"), QStringLiteral("Add request")},
+				{QStringLiteral("request.cancel"), QStringLiteral("Cancel")},
+				{QStringLiteral("request.remove"), QStringLiteral("Remove")},
+				{QStringLiteral("request.retry"), QStringLiteral("Re-check")},
+				{QStringLiteral("request.resolve"), QStringLiteral("Resolve")},
+				{QStringLiteral("request.markPlayed"), QStringLiteral("Mark played")},
+				{QStringLiteral("requests.setEnabled"), QStringLiteral("Requests on/off")},
+				{QStringLiteral("limits.set"), QStringLiteral("Limits")},
+				{QStringLiteral("content.setPolicy"), QStringLiteral("Explicit songs")}};
+			const QString what = names.value(r.action, r.action);
+			QString text;
+			QString tone;
+			if (r.accepted()) {
+				text = r.duplicate ? QStringLiteral("%1: already done (Spindle recognised the repeat).").arg(what)
+						   : QStringLiteral("%1: done.").arg(what);
+				tone = QStringLiteral("live");
+			} else if (r.result == QLatin1String("uncertain")) {
+				text = QStringLiteral("%1: not confirmed. %2").arg(what, r.reason);
+				tone = QStringLiteral("warn");
+			} else if (r.result == QLatin1String("conflict")) {
+				text = QStringLiteral("%1: not done. %2").arg(what, r.reason);
+				tone = QStringLiteral("warn");
+			} else {
+				text = QStringLiteral("%1: not done. %2").arg(what, r.reason);
+				tone = QStringLiteral("error");
+			}
+			m_lastResult->setText(text);
+			setTone(m_lastResult, tone);
+			m_lastResult->show();
+		});
 	}
 }
 
@@ -242,31 +273,31 @@ MusicPage::MusicPage(Studio *studio, music::NowPlayingService *nowPlaying, music
 void MusicPage::showEvent(QShowEvent *event)
 {
 	QScrollArea::showEvent(event);
-	if (m_nowPlaying) {
-		if (!m_nowPlaying->isRunning()) {
-			m_nowPlaying->start();
-			m_startedNowPlaying = true;
-		}
-		m_nowPlaying->refreshNow();
-	}
+	if (m_nowPlaying)
+		m_nowPlaying->setWanted(this, true);
 	if (m_queue)
-		m_queue->setPollingEnabled(true);
+		m_queue->setWanted(this, true);
+	if (m_control)
+		m_control->setWanted(this, true);
+	if (m_tonearm)
+		m_tonearm->setActive(true);
 	refreshNowPlaying();
+	refreshCompanion();
 	refreshQueue();
-	refreshOverlay();
 }
 
 void MusicPage::hideEvent(QHideEvent *event)
 {
 	QScrollArea::hideEvent(event);
 	m_progressTimer.stop();
-	m_overlayRefresh.stop();
+	if (m_tonearm)
+		m_tonearm->setActive(false);
+	if (m_control)
+		m_control->setWanted(this, false);
 	if (m_queue)
-		m_queue->setPollingEnabled(false);
-	if (m_nowPlaying && m_startedNowPlaying) {
-		m_nowPlaying->stop();
-		m_startedNowPlaying = false;
-	}
+		m_queue->setWanted(this, false);
+	if (m_nowPlaying)
+		m_nowPlaying->setWanted(this, false);
 }
 
 // --- now playing ------------------------------------------------------------------
@@ -443,7 +474,9 @@ void MusicPage::refreshNowPlaying()
 	m_next->setVisible(m_nowPlaying->canNext());
 	const bool anyControl = m_playPause->isVisibleTo(m_npTrack) || m_previous->isVisibleTo(m_npTrack) ||
 				m_next->isVisibleTo(m_npTrack);
-	m_controlsHint->setText(anyControl ? QStringLiteral("Sent to %1 only when you click.").arg(app)
+	m_controlsHint->setText(anyControl ? QStringLiteral("Sent to %1 only when you click. Next skips the song "
+							   "playing now; it does not change Spindle's queue.")
+							 .arg(app)
 					   : QStringLiteral("%1 offers no playback controls to Windows.").arg(app));
 	updateProgressTimer();
 }
@@ -501,13 +534,9 @@ QWidget *MusicPage::buildQueue(QWidget *parent)
 	auto *head = new QHBoxLayout;
 	head->setSpacing(8);
 	head->addWidget(label(QStringLiteral("Request queue"), "SectionTitle", c));
-	head->addWidget(label(QStringLiteral("from Spindle"), "Muted", c));
 	head->addStretch(1);
-	m_runChip = chip(QString(), QString(), c);
-	m_runChip->setToolTip(QStringLiteral("Detected from Spindle's single-instance pipe on this PC, without "
-					     "connecting to it."));
 	m_dbChip = chip(QString(), QString(), c);
-	head->addWidget(m_runChip);
+	m_dbChip->hide();
 	head->addWidget(m_dbChip);
 	auto *refresh = toolButton(QStringLiteral("refresh"), QStringLiteral("Read Spindle's queue again"), c);
 	connect(refresh, &QToolButton::clicked, this, [this]() {
@@ -517,10 +546,8 @@ QWidget *MusicPage::buildQueue(QWidget *parent)
 	head->addWidget(refresh);
 	body->addLayout(head);
 
-	body->addWidget(wrapped(QStringLiteral("Managed in Spindle. Spindle owns the queue and answers the chat commands; "
-					       "Spindle Studio only reads it. Play a request next, skip it or remove it "
-					       "in Spindle."),
-				"Muted", c));
+	m_queueSource = wrapped(QString(), "Muted", c);
+	body->addWidget(m_queueSource);
 	m_queueStatus = wrapped(QString(), "Hint", c);
 	body->addWidget(m_queueStatus);
 	m_queueCounts = label(QString(), "Metric", c);
@@ -551,6 +578,69 @@ QWidget *MusicPage::buildQueue(QWidget *parent)
 void MusicPage::refreshQueue()
 {
 	using Status = SpindleQueueSnapshot::Status;
+	// Spindle's own answer, when its control interface is connected, comes
+	// before the read-only database view.
+	if (m_control && m_control->snapshot().valid &&
+	    (m_control->state() == music::SpindleControl::State::Connected ||
+	     m_control->state() == music::SpindleControl::State::ReadOnly)) {
+		const music::ControlSnapshot &cs = m_control->snapshot();
+		// The database view is not in use; the run chip still reports the
+		// single-instance check when it has one.
+		m_dbChip->hide();
+		const bool checked = m_queue && m_queue->snapshot().lastChecked.isValid();
+		if (checked) {
+			const bool running = m_queue->snapshot().spindleRunning;
+			m_runChip->setText(running ? QStringLiteral("Spindle running") : QStringLiteral("Spindle not running"));
+			setTone(m_runChip, running ? QStringLiteral("live") : QString());
+		}
+		m_runChip->setVisible(checked);
+		clearLayout(m_queueListLay);
+		clearLayout(m_recentLay);
+		m_queueStatus->hide();
+		m_queueList->show();
+		int active = 0;
+		int recent = 0;
+		for (const music::ControlItem &item : cs.items) {
+			if (item.active()) {
+				++active;
+				m_queueListLay->addWidget(controlRow(item, m_queueList));
+			}
+		}
+		for (int k = cs.items.size() - 1; k >= 0 && recent < kRecentRows; --k) {
+			const music::ControlItem &item = cs.items.at(k);
+			if (item.active())
+				continue;
+			++recent;
+			auto *row = new QFrame(m_recentBox);
+			auto *h = new QHBoxLayout(row);
+			h->setContentsMargins(0, 2, 0, 2);
+			h->setSpacing(10);
+			auto *line = elidedLabel(item.artist.isEmpty() ? item.title
+								       : item.title + QStringLiteral(" — ") + item.artist,
+						 row);
+			line->setObjectName(QStringLiteral("Muted"));
+			h->addWidget(line, 1);
+			h->addWidget(chip(item.stateLabel(), QString(), row));
+			m_recentLay->addWidget(row);
+		}
+		if (active == 0)
+			m_queueListLay->addWidget(label(QStringLiteral("The queue is empty."), "Muted", m_queueList));
+		m_recentBox->setVisible(recent > 0);
+		m_queueCounts->setText(QStringLiteral("%1 in the queue · requests %2")
+					       .arg(active)
+					       .arg(cs.requestsEnabled ? QStringLiteral("on") : QStringLiteral("off")));
+		m_queueCounts->show();
+		m_queueSource->setText(m_control->isProductionPipe()
+					       ? QStringLiteral("From Spindle's control interface, revision %1.").arg(cs.revision)
+					       : QStringLiteral("From the QA test owner (not Spindle), revision %1. Songs and "
+								"requesters are invented.")
+							 .arg(cs.revision));
+		m_queueUpdated->setText(QStringLiteral("Updated by Spindle as it changes · released while this page is "
+						       "hidden"));
+		m_queueUpdated->show();
+		return;
+	}
+	m_queueSource->setText(QStringLiteral("Read-only from Spindle's database on this PC."));
 	if (!m_queue) {
 		m_runChip->hide();
 		m_dbChip->hide();
@@ -752,251 +842,313 @@ QWidget *MusicPage::recentRow(const SpindleRequest &r, QWidget *parent) const
 	return row;
 }
 
+// --- Spindle companion and control --------------------------------------------------------
+
+QWidget *MusicPage::buildCompanion(QWidget *parent)
+{
+	QVBoxLayout *body = nullptr;
+	auto *c = card(parent, QString(), &body);
+	auto *head = new QHBoxLayout;
+	head->setSpacing(8);
+	head->addWidget(label(QStringLiteral("Spindle"), "SectionTitle", c));
+	head->addStretch(1);
+	m_runChip = chip(QString(), QString(), c);
+	m_runChip->hide();
+	m_runChip->setToolTip(QStringLiteral("Detected from Spindle's single-instance pipe on this PC, without "
+					     "connecting to it. Any running Spindle counts, including a test copy."));
+	m_controlChip = chip(QString(), QString(), c);
+	head->addWidget(m_runChip);
+	head->addWidget(m_controlChip);
+	body->addLayout(head);
+	m_companionDetail = wrapped(QString(), "Muted", c);
+	body->addWidget(m_companionDetail);
+
+	auto *row = new QHBoxLayout;
+	row->setSpacing(8);
+	m_requestsToggle = button(QStringLiteral("Requests on"), QString(), c);
+	m_requestsToggle->setCheckable(true);
+	m_requestsToggle->setProperty("toggle", true);
+	m_requestsToggle->setToolTip(QStringLiteral("Whether Spindle takes new song requests from chat"));
+	// Wide enough for either label in the bold checked style, so switching
+	// does not clip or shift (the toggle style's own min-width is smaller).
+	m_requestsToggle->setStyleSheet(QStringLiteral("QPushButton { min-width: 8em; }"));
+	m_policy = new QComboBox(c);
+	m_policy->setAccessibleName(QStringLiteral("Explicit songs"));
+	m_policy->addItem(QStringLiteral("Explicit allowed"), QStringLiteral("allow"));
+	m_policy->addItem(QStringLiteral("Clean versions only"), QStringLiteral("clean"));
+	m_policy->addItem(QStringLiteral("Block explicit"), QStringLiteral("block"));
+	m_limits = button(QStringLiteral("Limits…"), QStringLiteral("ghost"), c);
+	row->addWidget(m_requestsToggle);
+	row->addWidget(m_policy);
+	row->addWidget(m_limits);
+	row->addStretch(1);
+	body->addLayout(row);
+	m_addRequest = button(QStringLiteral("Add a song…"), QString(), c);
+	m_addRequest->setIcon(icon(QStringLiteral("plus")));
+	m_addRequest->setToolTip(QStringLiteral("Ask Spindle to add a song as the broadcaster"));
+	auto *row2 = new QHBoxLayout;
+	row2->addWidget(m_addRequest);
+	row2->addStretch(1);
+	body->addLayout(row2);
+	m_lastResult = wrapped(QString(), "Hint", c);
+	m_lastResult->hide();
+	body->addWidget(m_lastResult);
+	body->addStretch(1);
+
+	connect(m_requestsToggle, &QPushButton::clicked, this, [this](bool on) {
+		if (m_control)
+			m_control->send(QStringLiteral("requests.setEnabled"), QJsonObject{{QStringLiteral("enabled"), on}});
+		refreshCompanion();
+	});
+	connect(m_policy, &QComboBox::activated, this, [this]() {
+		if (m_control)
+			m_control->send(QStringLiteral("content.setPolicy"),
+					QJsonObject{{QStringLiteral("policy"), m_policy->currentData().toString()}});
+	});
+	connect(m_limits, &QPushButton::clicked, this, &MusicPage::editLimits);
+	connect(m_addRequest, &QPushButton::clicked, this, &MusicPage::addRequest);
+	return c;
+}
+
+void MusicPage::refreshCompanion()
+{
+	using State = music::SpindleControl::State;
+	const State state = m_control ? m_control->state() : State::Off;
+	const bool can = m_control && m_control->canChange();
+	QString tone;
+	switch (state) {
+	case State::Connected:
+		tone = QStringLiteral("live");
+		break;
+	case State::ReadOnly:
+	case State::Lost:
+		tone = QStringLiteral("warn");
+		break;
+	case State::Refused:
+		tone = QStringLiteral("error");
+		break;
+	default:
+		tone = QString();
+	}
+	m_controlChip->setText(m_control ? m_control->stateText() : QStringLiteral("Read-only"));
+	setTone(m_controlChip, tone);
+	QString detail;
+	if (!m_control || state == State::Unavailable || state == State::Off || state == State::Connecting)
+		detail = QStringLiteral("This Spindle does not offer a control interface yet, so the queue below is "
+					"read-only. Requests, limits and the queue are managed in Spindle. Control needs "
+					"Spindle's control extension (see docs/SPINDLE_CONTROL_PROTOCOL.md).");
+	else if (state == State::Refused)
+		detail = QStringLiteral("The control pipe was not opened: %1").arg(m_control->detail());
+	else if (state == State::ReadOnly)
+		detail = m_control->detail();
+	else if (state == State::Lost)
+		detail = QStringLiteral("The connection to Spindle dropped. Reconnecting; nothing is sent meanwhile.");
+	else
+		detail = m_control->isProductionPipe()
+				 ? QStringLiteral("Spindle owns the queue and its chat commands; changes made here are "
+						  "requests to Spindle and show up once Spindle confirms them.")
+				 : QStringLiteral("Connected to the QA test owner, not to Spindle. Nothing reaches chat or "
+						  "a music player.");
+	m_companionDetail->setText(detail);
+
+	const music::ControlSnapshot &cs = m_control ? m_control->snapshot() : music::ControlSnapshot();
+	{
+		const QSignalBlocker b1(m_requestsToggle);
+		const QSignalBlocker b2(m_policy);
+		const bool on = cs.valid ? cs.requestsEnabled : true;
+		m_requestsToggle->setChecked(on);
+		m_requestsToggle->setText(on ? QStringLiteral("Requests on") : QStringLiteral("Requests off"));
+		const int i = m_policy->findData(cs.contentPolicy);
+		m_policy->setCurrentIndex(i >= 0 ? i : 0);
+	}
+	m_limits->setToolTip(cs.valid ? QStringLiteral("Per viewer: %1 · queue: %2")
+						.arg(cs.perUserLimit ? QString::number(cs.perUserLimit) : QStringLiteral("no limit"),
+						     cs.queueLimit ? QString::number(cs.queueLimit) : QStringLiteral("no limit"))
+				      : QString());
+	for (QWidget *w : {static_cast<QWidget *>(m_requestsToggle), static_cast<QWidget *>(m_policy),
+			   static_cast<QWidget *>(m_limits), static_cast<QWidget *>(m_addRequest)}) {
+		w->setEnabled(can);
+		if (!can)
+			w->setToolTip(QStringLiteral("Available when Spindle's control interface is connected"));
+	}
+}
+
+QWidget *MusicPage::controlRow(const music::ControlItem &r, QWidget *parent)
+{
+	auto *row = new QFrame(parent);
+	auto *h = new QHBoxLayout(row);
+	h->setContentsMargins(0, 4, 0, 4);
+	h->setSpacing(10);
+	auto *position = label(QString::number(r.position), "Metric", row);
+	position->setFixedWidth(row->fontMetrics().horizontalAdvance(QStringLiteral("000")) + 4);
+	position->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+	h->addWidget(position);
+	auto *text = new QVBoxLayout;
+	text->setSpacing(0);
+	auto *title = elidedLabel(r.artist.isEmpty() ? r.title : r.title + QStringLiteral(" — ") + r.artist, row);
+	title->setObjectName(QStringLiteral("Value"));
+	QStringList meta;
+	if (!r.requester.isEmpty())
+		meta << r.requester;
+	const QString when = ago(r.createdAt);
+	if (!when.isEmpty())
+		meta << QStringLiteral("requested %1").arg(when);
+	auto *sub = elidedLabel(meta.join(QStringLiteral(" · ")), row);
+	sub->setObjectName(QStringLiteral("Muted"));
+	text->addWidget(title);
+	text->addWidget(sub);
+	h->addLayout(text, 1);
+	if (r.explicitContent) {
+		auto *e = chip(QStringLiteral("E"), QString(), row);
+		e->setToolTip(QStringLiteral("Explicit"));
+		h->addWidget(e);
+	}
+	QString tone;
+	if (r.state == QLatin1String("in_player"))
+		tone = QStringLiteral("live");
+	else if (r.state == QLatin1String("placing") || r.state == QLatin1String("confirming"))
+		tone = QStringLiteral("accent");
+	else if (r.state == QLatin1String("needs_look") || r.state == QLatin1String("uncertain"))
+		tone = QStringLiteral("warn");
+	auto *state = chip(r.stateLabel(), tone, row);
+	state->setToolTip(r.stateDetail());
+	h->addWidget(state);
+
+	auto *more = toolButton(QStringLiteral("more"), QStringLiteral("Actions for this request"), row);
+	more->setPopupMode(QToolButton::InstantPopup);
+	more->setStyleSheet(QStringLiteral("QToolButton::menu-indicator { image: none; width: 0px; }"));
+	auto *menu = new QMenu(more);
+	auto add = [this, menu, r](const QString &text, const QString &action, bool enabled) {
+		QAction *a = menu->addAction(text);
+		a->setEnabled(enabled);
+		connect(a, &QAction::triggered, this, [this, r, action]() { runAction(r, action); });
+	};
+	add(QStringLiteral("Cancel request"), QStringLiteral("request.cancel"), r.canCancel());
+	add(QStringLiteral("Remove from Spindle's list…"), QStringLiteral("request.remove"),
+	    r.canRemove() && !r.canCancel());
+	add(QStringLiteral("Re-check delivery"), QStringLiteral("request.retry"), r.canRetry());
+	add(QStringLiteral("It is in the player"), QStringLiteral("resolve.delivered"), r.canResolve());
+	add(QStringLiteral("It is not in the player"), QStringLiteral("resolve.not_delivered"), r.canResolve());
+	add(QStringLiteral("Mark played"), QStringLiteral("request.markPlayed"), r.canMarkPlayed());
+	more->setMenu(menu);
+	more->setEnabled(m_control && m_control->canChange());
+	h->addWidget(more);
+	row->setToolTip(r.stateDetail());
+	return row;
+}
+
+void MusicPage::runAction(const music::ControlItem &r, const QString &action)
+{
+	if (!m_control)
+		return;
+	const QString song = r.artist.isEmpty() ? r.title : r.title + QStringLiteral(" — ") + r.artist;
+	const qint64 revision = m_control->snapshot().revision;
+	QJsonObject payload{{QStringLiteral("id"), r.id}};
+	QString sendAction = action;
+	if (action == QLatin1String("request.cancel")) {
+		if (!confirm(this, QStringLiteral("Cancel this request?"),
+			     QStringLiteral("“%1”%2 has not reached the player yet. Cancelling takes it out of Spindle's "
+					    "line; the viewer would have to request it again.")
+				     .arg(song, r.requester.isEmpty() ? QString() : QStringLiteral(", requested by ") + r.requester),
+			     QStringLiteral("Cancel request")))
+			return;
+	} else if (action == QLatin1String("request.remove")) {
+		const bool inPlayer = r.delivered();
+		if (!confirm(this, QStringLiteral("Remove from Spindle's list?"),
+			     inPlayer ? QStringLiteral("“%1” is already in the player's Play Next and stays there: Spindle "
+						       "Studio and Spindle cannot take a song out of Apple Music's queue. "
+						       "This only removes it from Spindle's list. To skip it when it plays, "
+						       "use Next.")
+						.arg(song)
+				      : QStringLiteral("“%1” is removed from Spindle's list. If the player already has it, it "
+						       "stays there.")
+						.arg(song),
+			     QStringLiteral("Remove from list")))
+			return;
+		payload[QStringLiteral("acknowledgePlayer")] = true;
+	} else if (action.startsWith(QLatin1String("resolve."))) {
+		sendAction = QStringLiteral("request.resolve");
+		payload[QStringLiteral("outcome")] = action.mid(8);
+	}
+	m_control->send(sendAction, payload, QString(), revision);
+}
+
+void MusicPage::addRequest()
+{
+	if (!m_control || !m_control->canChange())
+		return;
+	QDialog dialog(this);
+	dialog.setWindowTitle(QStringLiteral("Add a song"));
+	applyDarkTitleBar(&dialog);
+	auto *form = new QFormLayout(&dialog);
+	auto *title = new QLineEdit(&dialog);
+	title->setMaxLength(200);
+	auto *artist = new QLineEdit(&dialog);
+	artist->setMaxLength(200);
+	form->addRow(QStringLiteral("Song"), title);
+	form->addRow(QStringLiteral("Artist"), artist);
+	form->addRow(wrapped(QStringLiteral("Spindle looks the song up and queues it as the broadcaster's request. It "
+					    "follows the same rules as chat requests."),
+			     "Hint", &dialog));
+	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+	buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("Ask Spindle to add it"));
+	form->addRow(buttons);
+	connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+	connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+	if (dialog.exec() != QDialog::Accepted || title->text().trimmed().isEmpty())
+		return;
+	m_control->send(QStringLiteral("request.add"),
+			QJsonObject{{QStringLiteral("title"), title->text().trimmed()},
+				    {QStringLiteral("artist"), artist->text().trimmed()},
+				    {QStringLiteral("requester"), QStringLiteral("broadcaster")}});
+}
+
+void MusicPage::editLimits()
+{
+	if (!m_control || !m_control->canChange())
+		return;
+	const music::ControlSnapshot &cs = m_control->snapshot();
+	QDialog dialog(this);
+	dialog.setWindowTitle(QStringLiteral("Request limits"));
+	applyDarkTitleBar(&dialog);
+	auto *form = new QFormLayout(&dialog);
+	auto *perUser = new QSpinBox(&dialog);
+	perUser->setRange(0, 50);
+	perUser->setSpecialValueText(QStringLiteral("No limit"));
+	perUser->setValue(cs.perUserLimit);
+	auto *queueMax = new QSpinBox(&dialog);
+	queueMax->setRange(0, 200);
+	queueMax->setSpecialValueText(QStringLiteral("No limit"));
+	queueMax->setValue(cs.queueLimit);
+	form->addRow(QStringLiteral("Songs per viewer"), perUser);
+	form->addRow(QStringLiteral("Songs in the queue"), queueMax);
+	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+	buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("Apply limits"));
+	form->addRow(buttons);
+	connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+	connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+	if (dialog.exec() != QDialog::Accepted)
+		return;
+	m_control->send(QStringLiteral("limits.set"), QJsonObject{{QStringLiteral("perUser"), perUser->value()},
+								  {QStringLiteral("queueMax"), queueMax->value()}});
+}
+
 // --- stream overlay (Tonearm) ---------------------------------------------------------
 
 QWidget *MusicPage::buildOverlay(QWidget *parent)
 {
 	QVBoxLayout *body = nullptr;
-	auto *c = card(parent, QStringLiteral("Stream overlay (Tonearm)"), &body);
-
-	m_overlayAvailable = new QWidget(c);
-	auto *lay = new QVBoxLayout(m_overlayAvailable);
-	lay->setContentsMargins(0, 0, 0, 0);
-	lay->setSpacing(10);
-	lay->addWidget(wrapped(QStringLiteral("Tonearm draws the now-playing card on stream. It reads Windows' media "
-					      "controls on its own, so it shows the same song as above."),
-			       "Muted", m_overlayAvailable));
-	m_overlayScene = label(QString(), "PanelTitle", m_overlayAvailable);
-	lay->addWidget(m_overlayScene);
-	m_overlaySource = new QComboBox(m_overlayAvailable);
-	m_overlaySource->setAccessibleName(QStringLiteral("Tonearm overlay in this scene"));
-	lay->addWidget(m_overlaySource);
-
-	m_overlayControls = new QWidget(m_overlayAvailable);
-	auto *form = new QFormLayout(m_overlayControls);
-	form->setContentsMargins(0, 0, 0, 0);
-	form->setSpacing(8);
-	m_preset = new QComboBox(m_overlayControls);
-	m_preset->setAccessibleName(QStringLiteral("Overlay preset"));
-	for (const Choice &p : kPresets)
-		m_preset->addItem(QString::fromLatin1(p.label), QString::fromLatin1(p.id));
-	m_layout = new QComboBox(m_overlayControls);
-	m_layout->setAccessibleName(QStringLiteral("Overlay layout"));
-	for (const Choice &l : kLayouts)
-		m_layout->addItem(QString::fromLatin1(l.label), QString::fromLatin1(l.id));
-	form->addRow(label(QStringLiteral("Preset"), "Muted", m_overlayControls), m_preset);
-	form->addRow(label(QStringLiteral("Layout"), "Muted", m_overlayControls), m_layout);
-	form->addRow(QString(), wrapped(QStringLiteral("Changing the layout resets the overlay's size in the scene."),
-					"Hint", m_overlayControls));
-	lay->addWidget(m_overlayControls);
-
-	auto *buttons = new QHBoxLayout;
-	buttons->setSpacing(8);
-	m_addOverlay = button(QString(), QStringLiteral("primary"), m_overlayAvailable);
-	m_overlayProperties = button(QStringLiteral("Open properties"), QString(), m_overlayAvailable);
-	m_overlayProperties->setIcon(icon(QStringLiteral("properties")));
-	buttons->addWidget(m_addOverlay);
-	buttons->addWidget(m_overlayProperties);
-	buttons->addStretch(1);
-	lay->addLayout(buttons);
-	m_overlayError = wrapped(QString(), "Hint", m_overlayAvailable);
-	setTone(m_overlayError, QStringLiteral("error"));
-	m_overlayError->hide();
-	lay->addWidget(m_overlayError);
-	body->addWidget(m_overlayAvailable);
-
-	m_overlayMissing = new QWidget(c);
-	auto *missing = new QVBoxLayout(m_overlayMissing);
-	missing->setContentsMargins(0, 0, 0, 0);
-	missing->setSpacing(8);
-	missing->addWidget(wrapped(QStringLiteral("The Tonearm source is not loaded in this build of Spindle Studio, so "
-						  "the overlay cannot be added here. Now playing above works without it."),
-				   "Value", m_overlayMissing));
-	missing->addWidget(wrapped(QStringLiteral("To add it, build the Tonearm plugin into Spindle Studio from your "
-						  "Tonearm checkout, then restart Spindle Studio:"),
-				   "Muted", m_overlayMissing));
-	auto *command = wrapped(QStringLiteral("powershell -File scripts\\build-tonearm.ps1 -Source "
-					       "<path to your Tonearm checkout>"),
-				"Value", m_overlayMissing);
-	command->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-	command->setTextInteractionFlags(Qt::TextSelectableByMouse);
-	missing->addWidget(command);
-	body->addWidget(m_overlayMissing);
-	body->addStretch(1);
-
-	connect(m_overlaySource, &QComboBox::currentIndexChanged, this, [this]() { loadOverlaySettings(); });
-	// activated: user choices only, never the page's own updates.
-	connect(m_preset, &QComboBox::activated, this, [this](int index) {
-		applyOverlaySetting(QStringLiteral("preset"), m_preset->itemData(index).toString());
-	});
-	connect(m_layout, &QComboBox::activated, this, [this](int index) {
-		applyOverlaySetting(QStringLiteral("layout"), m_layout->itemData(index).toString());
-	});
-	connect(m_addOverlay, &QPushButton::clicked, this, &MusicPage::addOverlay);
-	connect(m_overlayProperties, &QPushButton::clicked, this, &MusicPage::openOverlayProperties);
-	m_overlayMissing->hide();
+	auto *c = card(parent, QString(), &body);
+	auto *head = new QHBoxLayout;
+	head->setSpacing(8);
+	head->addWidget(label(QStringLiteral("Tonearm overlay"), "SectionTitle", c));
+	head->addWidget(label(QStringLiteral("Now Playing card on stream. Changes are tried in a private audition first."),
+			      "Muted", c),
+			1);
+	body->addLayout(head);
+	m_tonearm = new TonearmPanel(m_studio, m_nowPlaying, c);
+	body->addWidget(m_tonearm);
 	return c;
-}
-
-void MusicPage::scheduleOverlayRefresh()
-{
-	// Coalesced and deferred: engine signals can arrive in the middle of a
-	// change this page made itself.
-	if (isVisible())
-		m_overlayRefresh.start();
-}
-
-void MusicPage::refreshOverlay()
-{
-	engine::BroadcastEngine *e = m_studio ? m_studio->engine() : nullptr;
-	const bool available = e && e->isSourceTypeAvailable(QString::fromLatin1(kTonearmType));
-	m_overlayAvailable->setVisible(available);
-	m_overlayMissing->setVisible(!available);
-	if (!available)
-		return;
-
-	const QString sceneUuid = e->currentSceneUuid();
-	QString sceneName;
-	for (const engine::SceneInfo &scene : e->scenes()) {
-		if (scene.uuid == sceneUuid) {
-			sceneName = scene.name;
-			break;
-		}
-	}
-
-	const QString keep = !m_pendingOverlayUuid.isEmpty() ? m_pendingOverlayUuid
-							     : m_overlaySource->currentData().toString();
-	m_pendingOverlayUuid.clear();
-	{
-		const QSignalBlocker block(m_overlaySource);
-		m_overlaySource->clear();
-		if (!sceneUuid.isEmpty()) {
-			for (const engine::SceneItemInfo &item : e->sceneItems(sceneUuid)) {
-				if (item.typeId != QLatin1String(kTonearmType))
-					continue;
-				m_overlaySource->addItem(item.name, item.sourceUuid);
-				m_overlaySource->setItemData(m_overlaySource->count() - 1,
-							     QVariant::fromValue<qlonglong>(item.id), kItemIdRole);
-			}
-		}
-		const int index = m_overlaySource->findData(keep);
-		m_overlaySource->setCurrentIndex(index >= 0 ? index : (m_overlaySource->count() > 0 ? 0 : -1));
-	}
-
-	const int count = m_overlaySource->count();
-	const QString shortScene = fontMetrics().elidedText(sceneName, Qt::ElideMiddle, 220);
-	if (sceneUuid.isEmpty())
-		m_overlayScene->setText(QStringLiteral("No scene is open."));
-	else if (count == 0)
-		m_overlayScene->setText(QStringLiteral("No Tonearm overlay in “%1” yet.").arg(shortScene));
-	else if (count == 1)
-		m_overlayScene->setText(QStringLiteral("Overlay in “%1”").arg(shortScene));
-	else
-		m_overlayScene->setText(QStringLiteral("%1 overlays in “%2”").arg(count).arg(shortScene));
-	m_overlaySource->setVisible(count > 0);
-	m_overlayControls->setVisible(count > 0);
-	m_overlayProperties->setVisible(count > 0);
-	m_addOverlay->setEnabled(!sceneUuid.isEmpty());
-	m_addOverlay->setText(shortScene.isEmpty() ? QStringLiteral("Add Now Playing overlay")
-						   : QStringLiteral("Add Now Playing overlay to %1").arg(shortScene));
-	const QString variant = count == 0 ? QStringLiteral("primary") : QString();
-	if (m_addOverlay->property("variant").toString() != variant) {
-		m_addOverlay->setProperty("variant", variant);
-		repolish(m_addOverlay);
-	}
-	loadOverlaySettings();
-}
-
-void MusicPage::loadOverlaySettings()
-{
-	engine::BroadcastEngine *e = m_studio ? m_studio->engine() : nullptr;
-	const QString uuid = m_overlaySource->currentData().toString();
-	if (!e || uuid.isEmpty())
-		return;
-	// Only values set on the source are stored; Tonearm's defaults are glass
-	// and expanded.
-	const QJsonObject settings = QJsonDocument::fromJson(e->sourceSettingsJson(uuid).toUtf8()).object();
-	auto select = [](QComboBox *combo, QString id, const QString &fallback) {
-		if (id.isEmpty())
-			id = fallback;
-		const QSignalBlocker block(combo);
-		int index = combo->findData(id);
-		if (index < 0) {
-			combo->addItem(capitalized(id), id);
-			index = combo->count() - 1;
-		}
-		combo->setCurrentIndex(index);
-	};
-	select(m_preset, settings.value(QStringLiteral("preset")).toString(), QStringLiteral("glass"));
-	select(m_layout, settings.value(QStringLiteral("layout")).toString(), QStringLiteral("expanded"));
-}
-
-void MusicPage::applyOverlaySetting(const QString &key, const QString &value)
-{
-	engine::BroadcastEngine *e = m_studio ? m_studio->engine() : nullptr;
-	const QString uuid = m_overlaySource->currentData().toString();
-	if (!e || uuid.isEmpty() || value.isEmpty())
-		return;
-	// Merged into the source's settings: Tonearm applies a preset or layout
-	// when it differs from the one it applied last, and keeps everything else.
-	const QString patch =
-		QString::fromUtf8(QJsonDocument(QJsonObject{{key, value}}).toJson(QJsonDocument::Compact));
-	QString error;
-	if (!e->updateSourceSettings(uuid, patch, &error)) {
-		showOverlayError(QStringLiteral("The overlay was not changed: %1").arg(error));
-		loadOverlaySettings();
-		return;
-	}
-	m_overlayError->hide();
-	m_pendingOverlayUuid = uuid;
-	if (m_studio)
-		m_studio->markDirty();
-}
-
-void MusicPage::addOverlay()
-{
-	engine::BroadcastEngine *e = m_studio ? m_studio->engine() : nullptr;
-	if (!e)
-		return;
-	const QString sceneUuid = e->currentSceneUuid();
-	if (sceneUuid.isEmpty())
-		return;
-	const QString name = e->uniqueSourceName(QStringLiteral("Now Playing"));
-	QString error;
-	const int64_t itemId = e->addSource(sceneUuid, QString::fromLatin1(kTonearmType), name,
-					    QStringLiteral(R"({"preset":"glass","layout":"expanded"})"), &error);
-	if (itemId == 0) {
-		showOverlayError(QStringLiteral("The overlay could not be added: %1")
-					 .arg(error.isEmpty() ? QStringLiteral("unknown error") : error));
-		return;
-	}
-	m_overlayError->hide();
-	e->selectItem(sceneUuid, itemId);
-	for (const engine::SceneItemInfo &item : e->sceneItems(sceneUuid)) {
-		if (item.id == itemId) {
-			m_pendingOverlayUuid = item.sourceUuid;
-			break;
-		}
-	}
-	if (m_studio)
-		m_studio->markDirty();
-	scheduleOverlayRefresh();
-}
-
-void MusicPage::openOverlayProperties()
-{
-	engine::BroadcastEngine *e = m_studio ? m_studio->engine() : nullptr;
-	if (!e)
-		return;
-	const qlonglong itemId = m_overlaySource->currentData(kItemIdRole).toLongLong();
-	if (itemId == 0 || !e->openItemProperties(this, e->currentSceneUuid(), itemId))
-		showOverlayError(QStringLiteral("The overlay's properties could not be opened."));
-}
-
-void MusicPage::showOverlayError(const QString &text)
-{
-	m_overlayError->setText(text);
-	m_overlayError->show();
 }
 
 // --- audio routing ---------------------------------------------------------------------

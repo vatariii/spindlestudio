@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "ui/InspectorPanel.hpp"
+#include "ui/FilterChain.hpp"
 
 #include "app/Studio.hpp"
+#include "ui/Icons.hpp"
 #include "ui/Widgets.hpp"
 
+#include <QCheckBox>
 #include <QDoubleSpinBox>
 #include <QGridLayout>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
 #include <QScrollArea>
@@ -48,11 +52,11 @@ QSpinBox *ispin(QWidget *parent)
 
 InspectorPanel::InspectorPanel(Studio *studio, QWidget *parent) : QFrame(parent), m_studio(studio)
 {
-	setObjectName(QStringLiteral("Panel"));
+	// Lives in the Broadcast side column, whose tab names it.
+	setAccessibleName(QStringLiteral("Inspector"));
 	auto *outer = new QVBoxLayout(this);
-	outer->setContentsMargins(14, 12, 14, 12);
+	outer->setContentsMargins(6, 4, 6, 6);
 	outer->setSpacing(8);
-	outer->addWidget(label(QStringLiteral("Inspector"), "PanelTitle"));
 
 	m_stack = new QStackedWidget(this);
 	outer->addWidget(m_stack, 1);
@@ -66,7 +70,18 @@ InspectorPanel::InspectorPanel(Studio *studio, QWidget *parent) : QFrame(parent)
 			    "Muted", empty);
 	m_emptyHint->setWordWrap(true);
 	emptyLay->addWidget(m_emptyHint);
+	emptyLay->addSpacing(8);
+	auto *addSource = button(QStringLiteral("Add a source…"), QString(), empty);
+	addSource->setIcon(icon(QStringLiteral("plus")));
+	auto *hide = button(QStringLiteral("Hide this column"), QStringLiteral("ghost"), empty);
+	hide->setIcon(icon(QStringLiteral("panel-right")));
+	hide->setToolTip(QStringLiteral("Gives the preview more room. Bring it back with the panel button above the "
+					"preview."));
+	emptyLay->addWidget(addSource, 0, Qt::AlignLeft);
+	emptyLay->addWidget(hide, 0, Qt::AlignLeft);
 	emptyLay->addStretch(1);
+	connect(addSource, &QPushButton::clicked, this, &InspectorPanel::addSourceRequested);
+	connect(hide, &QPushButton::clicked, this, &InspectorPanel::hideRequested);
 	m_stack->addWidget(empty);
 
 	// Item editor.
@@ -149,7 +164,17 @@ InspectorPanel::InspectorPanel(Studio *studio, QWidget *parent) : QFrame(parent)
 	m_size = label(QString(), "Hint", editor);
 	m_size->setWordWrap(true);
 	lay->addWidget(m_size);
-	m_lockedNote = label(QStringLiteral("Locked: unlock it in the source list to edit the transform."), "Hint", editor);
+	auto *flags = new QHBoxLayout;
+	flags->setSpacing(16);
+	m_visible = new QCheckBox(QStringLiteral("Visible"), editor);
+	m_visible->setToolTip(QStringLiteral("Show or hide this source in the scene (applies to the program now)"));
+	m_locked = new QCheckBox(QStringLiteral("Locked"), editor);
+	m_locked->setToolTip(QStringLiteral("Locked sources cannot be moved in the preview"));
+	flags->addWidget(m_visible);
+	flags->addWidget(m_locked);
+	flags->addStretch(1);
+	lay->addLayout(flags);
+	m_lockedNote = label(QStringLiteral("Locked: unlock it to edit the transform."), "Hint", editor);
 	m_lockedNote->setWordWrap(true);
 	setTone(m_lockedNote, QStringLiteral("warn"));
 	lay->addWidget(m_lockedNote);
@@ -159,9 +184,13 @@ InspectorPanel::InspectorPanel(Studio *studio, QWidget *parent) : QFrame(parent)
 	m_fit = button(QStringLiteral("Fit to canvas"), QString(), editor);
 	m_reset = button(QStringLiteral("Reset transform"), QString(), editor);
 	m_props = button(QStringLiteral("Properties…"), QString(), editor);
+	m_filters = button(QStringLiteral("Filters…"), QString(), editor);
+	m_filters->setIcon(icon(QStringLiteral("filter")));
+	m_filters->setToolTip(QStringLiteral("Video and audio filters of this source"));
 	buttons->addWidget(m_fit, 0, 0);
 	buttons->addWidget(m_reset, 0, 1);
-	buttons->addWidget(m_props, 1, 0, 1, 2);
+	buttons->addWidget(m_props, 1, 0);
+	buttons->addWidget(m_filters, 1, 1);
 	lay->addLayout(buttons);
 	lay->addStretch(1);
 	scroll->setWidget(editor);
@@ -192,6 +221,22 @@ InspectorPanel::InspectorPanel(Studio *studio, QWidget *parent) : QFrame(parent)
 	});
 	connect(m_props, &QPushButton::clicked, this,
 		[this]() { m_studio->engine()->openItemProperties(window(), m_scene, m_item); });
+	connect(m_filters, &QPushButton::clicked, this, [this]() {
+		if (m_sourceUuid.isEmpty())
+			return;
+		FilterChainDialog dlg(m_studio, m_sourceUuid, m_name->text(), m_hasAudio && !m_hasVideo, window());
+		dlg.exec();
+	});
+	connect(m_visible, &QCheckBox::toggled, this, [this](bool on) {
+		if (!m_updating && m_item)
+			m_studio->engine()->setItemVisible(m_scene, m_item, on);
+	});
+	connect(m_locked, &QCheckBox::toggled, this, [this](bool on) {
+		if (!m_updating && m_item) {
+			m_studio->engine()->setItemLocked(m_scene, m_item, on);
+			reload();
+		}
+	});
 
 	BroadcastEngine *engine = m_studio->engine();
 	connect(engine, &BroadcastEngine::selectionChanged, this, &InspectorPanel::onSelection);
@@ -243,6 +288,10 @@ void InspectorPanel::reload()
 		state << QStringLiteral("Type unavailable in this build");
 	m_state->setText(state.join(QStringLiteral(" · ")));
 	m_sourceUuid = info.sourceUuid;
+	m_hasAudio = info.hasAudio;
+	m_hasVideo = info.hasVideo;
+	m_visible->setChecked(info.visible);
+	m_locked->setChecked(info.locked);
 	QString heldHost;
 	const bool held = info.typeId.startsWith(QLatin1String("browser_source")) &&
 			  m_studio->isHeldWebPage(info.sourceUuid, &heldHost);

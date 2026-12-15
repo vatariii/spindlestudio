@@ -53,11 +53,6 @@ QDateTime nowUtc()
 	return QDateTime::currentDateTimeUtc();
 }
 
-QString secretName()
-{
-	return QString::fromLatin1(TwitchAuth::kSecretName);
-}
-
 } // namespace
 
 TwitchAuth::TwitchAuth(QObject *parent)
@@ -127,6 +122,8 @@ bool TwitchAuth::setEndpointsForTesting(const QUrl &idBase, const QUrl &helixBas
 	}
 	m_idBase = idBase;
 	m_helixBase = helixBase;
+	// A test instance never reads or writes the real saved sign-in.
+	m_secretName = QString::fromLatin1(kTestSecretName);
 	log::info("[twitch] using test endpoints on %s and %s", idBase.host().toUtf8().constData(),
 		  helixBase.host().toUtf8().constData());
 	return true;
@@ -720,7 +717,7 @@ void TwitchAuth::loadStored()
 {
 	stopTimers();
 	QString error;
-	const std::optional<QByteArray> blob = secrets::read(secretName(), &error);
+	const std::optional<QByteArray> blob = secrets::read(m_secretName, &error);
 	if (!blob) {
 		if (!error.isEmpty()) {
 			log::error("[twitch] could not read the saved sign-in");
@@ -799,7 +796,7 @@ void TwitchAuth::signOut(bool revoke)
 	m_previousLogin.clear();
 	m_tokenClientId.clear();
 	QString error;
-	const bool removed = secrets::remove(secretName(), &error);
+	const bool removed = secrets::remove(m_secretName, &error);
 	log::info("[twitch] signed out");
 	emit identityChanged(m_identity);
 	if (!removed) {
@@ -831,7 +828,7 @@ bool TwitchAuth::persist()
 	o.insert(QStringLiteral("login"), m_identity.login.isEmpty() ? m_previousLogin : m_identity.login);
 	o.insert(QStringLiteral("display_name"), m_identity.displayName);
 	QString error;
-	if (!secrets::write(secretName(), QJsonDocument(o).toJson(QJsonDocument::Compact), &error)) {
+	if (!secrets::write(m_secretName, QJsonDocument(o).toJson(QJsonDocument::Compact), &error)) {
 		log::error("[twitch] could not save the sign-in to the Windows Credential Manager");
 		return false;
 	}
@@ -842,7 +839,7 @@ void TwitchAuth::persistIdentityOnly()
 {
 	QString error;
 	if (m_previousUserId.isEmpty()) {
-		secrets::remove(secretName(), &error);
+		secrets::remove(m_secretName, &error);
 		return;
 	}
 	QJsonObject o;
@@ -851,7 +848,7 @@ void TwitchAuth::persistIdentityOnly()
 	o.insert(QStringLiteral("user_id"), m_previousUserId);
 	o.insert(QStringLiteral("login"), m_previousLogin);
 	o.insert(QStringLiteral("display_name"), m_identity.displayName);
-	if (!secrets::write(secretName(), QJsonDocument(o).toJson(QJsonDocument::Compact), &error))
+	if (!secrets::write(m_secretName, QJsonDocument(o).toJson(QJsonDocument::Compact), &error))
 		log::error("[twitch] could not update the saved sign-in");
 }
 

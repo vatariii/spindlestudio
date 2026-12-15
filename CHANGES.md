@@ -2,6 +2,37 @@
 
 ## 0.2.0: Stage 2 broadcasting, connected services and music (`develop`, in review)
 
+### Final refinement (2026-12-15)
+
+Gate-by-gate status: [docs/STAGE2_CLOSEOUT.md](docs/STAGE2_CLOSEOUT.md).
+
+- **Workspace.** A redesigned native interface on one set of design tokens: Broadcast with a
+  scene-and-state header, record and live controls that show their state, duration and stop, a
+  collapsible inspector, the mixer, a real transition selector, Now playing and Activity docks and
+  layout presets; a full Audio console (stereo dBFS meters with peak hold and clip latch, faders,
+  monitoring, filters, routing, inspector, track matrix 1–6); Settings with a left navigation, an
+  explanation panel and applied, pending, locked and restart-needed states; Assets and Activity in
+  the same style.
+- **Music.** A Tonearm studio with Tonearm's 10 presets and 4 layouts in an isolated preview
+  (engine contract 1.6, `createAudition`); the live overlay changes only on *Apply to live*. The
+  online animated-artwork lookup asks for consent each time it is switched on. A compact Now
+  playing dock on Broadcast shares one media-session reader with the Music page.
+- **Spindle control.** A versioned local protocol ([docs/SPINDLE_CONTROL_PROTOCOL.md](docs/SPINDLE_CONTROL_PROTOCOL.md))
+  with a client in Spindle Studio and a fake owner for QA. Released Spindle builds do not offer it,
+  so the queue stays read-only; the Spindle side is a proposal awaiting the owner's approval.
+- **Overload diagnostics.** `OverloadAnalyzer` names render, encode, network, reconnect, disk,
+  disk-space, capture and unknown causes with evidence and a suggested fix, with warm-up,
+  hysteresis and cooldown. Advice only. `EngineStats` gains capture counters.
+- **Twitch.** Sign-in state machine tested against a loopback mock; test endpoints use a separate
+  credential slot. Owner checklist: [docs/TWITCH_SETUP.md](docs/TWITCH_SETUP.md).
+- **Enhanced Broadcasting** decision record and the capture-compatibility maintenance strategy:
+  [docs/DECISIONS.md](docs/DECISIONS.md).
+- **Roadmap.** Stages renamed; creator automation and analytics are Stage 3.
+- **Privacy on screen.** Paths in the transport and the *Recording saved* notice show the home
+  folder as `~`. QA screenshots use invented now-playing and request data.
+- **QA.** New focused steps: `workspace`, `meters`, `tonearm`, `spindle-control`, `pages`,
+  `overload`, `twitch-auth`, `stream-record`; `-Scale` for display scaling.
+
 Not a release: no installer, tag or binary is published. Test status for every item, and what is
 still blocked, is in [docs/TEST_REPORT.md](docs/TEST_REPORT.md).
 

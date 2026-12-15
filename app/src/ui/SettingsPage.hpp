@@ -3,6 +3,8 @@
 
 #include "engine/EngineTypes.hpp"
 
+#include <QHash>
+#include <QSet>
 #include <QWidget>
 
 class QCheckBox;
@@ -55,7 +57,21 @@ public:
 	QComboBox *streamService() const { return m_service; }
 	QLineEdit *customServer() const { return m_customServer; }
 
+protected:
+	void resizeEvent(QResizeEvent *event) override;
+
 private:
+	// The explanation panel beside each section: when its changes take
+	// effect, and its state (applied, unsaved, locked while live, restart
+	// needed).
+	struct Side {
+		QWidget *column = nullptr;
+		QLabel *state = nullptr;
+	};
+	void trackPending(const QString &id);
+	void setPending(const QString &id, bool pending);
+	void updateSide();
+	void capFieldWidths();
 	QWidget *addSection(const QString &id, const QString &title, const QString &subtitle, QVBoxLayout **body);
 	void buildGeneral();
 	void buildStream();
@@ -152,6 +168,15 @@ private:
 	QVBoxLayout *m_connectionsLay = nullptr;
 	QLabel *m_about;
 	bool m_selfUpdate = false;
+	bool m_loading = false;
+	QHash<QString, Side> m_side;
+	QHash<QString, QWidget *> m_sectionContent;
+	QSet<QString> m_pending;
+	// What the engine started with (audio format and browser acceleration
+	// take effect only at start).
+	uint32_t m_startSampleRate = 0;
+	QString m_startChannels;
+	bool m_startBrowserHw = false;
 };
 
 } // namespace spindle::ui

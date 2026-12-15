@@ -2536,6 +2536,34 @@ EngineStats ObsEngine::stats(const QString &recordingDirectory)
 	}
 	s.diskKnown = m_diskKnown;
 	s.diskFreeBytes = m_diskFree;
+
+	// Capture sources in the program scene that show nothing: an unhooked
+	// game capture, a closed window, an unplugged camera report zero size.
+	if (OBSScene scene = currentSceneRef()) {
+		struct Count {
+			int sources = 0;
+			int stalled = 0;
+		} count;
+		obs_scene_enum_items(
+			scene,
+			[](obs_scene_t *, obs_sceneitem_t *item, void *param) {
+				auto *c = static_cast<Count *>(param);
+				if (!obs_sceneitem_visible(item))
+					return true;
+				obs_source_t *src = obs_sceneitem_get_source(item);
+				const char *id = src ? obs_source_get_unversioned_id(src) : nullptr;
+				if (id && (!strcmp(id, "game_capture") || !strcmp(id, "window_capture") ||
+					   !strcmp(id, "dshow_input"))) {
+					++c->sources;
+					if (obs_source_get_width(src) == 0 || obs_source_get_height(src) == 0)
+						++c->stalled;
+				}
+				return true;
+			},
+			&count);
+		s.captureSources = count.sources;
+		s.captureStalled = count.stalled;
+	}
 	return s;
 }
 

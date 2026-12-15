@@ -64,6 +64,20 @@ void NowPlayingService::stop()
 	m_reader->stop();
 }
 
+void NowPlayingService::setWanted(const void *viewer, bool wanted)
+{
+	if (wanted)
+		m_viewers.insert(viewer);
+	else
+		m_viewers.remove(viewer);
+	if (!m_viewers.isEmpty() && !isRunning())
+		start();
+	else if (m_viewers.isEmpty() && isRunning())
+		stop();
+	if (wanted)
+		refreshNow();
+}
+
 bool NowPlayingService::isRunning() const
 {
 	return m_reader && m_reader->running();
@@ -86,6 +100,8 @@ bool NowPlayingService::canTogglePlayPause() const
 
 void NowPlayingService::togglePlayPause()
 {
+	if (m_fixtureActive)
+		return;
 	if (!isRunning() || !canTogglePlayPause())
 		return;
 	m_reader->sendCommand(GsmtcCommand::TogglePlayPause, m_current.sourceAppId.toStdWString());
@@ -93,6 +109,8 @@ void NowPlayingService::togglePlayPause()
 
 void NowPlayingService::next()
 {
+	if (m_fixtureActive)
+		return;
 	if (!isRunning() || !canNext())
 		return;
 	m_reader->sendCommand(GsmtcCommand::Next, m_current.sourceAppId.toStdWString());
@@ -100,6 +118,8 @@ void NowPlayingService::next()
 
 void NowPlayingService::previous()
 {
+	if (m_fixtureActive)
+		return;
 	if (!isRunning() || !canPrevious())
 		return;
 	m_reader->sendCommand(GsmtcCommand::Previous, m_current.sourceAppId.toStdWString());
@@ -163,8 +183,35 @@ void NowPlayingService::onSnapshot(const GsmtcSnapshot &s)
 	QMetaObject::invokeMethod(this, [this, np]() { apply(np); }, Qt::QueuedConnection);
 }
 
+void NowPlayingService::setFixture(const NowPlaying *fixture)
+{
+	if (fixture) {
+		if (!m_fixtureActive)
+			m_real = m_current;
+		m_fixtureActive = true;
+		NowPlaying np = *fixture;
+		np.trackSerial = m_current.trackSerial + 1;
+		m_current = np;
+		emit trackChanged();
+		emit changed();
+		return;
+	}
+	if (!m_fixtureActive)
+		return;
+	m_fixtureActive = false;
+	NowPlaying real = m_real;
+	real.trackSerial = m_current.trackSerial + 1;
+	m_current = real;
+	emit trackChanged();
+	emit changed();
+}
+
 void NowPlayingService::apply(const NowPlaying &np)
 {
+	if (m_fixtureActive) {
+		m_real = np;
+		return;
+	}
 	const bool track = np.available != m_current.available || np.trackSerial != m_current.trackSerial ||
 			   np.sourceAppId != m_current.sourceAppId;
 	m_current = np;

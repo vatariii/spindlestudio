@@ -1,5 +1,11 @@
 # Stage 2 test report
 
+> **Final refinement (2026-12-15).** The closeout of this stage, with the R01–R15 gate matrix,
+> the new focused QA steps (`meters`, `overload`, `twitch-auth`, `stream-record`, `tonearm`,
+> `spindle-control`, `pages`) and the owner steps that remain, is in
+> [STAGE2_CLOSEOUT.md](STAGE2_CLOSEOUT.md). The rows below are from the earlier full runs and are
+> kept as evidence; where the refinement pass changed a row's status, the row says so.
+
 **Build:** Spindle Studio 0.2.0 (Stage 2), engine contract 1.4, libobs 33.0.3 (commit f2aa9ce),
 RelWithDebInfo, Direct3D 11. Tonearm 0.4.2 (commit 1940a00f) built with `scripts/build-tonearm.ps1`.
 Final build `50583b1`. The full QA runs ran on `26dfb1b`, which differs only in win-capture's
@@ -43,7 +49,7 @@ possible at all. **PLANNED** = Stage 3 or 4, labelled as upcoming in the app.
 | NVENC H.264 for streaming | IMPLEMENTED + VERIFIED | `stream-local`: encoder NVIDIA NVENC H.264, 2604 kbps at 1280×720 |
 | Twitch VOD track (track 2) | IMPLEMENTED + VERIFIED locally | `stream-vod` sends the Twitch service configuration with the VOD track to a local listener; ffprobe sees two audio streams in the capture. How Twitch itself uses the track can only be checked with an approved broadcast |
 | A real stream to Twitch | BLOCKED | Needs the owner's approval of that particular broadcast. Not attempted |
-| Twitch Enhanced Broadcasting | BLOCKED (not possible) | It is part of OBS Studio's own application, not libobs, and its configuration service is not a public API. Disclosed as "Not used — single rendition" in the Go Live sheet (`golive-sheet` checks this) and in Settings › Stream |
+| Twitch Enhanced Broadcasting | Not offered (decision record) | Its workflow is part of OBS Studio's own frontend, and Twitch has not published a way for independent applications to use it; Spindle Studio sends one rendition and does not present itself as another application. Disclosed as "Not used — single rendition" in the Go Live sheet (`golive-sheet` checks this) and in Settings › Stream. Record: [DECISIONS.md D1](DECISIONS.md#d1-twitch-enhanced-broadcasting-one-rendition-not-offered) |
 
 ### Sources and transitions
 
@@ -59,7 +65,7 @@ possible at all. **PLANNED** = Stage 3 or 4, labelled as upcoming in the app.
 
 | Requirement | Status | Evidence / note |
 | --- | --- | --- |
-| Device-code sign-in, public Client ID, no client secret | IMPLEMENTED, UNVERIFIED against Twitch | Self-tested offline (34 passed, 0 failed): only the six read scopes are requested, never a write, edit, manage or bot scope; form bodies are encoded; credentials go only over HTTPS; tokens, device codes and refresh tokens are redacted. A real sign-in needs a Client ID registered by the owner |
+| Device-code sign-in, public Client ID, no client secret | IMPLEMENTED, UNVERIFIED against Twitch | Refinement pass: `twitch-auth` runs the sign-in state machine against a loopback mock (expired and revoked tokens, unreachable Twitch, expired device code, *connected* only after validation). Self-tested offline (34 passed, 0 failed): only the six read scopes are requested, never a write, edit, manage or bot scope; form bodies are encoded; credentials go only over HTTPS; tokens, device codes and refresh tokens are redacted. A real sign-in needs a Client ID registered by the owner |
 | Tokens only in the Credential Manager | IMPLEMENTED + VERIFIED | `secrets`: write, read and delete in an isolated namespace, value never in settings or log. `twitch`: no token fields in settings |
 | EventSub: de-duplication, bounded queue, age check | IMPLEMENTED + VERIFIED offline | `twitch`: the same notification twice is accepted once; an hour-old message is rejected; the queue drains. Self-tests: the queue keeps the newest 500 and counts drops; revocation; `session_reconnect`; subscriptions only for granted scopes; RFC 6455 framing, fragmentation, size limits, UTF-8 and close codes |
 | EventSub reconnect backoff (1–60 s, jitter) and a live session | IMPLEMENTED, UNVERIFIED | Not exercised offline. A live session is BLOCKED on sign-in |
@@ -83,7 +89,7 @@ possible at all. **PLANNED** = Stage 3 or 4, labelled as upcoming in the app.
 
 | Requirement | Status | Evidence / note |
 | --- | --- | --- |
-| dBFS meters with peak hold and clip latch | IMPLEMENTED, PARTLY VERIFIED | `audio`: meter reads -20.0 dBFS for the −20 dBFS test tone. Peak hold and the clip latch are drawn by the meter widget; no step asserts them |
+| dBFS meters with peak hold and clip latch | IMPLEMENTED + VERIFIED | `audio`: meter reads -20.0 dBFS for the −20 dBFS test tone. Refinement pass: `meters` asserts the 1.5 s stereo peak hold, the clip latch at −0.5 dBFS and its reset |
 | Filters: RNNoise, gate/expander, EQ, compressor, limiter, gain | IMPLEMENTED + VERIFIED | `filters`: each added, reordered, bypassed and removed |
 | Six tracks; 1 live, 2 Twitch VOD, 3 recording | IMPLEMENTED + VERIFIED | `record-av1`: three audio tracks, each carrying its own tone (see *Recording evidence*) |
 | Mute, volume, monitoring, routing | IMPLEMENTED + VERIFIED | `audio` |
@@ -111,7 +117,7 @@ possible at all. **PLANNED** = Stage 3 or 4, labelled as upcoming in the app.
 | --- | --- | --- |
 | Now playing (Windows media sessions) | IMPLEMENTED + VERIFIED | `music`: reads while the page is shown, stops when hidden. Nothing is sent to the media session |
 | Spindle queue, read-only | IMPLEMENTED + VERIFIED | Self-tests on fixture databases (schema versions 0 and 2, read-only open). The real database was opened read-only |
-| Tonearm as a native source | IMPLEMENTED, PARTLY VERIFIED | Tonearm 0.4.2 loads from `spindle-plugins` and its source type is available (`music` step). Its on-air rendering was not checked by a step |
+| Tonearm as a native source | IMPLEMENTED + VERIFIED | Tonearm 0.4.2 loads from `spindle-plugins`. Refinement pass: `tonearm` renders all 40 preset × layout looks in an isolated audition, checks Arcade, Frequency, the hidden lifecycle and the apply boundary, and records an output capture |
 | No chat replies, skips or queue changes during QA | Verified by design | No QA step presses a transport control or writes to Spindle; the Tonearm checkout was unchanged after its build |
 
 Music self-tests: 61 passed, 0 failed. The music screenshot shows the owner's real track and request
@@ -141,9 +147,9 @@ queue, so it is kept out of the repository.
 | Alerts with a bounded queue, replay and skip | 3 |
 | Music ducking from meters; Tonearm settings in the Music page | 3 |
 | Native overlay renderer; hotkey editing | 3 |
-| Automation Studio and Kerlo Bot rules with dry run and audit log | 4 |
-| Insights (local history, no telemetry upload) | 4 |
-| Plugin API for third-party extensions | 4 |
+| Automation Studio and Kerlo Bot rules with dry run and audit log | 3 |
+| Insights (local history, no telemetry upload) | 3 |
+| Plugin API for third-party extensions | 3 |
 
 ## Recording evidence (final run)
 
@@ -274,8 +280,8 @@ only after a confirmed Go Live; a browser source starts CEF, which loads the pag
 2. **The VOD track at Twitch is unproven.** It reaches a local listener as a second audio stream;
    whether Twitch's VODs use it needs one approved broadcast and a check of the VOD's audio.
 3. **Encoder contention.** NVENC is shared with other applications; Stage 1 measured repeated
-   frames under load. The moving test pattern now makes repeats visible, but there is no overload
-   warning yet.
+   frames under load. The refinement pass adds overload diagnostics that name the cause, tested on
+   injected counters; a real overload has not been induced.
 4. **In-process libobs and CEF.** A crashing plugin or browser helper can take the app down. Each
    upstream update needs the full QA again.
 5. **Real collections.** Migration is tested on a synthetic fixture. A real OBS import may contain

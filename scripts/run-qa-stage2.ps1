@@ -20,7 +20,8 @@ param(
 	[int]$RtmpPort = 19350,
 	[switch]$Clean,
 	[switch]$ChecksOnly,  # only re-run the ffprobe checks on the last run's files
-	[string[]]$Only = @() # focused run of these steps only (no restart run, no file checks)
+	[string[]]$Only = @(), # focused run of these steps only (no restart run, no file checks)
+	[double]$Scale = 0     # e.g. 1.5 for a 150% screenshot run (focused runs only)
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -85,6 +86,7 @@ function Invoke-Qa([string]$Tag, [string[]]$Steps, [string]$ConfigDir, [string]$
 	$scriptFile = Join-Path $OutRoot "$Tag.json"
 	[IO.File]::WriteAllText($scriptFile, ($script | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
 	$qaArgs = @('--config-dir', $ConfigDir, '--qa', $scriptFile, '--qa-out', $OutDir)
+	if ($Scale -gt 0) { $qaArgs += @('--scale', $Scale.ToString([Globalization.CultureInfo]::InvariantCulture)) }
 	$argLine = ($qaArgs | ForEach-Object { '"' + $_ + '"' }) -join ' '
 	$p = Start-Process -FilePath $exe -ArgumentList $argLine -WorkingDirectory $bin -PassThru -Wait
 	$txt = Join-Path $OutDir "$Tag-results.txt"
@@ -106,7 +108,8 @@ $Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 if ($Only.Count -gt 0) {
 	$focusCfg = Join-Path $OutRoot 'config-focus'
 	if (Test-Path $focusCfg) { Remove-Item -Recurse -Force $focusCfg }
-	$code = Invoke-Qa 's2-focus' (@('baseline') + $Only) $focusCfg $out
+	$focusTag = if ($Scale -gt 0) { 's2-focus-dpi' + [int]($Scale * 100) } else { 's2-focus' }
+	$code = Invoke-Qa $focusTag (@('baseline') + $Only) $focusCfg $out
 	exit $code
 }
 if (-not $ChecksOnly) {

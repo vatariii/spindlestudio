@@ -15,6 +15,7 @@
 #include "engine/EngineTypes.hpp"
 
 #include <QObject>
+#include <QSize>
 
 class QWidget;
 
@@ -40,6 +41,24 @@ public:
 	virtual bool safeAreas() const = 0;
 	virtual void setRenderingEnabled(bool enabled) = 0;
 	virtual bool renderingEnabled() const = 0;
+};
+
+// Isolated audition of a source (contract 1.6): a private copy of the source,
+// rendered only in its own view over a checkerboard. The copy is never added
+// to a scene, never reaches the program output or a recording, and changing
+// it never changes the live source. The caller copies settingsJson() to the
+// live source when the user applies the change.
+class SourceAudition {
+public:
+	virtual ~SourceAudition() = default;
+	virtual QWidget *widget() = 0;
+	// Settings set on the copy (not defaults), as a JSON object.
+	virtual QString settingsJson() const = 0;
+	// Merges the JSON object into the copy's settings.
+	virtual bool updateSettings(const QString &patchJson, QString *error) = 0;
+	// The copy's current size in canvas pixels (0x0 while it draws nothing).
+	virtual QSize sourceSize() const = 0;
+	virtual void setRenderingEnabled(bool enabled) = 0;
 };
 
 class BroadcastEngine : public QObject {
@@ -171,6 +190,11 @@ public:
 
 	// Preview ------------------------------------------------------------
 	virtual PreviewView *createProgramPreview(QWidget *parent) = 0;
+	// Contract 1.6: a private copy of a source of typeId with the given
+	// settings (a JSON object; empty for the type's defaults). Returns null
+	// when the type is not loaded. The caller owns the result.
+	virtual SourceAudition *createAudition(const QString &typeId, const QString &settingsJson, QWidget *parent,
+					       QString *error) = 0;
 
 signals:
 	void scenesChanged();

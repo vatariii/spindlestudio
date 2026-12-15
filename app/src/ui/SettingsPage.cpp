@@ -29,6 +29,7 @@
 #include <QListWidget>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QResizeEvent>
 #include <QScrollArea>
 #include <QSpinBox>
 #include <QStackedWidget>
@@ -121,22 +122,42 @@ QString encoderSummary(BroadcastEngine *engine, const QString &chosen, const QSt
 			 : QStringLiteral("%1 · encoder defaults").arg(which);
 }
 
+// The explanation panel's text: when a section's changes take effect.
+QString sectionNotes(const QString &id)
+{
+	static const QHash<QString, QString> notes{
+		{QStringLiteral("general"), QStringLiteral("Applies as you change it and is remembered for next time.")},
+		{QStringLiteral("stream"),
+		 QStringLiteral("Used for the next stream after you press Save. A stream that is running is never "
+				"changed.\n\nThe stream key is kept in Windows Credential Manager, never in settings files.")},
+		{QStringLiteral("output"),
+		 QStringLiteral("Used for the next recording after you press Save. A recording in progress is never "
+				"changed.\n\nThe studio preset changes video and recording together, only when you press its "
+				"button.")},
+		{QStringLiteral("audio"),
+		 QStringLiteral("Saved as you choose. The audio engine uses it the next time Spindle Studio starts.\n\n"
+				"Devices, filters and track routing are in the Audio workspace.")},
+		{QStringLiteral("video"),
+		 QStringLiteral("Applied when you press Apply. The engine resets video to do it, so it is locked while "
+				"recording or streaming.")},
+		{QStringLiteral("transitions"),
+		 QStringLiteral("Applied when you press Apply transition. The next scene switch uses it.")},
+		{QStringLiteral("hotkeys"),
+		 QStringLiteral("Shortcuts work while Spindle Studio is the active window. There is no shortcut for Go "
+				"Live, on purpose.")},
+		{QStringLiteral("connections"),
+		 QStringLiteral("Signing in happens in your browser. Tokens are kept in Windows Credential Manager. An "
+				"account shows as connected only after sign-in succeeds.")},
+		{QStringLiteral("advanced"),
+		 QStringLiteral("Browser-source hardware acceleration takes effect the next time Spindle Studio "
+				"starts.")},
+		{QStringLiteral("about"), QStringLiteral("Version, licences and the OBS components in this build.")}};
+	return notes.value(id);
+}
+
 const char *const kPresetAv1 = "obs_nvenc_av1_tex";
 const char *const kPresetH264 = "obs_nvenc_h264_tex";
 
-QString transitionName(const QString &id)
-{
-	static const QHash<QString, QString> names = {
-		{"fade_transition", "Fade"},
-		{"cut_transition", "Cut"},
-		{"swipe_transition", "Swipe"},
-		{"slide_transition", "Slide"},
-		{"fade_to_color_transition", "Fade to colour"},
-		{"wipe_transition", "Luma wipe"},
-		{"obs_stinger_transition", "Stinger (video file)"},
-	};
-	return names.value(id, id);
-}
 
 } // namespace
 
@@ -194,6 +215,126 @@ SettingsPage::SettingsPage(Studio *studio, MainWindow *window, QWidget *parent)
 			loadFromProfile(); // profile replaced elsewhere (onboarding, Audio page)
 	});
 	loadFromProfile();
+	const ProfileConfig &start = m_studio->settings().profile();
+	m_startSampleRate = start.audio.sampleRate;
+	m_startChannels = start.audio.channelSetup;
+	m_startBrowserHw = m_studio->settings().browserHwAccel;
+	capFieldWidths();
+	for (const QString &id : {QStringLiteral("stream"), QStringLiteral("output"), QStringLiteral("video"),
+				  QStringLiteral("transitions")})
+		trackPending(id);
+	connect(m_sampleRate, &QComboBox::activated, this, &SettingsPage::updateSide);
+	connect(m_channels, &QComboBox::activated, this, &SettingsPage::updateSide);
+	connect(m_browserHw, &QCheckBox::toggled, this, &SettingsPage::updateSide);
+	updateSide();
+}
+
+void SettingsPage::resizeEvent(QResizeEvent *event)
+{
+	QWidget::resizeEvent(event);
+	const bool wide = m_stack->width() >= 1120;
+	for (const Side &side : std::as_const(m_side))
+		side.column->setVisible(wide);
+}
+
+// Form fields keep a readable width instead of stretching across the page.
+void SettingsPage::capFieldWidths()
+{
+	for (QFormLayout *f : m_stack->findChildren<QFormLayout *>())
+		for (int row = 0; row < f->rowCount(); ++row) {
+			QLayoutItem *item = f->itemAt(row, QFormLayout::FieldRole);
+			QWidget *w = item ? item->widget() : nullptr;
+			if (qobject_cast<QComboBox *>(w) || qobject_cast<QLineEdit *>(w) || qobject_cast<QAbstractSpinBox *>(w))
+				w->setMaximumWidth(560);
+		}
+}
+
+// Any edit in a section with a Save/Apply button marks it unsaved until it
+// is saved, applied or reloaded.
+void SettingsPage::trackPending(const QString &id)
+{
+	QWidget *content = m_sectionContent.value(id);
+	if (!content)
+		return;
+	auto mark = [this, id]() {
+		if (!m_loading && !m_selfUpdate)
+			setPending(id, true);
+	};
+	for (QComboBox *c : content->findChildren<QComboBox *>()) {
+		connect(c, &QComboBox::activated, this, mark);
+		if (c->isEditable())
+			connect(c, &QComboBox::editTextChanged, this, mark);
+	}
+	for (QLineEdit *e : content->findChildren<QLineEdit *>())
+		if (!qobject_cast<QComboBox *>(e->parentWidget()))
+			connect(e, &QLineEdit::textEdited, this, mark);
+	for (QSpinBox *b : content->findChildren<QSpinBox *>())
+		connect(b, &QSpinBox::valueChanged, this, mark);
+	for (QCheckBox *b : content->findChildren<QCheckBox *>())
+		connect(b, &QCheckBox::clicked, this, mark);
+}
+
+void SettingsPage::setPending(const QString &id, bool pending)
+{
+	const bool changed = pending ? !m_pending.contains(id) : m_pending.remove(id);
+	if (pending)
+		m_pending.insert(id);
+	if (changed)
+		updateSide();
+}
+
+void SettingsPage::updateSide()
+{
+	BroadcastEngine *engine = m_studio->engine();
+	const bool active = engine->outputsActive();
+	const StreamPhase sp = engine->streamingStatus().phase;
+	const bool streamBusy = sp != StreamPhase::Idle && sp != StreamPhase::Failed;
+	auto set = [this](const QString &id, const QString &text, const QString &tone) {
+		QLabel *l = m_side.value(id).state;
+		if (!l)
+			return;
+		l->setText(text);
+		l->setVisible(!text.isEmpty());
+		setTone(l, tone);
+	};
+	auto pendingText = [](const QString &, const QString &action) {
+		return QStringLiteral("Unsaved changes. %1 to use them.").arg(action);
+	};
+	set(QStringLiteral("stream"),
+	    streamBusy ? QStringLiteral("Locked: a stream is running. Changes wait until it ends.")
+	    : m_pending.contains(QStringLiteral("stream"))
+		    ? pendingText(QStringLiteral("stream"), QStringLiteral("Press Save stream settings"))
+		    : QStringLiteral("Saved. These settings are used for the next stream."),
+	    streamBusy ? QStringLiteral("warn") : m_pending.contains(QStringLiteral("stream")) ? QStringLiteral("accent") : QStringLiteral("ok"));
+	set(QStringLiteral("output"),
+	    active ? QStringLiteral("Locked: recording or streaming is running.")
+	    : m_pending.contains(QStringLiteral("output"))
+		    ? pendingText(QStringLiteral("output"), QStringLiteral("Press Save output settings"))
+		    : QStringLiteral("Saved. These settings are used for the next recording."),
+	    active ? QStringLiteral("warn") : m_pending.contains(QStringLiteral("output")) ? QStringLiteral("accent") : QStringLiteral("ok"));
+	set(QStringLiteral("video"),
+	    active ? QStringLiteral("Locked: stop recording and streaming to change video.")
+	    : m_pending.contains(QStringLiteral("video"))
+		    ? QStringLiteral("Not applied yet. Press Apply video settings; the preview resets briefly.")
+		    : QStringLiteral("Applied. The engine is running these settings."),
+	    active ? QStringLiteral("warn") : m_pending.contains(QStringLiteral("video")) ? QStringLiteral("accent") : QStringLiteral("ok"));
+	set(QStringLiteral("transitions"),
+	    m_pending.contains(QStringLiteral("transitions")) ? QStringLiteral("Not applied yet. Press Apply transition.")
+							       : QStringLiteral("Applied."),
+	    m_pending.contains(QStringLiteral("transitions")) ? QStringLiteral("accent") : QStringLiteral("ok"));
+	const ProfileConfig &p = m_studio->settings().profile();
+	const bool audioRestart = p.audio.sampleRate != m_startSampleRate || p.audio.channelSetup != m_startChannels;
+	set(QStringLiteral("audio"),
+	    audioRestart ? QStringLiteral("Restart needed: saved, but the engine keeps running %1 kHz %2 until Spindle "
+					  "Studio restarts.")
+				   .arg(m_startSampleRate / 1000.0, 0, 'g', 3)
+				   .arg(m_startChannels.toLower())
+			 : QStringLiteral("Saved and in use."),
+	    audioRestart ? QStringLiteral("warn") : QStringLiteral("ok"));
+	const bool hwRestart = m_studio->settings().browserHwAccel != m_startBrowserHw;
+	set(QStringLiteral("advanced"),
+	    hwRestart ? QStringLiteral("Restart needed for browser-source hardware acceleration.") : QString(),
+	    QStringLiteral("warn"));
 }
 
 QWidget *SettingsPage::addSection(const QString &id, const QString &title, const QString &subtitle,
@@ -212,12 +353,38 @@ QWidget *SettingsPage::addSection(const QString &id, const QString &title, const
 		s->setWordWrap(true);
 		lay->addWidget(s);
 	}
-	content->setMaximumWidth(1040);
+	content->setMaximumWidth(920);
 	auto *outer = new QWidget(scroll);
 	auto *outerLay = new QHBoxLayout(outer);
 	outerLay->setContentsMargins(0, 0, 0, 0);
+	outerLay->setSpacing(0);
 	outerLay->addWidget(content, 1);
+
+	// Explanation panel; hidden when the window is too narrow for it.
+	auto *column = new QWidget(outer);
+	auto *colLay = new QVBoxLayout(column);
+	colLay->setContentsMargins(0, 26, 32, 28);
+	auto *side = panel(column, "Card");
+	side->setFixedWidth(300);
+	auto *sideLay = new QVBoxLayout(side);
+	sideLay->setContentsMargins(18, 16, 18, 18);
+	sideLay->setSpacing(8);
+	sideLay->addWidget(label(QStringLiteral("When changes apply"), "SectionTitle", side));
+	auto *notes = label(sectionNotes(id), "Muted", side);
+	notes->setWordWrap(true);
+	sideLay->addWidget(notes);
+	auto *state = label(QString(), nullptr, side);
+	state->setWordWrap(true);
+	state->setObjectName(QStringLiteral("SettingsState"));
+	sideLay->addSpacing(4);
+	sideLay->addWidget(state);
+	state->hide();
+	colLay->addWidget(side);
+	colLay->addStretch(1);
+	outerLay->addWidget(column, 0, Qt::AlignTop);
 	outerLay->addStretch(0);
+	m_side.insert(id, Side{column, state});
+	m_sectionContent.insert(id, content);
 	scroll->setWidget(outer);
 	m_stack->addWidget(scroll);
 	m_nav->addItem(title);
@@ -443,13 +610,13 @@ void SettingsPage::buildStream()
 	// Enhanced Broadcasting disclosure ---------------------------------------
 	QVBoxLayout *eLay = nullptr;
 	auto *eb = card(content, QStringLiteral("Twitch Enhanced Broadcasting"),
-			QStringLiteral("Not available in Spindle Studio. In OBS Studio 33 this feature (several video "
-				       "renditions sent at once) is part of OBS Studio's own application, not of the "
-				       "libobs engine or its plugins, and its configuration service is not a documented "
-				       "public API. Spindle Studio streams one rendition (the settings above) and does "
-				       "not imitate another application to obtain it."),
+			QStringLiteral("Not available in Spindle Studio, because Twitch has not published a way for "
+				       "independent apps to use it. Spindle Studio sends one video quality using the "
+				       "settings above; extra quality options for viewers depend on Twitch's own "
+				       "transcoding of your channel. Spindle Studio does not imitate another "
+				       "application to get it."),
 			&eLay);
-	eLay->addWidget(chip(QStringLiteral("Single rendition"), QStringLiteral("planned"), eb), 0, Qt::AlignLeft);
+	eLay->addWidget(chip(QStringLiteral("One video quality"), QString(), eb), 0, Qt::AlignLeft);
 	lay->addWidget(eb);
 
 	auto *buttons = new QHBoxLayout;
@@ -602,6 +769,7 @@ bool SettingsPage::saveStreamFromForm(QString *error)
 		  s.videoBitrateKbps, s.keyframeSec, s.scaledWidth, s.scaledHeight, s.liveTrack + 1,
 		  s.vodTrack ? QByteArray::number(s.vodTrackIndex + 1).constData() : "off");
 	emit m_studio->notify(QStringLiteral("info"), QStringLiteral("Stream settings saved. They apply to the next stream."));
+	setPending(QStringLiteral("stream"), false);
 	return true;
 }
 
@@ -804,6 +972,8 @@ bool SettingsPage::applyStudioPreset(QString *error, bool askFirst)
 	loadFromProfile();
 	log::info("[settings] studio preset applied (1440p60, AV1 CQP18 hybrid MP4 tracks 1-3, stream H.264 1080p)");
 	emit m_studio->notify(QStringLiteral("info"), QStringLiteral("Studio preset applied."));
+	setPending(QStringLiteral("output"), false);
+	setPending(QStringLiteral("video"), false);
 	return true;
 }
 
@@ -931,7 +1101,7 @@ void SettingsPage::buildTransitions()
 	m_transition = new QComboBox(tCard);
 	m_transition->setAccessibleName(QStringLiteral("Transition type"));
 	for (const QString &id : m_studio->engine()->transitionTypes())
-		m_transition->addItem(transitionName(id), id);
+		m_transition->addItem(transitionLabel(id), id);
 	m_transitionMs = new QSpinBox(tCard);
 	m_transitionMs->setRange(50, 10000);
 	m_transitionMs->setSingleStep(50);
@@ -1005,8 +1175,9 @@ void SettingsPage::buildTransitions()
 		p.transition.settingsJson =
 			s.isEmpty() ? QString() : QString::fromUtf8(QJsonDocument(s).toJson(QJsonDocument::Compact));
 		commitProfile(p);
+		setPending(QStringLiteral("transitions"), false);
 		emit m_studio->notify(QStringLiteral("info"),
-				      QStringLiteral("Transition set to %1.").arg(transitionName(p.transition.type)));
+				      QStringLiteral("Transition set to %1.").arg(transitionLabel(p.transition.type)));
 	});
 	updateVisibility();
 }
@@ -1154,6 +1325,17 @@ void SettingsPage::refreshStatus()
 
 void SettingsPage::loadFromProfile()
 {
+	m_loading = true;
+	struct Done {
+		SettingsPage *page;
+		~Done()
+		{
+			page->m_loading = false;
+			page->m_pending.clear();
+			if (!page->m_side.isEmpty())
+				page->updateSide();
+		}
+	} done{this};
 	const ProfileConfig &p = m_studio->settings().profile();
 	const QSignalBlocker b1(m_transitionMs);
 	m_base->setCurrentText(QStringLiteral("%1x%2").arg(p.video.baseWidth).arg(p.video.baseHeight));
@@ -1260,6 +1442,8 @@ void SettingsPage::updateOutputLock()
 					    : QStringLiteral("Not applied. Your current settings are kept until you apply "
 							     "it."));
 	setTone(m_presetState, presetActive ? QStringLiteral("ok") : QString());
+	if (!m_side.isEmpty())
+		updateSide();
 }
 
 void SettingsPage::updateEncoderSummary()
@@ -1333,6 +1517,7 @@ bool SettingsPage::applyVideoFromForm(QString *error)
 		  v.colorSpace.toUtf8().constData(), v.colorRange.toUtf8().constData());
 	updateOutputLock();
 	emit m_studio->notify(QStringLiteral("info"), QStringLiteral("Video settings applied."));
+	setPending(QStringLiteral("video"), false);
 	return true;
 }
 
@@ -1372,6 +1557,7 @@ bool SettingsPage::saveOutputFromForm(QString *error)
 		  p.recording.videoEncoderId.isEmpty() ? "auto" : p.recording.videoEncoderId.toUtf8().constData(),
 		  int(QJsonDocument::fromJson(p.recording.videoEncoderSettingsJson.toUtf8()).object().size()), tracks);
 	emit m_studio->notify(QStringLiteral("info"), QStringLiteral("Output settings saved."));
+	setPending(QStringLiteral("output"), false);
 	return true;
 }
 

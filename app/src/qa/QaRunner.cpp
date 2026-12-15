@@ -244,6 +244,14 @@ void QaRunner::runNext()
 		{QStringLiteral("assets"), &QaRunner::stepAssets},
 		{QStringLiteral("golive-sheet"), &QaRunner::stepGoLiveSheet},
 		{QStringLiteral("maximized"), &QaRunner::stepMaximized},
+		{QStringLiteral("workspace"), &QaRunner::stepWorkspace},
+		{QStringLiteral("tonearm"), &QaRunner::stepTonearm},
+		{QStringLiteral("spindle-control"), &QaRunner::stepSpindleControl},
+		{QStringLiteral("pages"), &QaRunner::stepPages},
+		{QStringLiteral("overload"), &QaRunner::stepOverload},
+		{QStringLiteral("twitch-auth"), &QaRunner::stepTwitchAuth},
+		{QStringLiteral("stream-record"), &QaRunner::stepStreamRecord},
+		{QStringLiteral("meters"), &QaRunner::stepMeters},
 	};
 	const auto fn = steps.value(m_current);
 	if (!fn) {
@@ -330,6 +338,18 @@ QImage QaRunner::previewGrab()
 	    !GetWindowRect(reinterpret_cast<HWND>(preview->winId()), &pr))
 		return {};
 	return image.copy(QRect(pr.left - origin.x(), pr.top - origin.y(), pr.right - pr.left, pr.bottom - pr.top));
+}
+
+QImage QaRunner::nativeGrab(QWidget *widget)
+{
+	QApplication::processEvents();
+	QPoint origin;
+	const QImage image = captureWindow(m_window, &origin);
+	RECT r{};
+	if (image.isNull() || !widget || !widget->isVisible() ||
+	    !GetWindowRect(reinterpret_cast<HWND>(widget->winId()), &r))
+		return {};
+	return image.copy(QRect(r.left - origin.x(), r.top - origin.y(), r.right - r.left, r.bottom - r.top));
 }
 
 QString QaRunner::mainSceneUuid() const

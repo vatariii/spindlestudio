@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "ui/Widgets.hpp"
 
+#include <QHash>
+
 #include <algorithm>
 
 #include "ui/Icons.hpp"
@@ -253,6 +255,20 @@ void applyDarkTitleBar(QWidget *window)
 	DwmSetWindowAttribute(hwnd, 35 /* DWMWA_CAPTION_COLOR */, &caption, sizeof(caption));
 	const COLORREF border = RGB(theme::line.red(), theme::line.green(), theme::line.blue());
 	DwmSetWindowAttribute(hwnd, 34 /* DWMWA_BORDER_COLOR */, &border, sizeof(border));
+}
+
+QString transitionLabel(const QString &id)
+{
+	static const QHash<QString, QString> names = {
+		{"fade_transition", "Fade"},
+		{"cut_transition", "Cut"},
+		{"swipe_transition", "Swipe"},
+		{"slide_transition", "Slide"},
+		{"fade_to_color_transition", "Fade to colour"},
+		{"wipe_transition", "Luma wipe"},
+		{"obs_stinger_transition", "Stinger (video file)"},
+	};
+	return names.value(id, id);
 }
 
 } // namespace spindle::ui

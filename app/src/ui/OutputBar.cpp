@@ -2,6 +2,7 @@
 #include "ui/OutputBar.hpp"
 
 #include "app/Studio.hpp"
+#include "core/Paths.hpp"
 #include "ui/GoLiveDialog.hpp"
 #include "ui/Icons.hpp"
 #include "ui/Theme.hpp"
@@ -18,54 +19,65 @@
 
 namespace spindle::ui {
 
-namespace {
-// Home folder shown as "~" so the bar stays short (and screenshots do not
-// carry the account name); the full path is in the tooltip.
-QString shortPath(const QString &path)
-{
-	const QString home = QDir::cleanPath(QDir::homePath());
-	const QString clean = QDir::cleanPath(path);
-	if (clean.startsWith(home + QLatin1Char('/'), Qt::CaseInsensitive))
-		return QDir::toNativeSeparators(QStringLiteral("~") + clean.mid(home.size()));
-	return QDir::toNativeSeparators(clean);
-}
-} // namespace
-
 using namespace engine;
 
 OutputBar::OutputBar(Studio *studio, QWidget *parent) : QFrame(parent), m_studio(studio)
 {
-	setObjectName(QStringLiteral("Panel"));
+	// The studio header: always visible above every page, so recording and
+	// streaming are never more than one click away. Left: the program
+	// context (current scene, collection, page). Right: recording and
+	// streaming, each with a text state, a duration and its own control.
+	setObjectName(QStringLiteral("StudioHeader"));
+	setAccessibleName(QStringLiteral("Studio header"));
 	auto *lay = new QHBoxLayout(this);
-	lay->setContentsMargins(12, 8, 12, 8);
+	lay->setContentsMargins(16, 8, 12, 8);
 	lay->setSpacing(10);
 
-	m_record = button(QStringLiteral("Start recording"), QStringLiteral("record"), this);
-	m_record->setIcon(icon(QStringLiteral("record"), theme::rec));
-	m_record->setIconSize(QSize(16, 16));
-	m_record->setAccessibleName(QStringLiteral("Start recording"));
-	m_record->setToolTip(QStringLiteral("Record the program output to a local file (Ctrl+R)"));
-	lay->addWidget(m_record);
+	auto *context = new QVBoxLayout;
+	context->setSpacing(0);
+	m_contextTitle = elidedLabel(QString(), this);
+	m_contextTitle->setObjectName(QStringLiteral("HeaderTitle"));
+	m_contextTitle->setMinimumWidth(120);
+	m_contextDetail = elidedLabel(QString(), this);
+	m_contextDetail->setObjectName(QStringLiteral("Hint"));
+	m_contextDetail->setMinimumWidth(120);
+	context->addWidget(m_contextTitle);
+	context->addWidget(m_contextDetail);
+	lay->addLayout(context, 3);
 
+	auto *recTexts = new QVBoxLayout;
+	recTexts->setSpacing(0);
+	auto *recTop = new QHBoxLayout;
+	recTop->setSpacing(8);
 	m_dot = new QLabel(this);
 	m_dot->setFixedSize(10, 10);
-	lay->addWidget(m_dot);
-
-	auto *texts = new QVBoxLayout;
-	texts->setSpacing(0);
+	m_recChip = chip(QStringLiteral("REC"), QStringLiteral("rec"), this);
+	m_recChip->hide();
 	m_status = elidedLabel(QStringLiteral("Not recording"), this);
 	m_status->setObjectName(QStringLiteral("Value"));
+	recTop->addWidget(m_dot, 0, Qt::AlignVCenter);
+	recTop->addWidget(m_recChip);
+	recTop->addWidget(m_status, 1);
 	m_detail = elidedLabel(QString(), this);
 	m_detail->setObjectName(QStringLiteral("Hint"));
 	m_detail->setTextInteractionFlags(Qt::TextSelectableByMouse);
-	m_detail->setMinimumWidth(120);
-	texts->addWidget(m_status);
-	texts->addWidget(m_detail);
-	lay->addLayout(texts, 2);
+	m_detail->setMinimumWidth(110);
+	recTexts->addLayout(recTop);
+	recTexts->addWidget(m_detail);
+	lay->addLayout(recTexts, 2);
 
 	m_openFolder = toolButton(QStringLiteral("folder"), QStringLiteral("Open the recording folder in Explorer"), this);
 	m_openFolder->setAccessibleName(QStringLiteral("Open recordings folder"));
 	lay->addWidget(m_openFolder);
+
+	m_record = button(QStringLiteral("Start recording"), QStringLiteral("record"), this);
+	m_record->setObjectName(QStringLiteral("TransportButton"));
+	m_record->setIcon(icon(QStringLiteral("record"), theme::rec));
+	m_record->setIconSize(QSize(16, 16));
+	m_record->setAccessibleName(QStringLiteral("Start recording"));
+	m_record->setToolTip(QStringLiteral("Record the program output to a local file (Ctrl+R)"));
+	m_record->setMinimumWidth(150);
+	lay->addWidget(m_record);
 
 	auto *sep = new QFrame(this);
 	sep->setObjectName(QStringLiteral("Divider"));
@@ -84,16 +96,22 @@ OutputBar::OutputBar(Studio *studio, QWidget *parent) : QFrame(parent), m_studio
 	streamTop->addWidget(m_streamStatus, 1);
 	m_streamDetail = elidedLabel(QString(), this);
 	m_streamDetail->setObjectName(QStringLiteral("Hint"));
-	m_streamDetail->setMinimumWidth(160);
+	m_streamDetail->setMinimumWidth(130);
 	streamTexts->addLayout(streamTop);
 	streamTexts->addWidget(m_streamDetail);
 	lay->addLayout(streamTexts, 3);
 
 	m_live = button(QStringLiteral("Go Live"), QStringLiteral("primary"), this);
+	m_live->setObjectName(QStringLiteral("TransportButton"));
 	m_live->setIcon(icon(QStringLiteral("live")));
 	m_live->setIconSize(QSize(16, 16));
 	m_live->setMinimumWidth(132);
 	lay->addWidget(m_live);
+
+	BroadcastEngine *engine = m_studio->engine();
+	connect(engine, &BroadcastEngine::currentSceneChanged, this, &OutputBar::updateContext);
+	connect(engine, &BroadcastEngine::scenesChanged, this, &OutputBar::updateContext);
+	connect(m_studio, &Studio::activeCollectionChanged, this, &OutputBar::updateContext);
 
 	connect(m_live, &QPushButton::clicked, this, [this]() {
 		switch (m_streamPhase) {
@@ -135,6 +153,31 @@ OutputBar::OutputBar(Studio *studio, QWidget *parent) : QFrame(parent), m_studio
 	connect(&m_timer, &QTimer::timeout, this, &OutputBar::tick);
 	applyStatus(m_studio->engine()->recordingStatus());
 	applyStream(m_studio->engine()->streamingStatus());
+	updateContext();
+}
+
+void OutputBar::setPageName(const QString &page)
+{
+	m_page = page;
+	updateContext();
+}
+
+void OutputBar::updateContext()
+{
+	const QString current = m_studio->engine()->currentSceneUuid();
+	QString scene;
+	for (const SceneInfo &s : m_studio->engine()->scenes())
+		if (s.uuid == current)
+			scene = s.name;
+	setElidedText(m_contextTitle, scene.isEmpty() ? QStringLiteral("No scene") : scene);
+	m_contextTitle->setToolTip(QStringLiteral("Program scene: %1").arg(scene.isEmpty() ? QStringLiteral("none") : scene));
+	QStringList parts;
+	parts << QStringLiteral("Program scene");
+	if (!m_studio->activeCollection().isEmpty())
+		parts << m_studio->activeCollection();
+	if (!m_page.isEmpty())
+		parts << m_page;
+	setElidedText(m_contextDetail, parts.join(QStringLiteral(" · ")));
 }
 
 void OutputBar::requestGoLive()
@@ -177,8 +220,13 @@ void OutputBar::applyStream(const StreamStatus &status)
 		text = QStringLiteral("Not streaming");
 		const StreamConfig &cfg = m_studio->settings().profile().stream;
 		QString reason;
-		if (!GoLiveDialog::canOffer(m_studio, &reason))
-			detail = reason;
+		m_streamDetail->setToolTip(QString());
+		if (!GoLiveDialog::canOffer(m_studio, &reason)) {
+			// The header keeps a short form; the full reason is the tooltip
+			// and is repeated in the Go Live sheet.
+			detail = m_studio->hasStreamKey(cfg.service) ? reason : QStringLiteral("Setup needed · Settings › Stream");
+			m_streamDetail->setToolTip(reason);
+		}
 		else
 			detail = cfg.service == QLatin1String("twitch") ? QStringLiteral("Twitch · ready")
 									: QStringLiteral("Custom server · ready");
@@ -270,7 +318,7 @@ void OutputBar::applyStatus(const OutputStatus &status)
 		m_record->setEnabled(true);
 		setElidedText(m_status, QStringLiteral("Not recording"));
 		setElidedText(m_detail, status.path.isEmpty()
-					  ? QStringLiteral("Saves to %1").arg(shortPath(m_studio->settings().profile().recording.directory))
+					  ? QStringLiteral("Saves to %1").arg(paths::forDisplay(m_studio->settings().profile().recording.directory))
 					  : QStringLiteral("Last file: %1").arg(QFileInfo(status.path).fileName()));
 		m_detail->setToolTip(QDir::toNativeSeparators(status.path.isEmpty()
 								      ? m_studio->settings().profile().recording.directory
@@ -309,6 +357,7 @@ void OutputBar::applyStatus(const OutputStatus &status)
 		dot = theme::rec;
 		break;
 	}
+	m_recChip->setVisible(status.phase == OutputPhase::Active);
 	m_record->setAccessibleName(m_record->text());
 	m_record->setProperty("state", state);
 	repolish(m_record);
@@ -321,7 +370,9 @@ void OutputBar::tick()
 {
 	const StreamStatus st = m_studio->engine()->streamingStatus();
 	if (st.phase == StreamPhase::Live) {
-		setElidedText(m_streamStatus, QStringLiteral("%1 · %2").arg(formatDuration(st.elapsedMs), st.serviceName));
+		setElidedText(m_streamStatus, QStringLiteral("%1 %2 · %3")
+						      .arg(st.loopbackTest ? QStringLiteral("Local test") : QStringLiteral("Live"),
+							   formatDuration(st.elapsedMs), st.serviceName));
 		QStringList parts;
 		parts << QStringLiteral("%1 kbps").arg(qRound(st.kbps));
 		parts << QStringLiteral("%1×%2 %3").arg(st.width).arg(st.height).arg(st.videoCodec.toUpper());
@@ -342,7 +393,7 @@ void OutputBar::tick()
 			m_timer.stop();
 		return;
 	}
-	setElidedText(m_status, QStringLiteral("Recording · %1").arg(formatDuration(s.elapsedMs)));
+	setElidedText(m_status, QStringLiteral("Recording %1").arg(formatDuration(s.elapsedMs)));
 	QString detail = QFileInfo(s.path).fileName();
 	if (!s.encoderName.isEmpty())
 		detail += QStringLiteral(" · ") + s.encoderName;

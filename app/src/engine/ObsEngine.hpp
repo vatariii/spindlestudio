@@ -129,6 +129,8 @@ public:
 	EngineStats stats(const QString &recordingDirectory) override;
 
 	PreviewView *createProgramPreview(QWidget *parent) override;
+	SourceAudition *createAudition(const QString &typeId, const QString &settingsJson, QWidget *parent,
+				       QString *error) override;
 
 	// Adapter-internal helpers used by ObsPreview (main thread only).
 	OBSScene currentSceneRef() const;

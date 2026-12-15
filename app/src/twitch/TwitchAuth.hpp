@@ -48,6 +48,9 @@ class TwitchAuth final : public QObject {
 
 public:
 	static constexpr const char *kSecretName = "twitch/oauth";
+	// Used instead once test endpoints are set, so a mock run never touches
+	// the real saved sign-in.
+	static constexpr const char *kTestSecretName = "twitch/oauth-qa-test";
 
 	explicit TwitchAuth(QObject *parent = nullptr);
 	~TwitchAuth() override;
@@ -56,8 +59,8 @@ public:
 	void setClientId(const QString &clientId);
 	QString clientId() const { return m_clientId; }
 
-	// Points id.twitch.tv and api.twitch.tv/helix at a local mock server.
-	// Refuses (returns false) anything other than https, or http on loopback.
+	// Points id.twitch.tv and api.twitch.tv/helix at a local mock server and
+	// switches storage to kTestSecretName. Refuses (returns false) anything other than https, or http on loopback.
 	bool setEndpointsForTesting(const QUrl &idBase, const QUrl &helixBase);
 	QUrl idBase() const { return m_idBase; }
 	QUrl helixBase() const { return m_helixBase; }
@@ -146,6 +149,7 @@ private:
 	QString m_clientId;
 	QUrl m_idBase;
 	QUrl m_helixBase;
+	QString m_secretName = QString::fromLatin1(kSecretName);
 
 	ConnectionState m_state = ConnectionState::SignedOut;
 	QString m_detail;

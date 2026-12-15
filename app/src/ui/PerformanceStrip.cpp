@@ -36,6 +36,7 @@ PerformanceStrip::PerformanceStrip(Studio *studio, QWidget *parent) : QFrame(par
 	lay->addStretch(1);
 	m_canvas = metric(QStringLiteral("Base canvas → scaled output resolution"));
 
+	m_clock.start();
 	m_timer.setInterval(1000);
 	m_timer.setTimerType(Qt::CoarseTimer);
 	connect(&m_timer, &QTimer::timeout, this, &PerformanceStrip::refresh);
@@ -122,6 +123,91 @@ void PerformanceStrip::refresh()
 				  .arg(s.baseHeight)
 				  .arg(s.outputWidth)
 				  .arg(s.outputHeight));
+	diagnose(s);
+	fitCanvasLabel();
+}
+
+// The canvas label is the least important metric: it gives way when the
+// window is too narrow for every value, instead of being clipped.
+void PerformanceStrip::fitCanvasLabel()
+{
+	auto *lay = qobject_cast<QHBoxLayout *>(layout());
+	if (!lay)
+		return;
+	const QMargins m = lay->contentsMargins();
+	int need = m.left() + m.right();
+	int shown = 0;
+	for (QWidget *w : {static_cast<QWidget *>(m_health), static_cast<QWidget *>(m_fps), static_cast<QWidget *>(m_render),
+			   static_cast<QWidget *>(m_lagged), static_cast<QWidget *>(m_skipped), static_cast<QWidget *>(m_cpu),
+			   static_cast<QWidget *>(m_memory), static_cast<QWidget *>(m_disk), static_cast<QWidget *>(m_canvas)}) {
+		need += w->sizeHint().width();
+		++shown;
+	}
+	need += lay->spacing() * (shown - 1);
+	m_canvas->setVisible(need <= width());
+}
+
+void PerformanceStrip::resizeEvent(QResizeEvent *event)
+{
+	QFrame::resizeEvent(event);
+	fitCanvasLabel();
+}
+
+void PerformanceStrip::diagnose(const EngineStats &s)
+{
+	BroadcastEngine *engine = m_studio->engine();
+	const StreamStatus st = engine->streamingStatus();
+	const OutputStatus rec = engine->recordingStatus();
+	HealthSample h;
+	h.tMs = m_clock.elapsed();
+	h.targetFps = s.targetFps;
+	h.activeFps = s.activeFps;
+	h.avgRenderMs = s.avgRenderMs;
+	h.renderLagged = s.renderLagged;
+	h.renderTotal = s.renderTotal;
+	h.encodeSkipped = s.encodeSkipped;
+	h.encodeTotal = s.encodeTotal;
+	h.streaming = st.phase == StreamPhase::Connecting || st.phase == StreamPhase::Live ||
+		      st.phase == StreamPhase::Reconnecting;
+	h.streamLive = st.phase == StreamPhase::Live;
+	h.reconnecting = st.phase == StreamPhase::Reconnecting;
+	h.reconnectAttempts = st.reconnectAttempts;
+	h.streamDropped = st.droppedFrames;
+	h.streamTotal = st.totalFrames;
+	h.congestion = st.congestion;
+	h.recording = rec.phase == OutputPhase::Active;
+	h.recordDropped = rec.droppedFrames;
+	h.recordTotal = rec.totalFrames;
+	h.diskKnown = s.diskKnown;
+	h.diskFreeBytes = s.diskFreeBytes;
+	h.captureSources = s.captureSources;
+	h.captureStalled = s.captureStalled;
+	m_overload.add(h);
+
+	for (const OverloadEvent &ev : m_overload.takeEvents()) {
+		if (!ev.announce)
+			continue;
+		if (ev.kind == OverloadEvent::Kind::Recovered)
+			m_studio->notify(QStringLiteral("info"), QStringLiteral("Recovered: %1.").arg(ev.issue.title));
+		else
+			m_studio->notify(ev.issue.severity == OverloadSeverity::Critical ? QStringLiteral("error")
+											   : QStringLiteral("warn"),
+					 QStringLiteral("%1. %2").arg(ev.issue.title, ev.issue.evidence));
+	}
+
+	const QVector<OverloadIssue> issues = m_overload.active();
+	if (issues.isEmpty() || engine->health() != EngineHealth::Ready)
+		return;
+	const OverloadIssue &top = issues.first();
+	m_health->setText(issues.size() > 1 ? QStringLiteral("%1 (+%2)").arg(top.title).arg(issues.size() - 1)
+					    : top.title);
+	m_health->setProperty("tone", top.severity == OverloadSeverity::Critical ? QStringLiteral("error")
+										 : QStringLiteral("warn"));
+	repolish(m_health);
+	QStringList tip;
+	for (const OverloadIssue &i : issues)
+		tip << QStringLiteral("%1\n%2\n%3").arg(i.title, i.evidence, i.mitigation);
+	m_health->setToolTip(tip.join(QStringLiteral("\n\n")));
 }
 
 } // namespace spindle::ui

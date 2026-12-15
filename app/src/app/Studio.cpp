@@ -47,7 +47,7 @@ Studio::Studio(BroadcastEngine *engine, AppSettings *settings, QObject *parent)
 		if (s.phase == OutputPhase::Inactive && !s.path.isEmpty()) {
 			m_lastRecording = s.path;
 			emit notify(QStringLiteral("info"),
-				    QStringLiteral("Recording saved: %1").arg(QDir::toNativeSeparators(s.path)));
+				    QStringLiteral("Recording saved: %1").arg(paths::forDisplay(s.path)));
 		} else if (s.phase == OutputPhase::Failed) {
 			emit notify(QStringLiteral("error"), s.lastError);
 		}

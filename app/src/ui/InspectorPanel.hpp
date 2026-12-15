@@ -5,6 +5,7 @@
 
 #include <QFrame>
 
+class QCheckBox;
 class QDoubleSpinBox;
 class QLabel;
 class QPushButton;
@@ -24,6 +25,10 @@ class InspectorPanel final : public QFrame {
 
 public:
 	explicit InspectorPanel(Studio *studio, QWidget *parent = nullptr);
+
+signals:
+	void addSourceRequested();
+	void hideRequested();
 
 private:
 	void onSelection(const QString &scene, qint64 itemId);
@@ -58,6 +63,11 @@ private:
 	QPushButton *m_reset;
 	QPushButton *m_fit;
 	QPushButton *m_props;
+	QPushButton *m_filters;
+	QCheckBox *m_visible;
+	QCheckBox *m_locked;
+	bool m_hasAudio = false;
+	bool m_hasVideo = false;
 	engine::ItemTransform m_last;
 };
 

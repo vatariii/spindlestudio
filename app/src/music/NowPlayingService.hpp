@@ -18,6 +18,7 @@
 #include "music/NowPlayingTypes.hpp"
 
 #include <QObject>
+#include <QSet>
 
 #include <memory>
 
@@ -40,6 +41,13 @@ public:
 	void stop();
 	bool isRunning() const;
 
+	// Shared demand: every view that shows now playing (the Music page, the
+	// Broadcast dock) says when it wants the reader. It runs while at least
+	// one view wants it and stops when none does, so two visible views share
+	// one reader instead of polling twice.
+	void setWanted(const void *viewer, bool wanted);
+	int viewers() const { return m_viewers.size(); }
+
 	const NowPlaying &current() const { return m_current; }
 	// Position for display: the last reported position plus the time since,
 	// while playing; clamped to the duration.
@@ -60,6 +68,12 @@ public:
 	// shows the data becomes visible).
 	void refreshNow();
 
+	// QA screenshots only: shows an invented track instead of the real
+	// player. While set, real updates are held back and the transport
+	// actions do nothing. nullptr returns to the real player.
+	void setFixture(const NowPlaying *fixture);
+	bool hasFixture() const { return m_fixtureActive; }
+
 signals:
 	// Every change: metadata, status, position report, cover or availability.
 	void changed();
@@ -72,6 +86,9 @@ private:
 
 	std::unique_ptr<GsmtcReader> m_reader;
 	NowPlaying m_current;
+	NowPlaying m_real; // last real snapshot, kept while a fixture is shown
+	bool m_fixtureActive = false;
+	QSet<const void *> m_viewers;
 
 	// Reader-thread side: the cover converted once per new artwork pointer.
 	std::shared_ptr<const GsmtcArtwork> m_artworkSource;

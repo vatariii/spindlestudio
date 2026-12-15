@@ -196,6 +196,11 @@ bool AppSettings::load(const QString &file, QString *error)
 	const QJsonObject sp = ws.value("splitters").toObject();
 	for (auto it = sp.begin(); it != sp.end(); ++it)
 		workspace.splitters.insert(it.key(), unb64(it.value()));
+	const QJsonObject panels = ws.value("panels").toObject();
+	for (auto it = panels.begin(); it != panels.end(); ++it)
+		workspace.panels.insert(it.key(), it.value().toBool(true));
+	workspace.broadcastPreset = ws.value("broadcast_preset").toString(workspace.broadcastPreset);
+	workspace.broadcastSideTab = ws.value("broadcast_side_tab").toString(workspace.broadcastSideTab);
 	workspace.reducedMotion = ws.value("reduced_motion").toString(workspace.reducedMotion);
 	workspace.lowImpactMode = ws.value("low_impact_mode").toBool(false);
 	workspace.previewEnabled = ws.value("preview_enabled").toBool(true);
@@ -226,6 +231,9 @@ bool AppSettings::save(QString *error) const
 	QJsonObject sp;
 	for (auto it = workspace.splitters.begin(); it != workspace.splitters.end(); ++it)
 		sp.insert(it.key(), b64(it.value()));
+	QJsonObject panelsJson;
+	for (auto it = workspace.panels.begin(); it != workspace.panels.end(); ++it)
+		panelsJson.insert(it.key(), it.value());
 	QJsonObject ws{{"sidebar_expanded", workspace.sidebarExpanded},
 		       {"page", workspace.page},
 		       {"geometry", b64(workspace.windowGeometry)},
@@ -235,7 +243,10 @@ bool AppSettings::save(QString *error) const
 		       {"low_impact_mode", workspace.lowImpactMode},
 		       {"preview_enabled", workspace.previewEnabled},
 		       {"safe_areas", workspace.safeAreas},
-		       {"preview_zoom", workspace.previewZoom}};
+		       {"preview_zoom", workspace.previewZoom},
+		       {"panels", panelsJson},
+		       {"broadcast_preset", workspace.broadcastPreset},
+		       {"broadcast_side_tab", workspace.broadcastSideTab}};
 	QJsonObject profs;
 	for (auto it = profiles.begin(); it != profiles.end(); ++it)
 		profs.insert(it.key(), profileToJson(it.value()));

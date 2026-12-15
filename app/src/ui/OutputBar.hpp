@@ -18,10 +18,11 @@ class Studio;
 
 namespace spindle::ui {
 
-// Transport bar: recording and streaming controls with explicit asynchronous
-// states, driven only by engine output signals. "Live" is shown only after
-// the stream output reports that it started; End stream is always on the
-// bar while a stream is connecting, live or reconnecting.
+// Studio header and transport: the program context (scene, collection, page)
+// plus recording and streaming controls with explicit asynchronous states,
+// driven only by engine output signals. It sits above every page. "Live" is
+// shown only after the stream output reports that it started; End stream is
+// always on the bar while a stream is connecting, live or reconnecting.
 class OutputBar final : public QFrame {
 	Q_OBJECT
 
@@ -37,13 +38,20 @@ public:
 	// Name of the connected Twitch channel for the confirmation (empty when
 	// no account is connected).
 	void setChannelNameProvider(std::function<QString()> provider) { m_channelName = std::move(provider); }
+	// Name of the page shown below the header, for the context line.
+	void setPageName(const QString &page);
 
 private:
 	void applyStatus(const engine::OutputStatus &status);
 	void applyStream(const engine::StreamStatus &status);
 	void tick();
+	void updateContext();
 
 	Studio *m_studio;
+	QString m_page;
+	QLabel *m_contextTitle;
+	QLabel *m_contextDetail;
+	QLabel *m_recChip;
 	QPushButton *m_record;
 	QLabel *m_dot;
 	QLabel *m_status;

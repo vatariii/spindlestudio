@@ -8,11 +8,12 @@ is in review. It is not a production replacement for OBS Studio yet.
 > It is free software under GPL-2.0-or-later ([LICENSE](LICENSE)), built on OBS Studio
 > ([NOTICE](NOTICE)).
 
-![Broadcast workspace](docs/screenshots/stage2/broadcast-100.png)
+![Broadcast workspace](docs/screenshots/stage2-final/ws-broadcast.png)
 
 ## What works today
 
-Each item's test status, and what is still blocked: [docs/TEST_REPORT.md](docs/TEST_REPORT.md).
+Each item's test status, and what is still blocked: [docs/STAGE2_CLOSEOUT.md](docs/STAGE2_CLOSEOUT.md)
+(the R01–R15 closeout) and [docs/TEST_REPORT.md](docs/TEST_REPORT.md).
 
 **Broadcasting**
 
@@ -31,7 +32,9 @@ Each item's test status, and what is still blocked: [docs/TEST_REPORT.md](docs/T
 
 **Audio**
 
-- dBFS meters with peak hold and a clip latch.
+- An audio console: stereo dBFS meters with peak hold and a clip latch, faders, mute, monitoring,
+  filters, an inspector and a 1–6 track matrix. Desktop audio and the microphone start
+  off; choosing one never turns the other on.
 - Per-source filter chains: noise suppression (RNNoise), gate/expander, EQ, compressor, limiter,
   gain.
 - Six named tracks with per-source routing.
@@ -41,8 +44,13 @@ Each item's test status, and what is still blocked: [docs/TEST_REPORT.md](docs/T
 - Twitch sign-in with the device flow and a public Client ID (no client secret). Tokens live only
   in the Credential Manager. EventSub with de-duplication, a bounded queue and backoff feeds the
   Activity page. Everything runs inside the app; nothing listens on a port.
-- Music workspace: now playing from Windows media sessions, the Spindle request queue (read-only),
-  and Tonearm as a native source when its plugin is built.
+- Music workspace: now playing from Windows media sessions, the Spindle request queue, and a
+  Tonearm studio (10 presets, 4 layouts) that edits a private preview and changes the live overlay
+  only when you apply. Queue control uses a versioned local protocol that Spindle does not offer
+  yet, so the queue is read-only for now.
+- Overload diagnostics in the status strip: they name the cause (render, encode, network,
+  reconnect, disk, capture, or unknown) with the numbers and a suggested fix, and never change
+  anything themselves.
 - Assets workspace for local media, with metadata read in the background.
 - Diagnostics export with secrets, user paths and URL paths removed.
 
@@ -98,7 +106,11 @@ reviewed and approved. Rules for changes, including what must never be committed
 | [docs/BUILD.md](docs/BUILD.md) | Toolchain install, sources, build and run commands, Tonearm, QA |
 | [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md) | Pinned upstream commit, package checksums, toolchain versions |
 | [docs/MIGRATION.md](docs/MIGRATION.md) | OBS Studio discovery, import, held web pages, preservation and rollback |
+| [docs/STAGE2_CLOSEOUT.md](docs/STAGE2_CLOSEOUT.md) | Stage 2 closeout: R01–R15 gates, security review, owner steps |
 | [docs/TEST_REPORT.md](docs/TEST_REPORT.md) | Stage 2 status matrix, QA evidence, measurements, review checklist |
+| [docs/DECISIONS.md](docs/DECISIONS.md) | Decision records: Enhanced Broadcasting, capture compatibility list, polling, diagnostics |
+| [docs/SPINDLE_CONTROL_PROTOCOL.md](docs/SPINDLE_CONTROL_PROTOCOL.md) | The versioned local protocol for Spindle request control |
+| [docs/TWITCH_SETUP.md](docs/TWITCH_SETUP.md) | Owner checklist: registering a public Client ID and signing in |
 | [docs/TEST_REPORT_STAGE1.md](docs/TEST_REPORT_STAGE1.md) | The Stage 1 report, kept for reference |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | What is open, and the next stages |
 | [CHANGES.md](CHANGES.md) | Change summary per stage |

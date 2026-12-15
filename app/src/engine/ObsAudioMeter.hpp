@@ -30,6 +30,7 @@ private:
 	obs_volmeter_t *m_meter = nullptr;
 	std::atomic<float> m_peak[2];
 	std::atomic<float> m_magnitude[2];
+	std::atomic<float> m_inputPeak[2];
 	std::atomic<int> m_channels{0};
 	std::atomic<uint64_t> m_lastUpdateNs{0};
 };

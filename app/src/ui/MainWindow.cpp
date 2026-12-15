@@ -6,6 +6,7 @@
 #include "assets/AssetLibrary.hpp"
 #include "core/Log.hpp"
 #include "music/NowPlayingService.hpp"
+#include "music/SpindleControl.hpp"
 #include "music/SpindleQueue.hpp"
 #include "twitch/TwitchBroker.hpp"
 #include "ui/AudioPage.hpp"
@@ -20,6 +21,8 @@
 #include "ui/Theme.hpp"
 #include "ui/Widgets.hpp"
 #include "ui/assets/AssetsPage.hpp"
+#include "ui/broadcast/ActivityDock.hpp"
+#include "ui/broadcast/NowPlayingDock.hpp"
 #include "ui/music/MusicPage.hpp"
 #include "ui/twitch/ActivityPage.hpp"
 #include "ui/twitch/TwitchAccountPanel.hpp"
@@ -72,6 +75,12 @@ MainWindow::MainWindow(Studio *studio, QWidget *parent) : QMainWindow(parent), m
 	bannerLay->addWidget(m_bannerText, 1);
 	bannerLay->addWidget(dismiss, 0, Qt::AlignTop);
 	m_banner->hide();
+
+	// Studio header: program context plus recording and streaming, above
+	// every page.
+	m_output = new OutputBar(studio, content);
+	contentLay->addWidget(m_output);
+
 	auto *bannerWrap = new QHBoxLayout;
 	bannerWrap->setContentsMargins(12, 10, 12, 0);
 	bannerWrap->addWidget(m_banner);
@@ -88,6 +97,7 @@ MainWindow::MainWindow(Studio *studio, QWidget *parent) : QMainWindow(parent), m
 	setCentralWidget(central);
 
 	m_broadcast = new BroadcastPage(studio, m_stack);
+	m_broadcast->setOutputBar(m_output);
 	m_scenes = new ScenesPage(studio, m_stack);
 	m_audio = new AudioPage(studio, m_stack);
 	m_settings = new SettingsPage(studio, this, m_stack);
@@ -100,9 +110,18 @@ MainWindow::MainWindow(Studio *studio, QWidget *parent) : QMainWindow(parent), m
 	// user presses a transport button) and Spindle's request queue (read-only).
 	m_nowPlaying = new music::NowPlayingService(this);
 	m_spindleQueue = new music::SpindleQueue(studio->settings().spindleDbPath, this);
-	auto *musicPage = new MusicPage(studio, m_nowPlaying, m_spindleQueue, m_stack);
+	m_spindleControl = new music::SpindleControl(this);
+	auto *musicPage = new MusicPage(studio, m_nowPlaying, m_spindleQueue, m_spindleControl, m_stack);
+	m_music = musicPage;
 	connect(musicPage, &MusicPage::pageRequested, this, &MainWindow::showPage);
 	m_pages.insert(QStringLiteral("music"), musicPage);
+	auto *npDock = new NowPlayingDock(m_nowPlaying, m_spindleQueue);
+	m_broadcast->addSideTab(npDock, QStringLiteral("nowplaying"), QStringLiteral("Now playing"));
+	connect(npDock, &NowPlayingDock::openMusicRequested, this, [this]() { showPage(QStringLiteral("music")); });
+	connect(m_broadcast, &BroadcastPage::openSettingsSection, this, [this](const QString &section) {
+		showPage(QStringLiteral("settings"));
+		m_settings->showSection(section);
+	});
 
 	// Assets: the user's own media, referenced where it lives. The library is
 	// a child of the window created after the central widget, so it outlives
@@ -124,6 +143,21 @@ MainWindow::MainWindow(Studio *studio, QWidget *parent) : QMainWindow(parent), m
 		});
 		m_pages.insert(QStringLiteral("activity"), activity);
 		m_settings->setConnectionsWidget(new TwitchAccountPanel(broker, m_settings));
+		auto *actDock = new ActivityDock(broker);
+		m_broadcast->addSideTab(actDock, QStringLiteral("activity"), QStringLiteral("Activity"));
+		connect(actDock, &ActivityDock::openActivityRequested, this, [this]() { showPage(QStringLiteral("activity")); });
+		connect(actDock, &ActivityDock::openConnectionsRequested, this, [this]() {
+			showPage(QStringLiteral("settings"));
+			m_settings->showSection(QStringLiteral("connections"));
+		});
+		// The Go Live confirmation names the connected channel.
+		m_output->setChannelNameProvider([broker]() -> QString {
+			if (broker->state() != twitch::ConnectionState::Connected &&
+			    broker->state() != twitch::ConnectionState::Refreshing)
+				return QString();
+			const twitch::TwitchIdentity id = broker->identity();
+			return id.displayName.isEmpty() ? id.login : id.displayName;
+		});
 	}
 	for (const NavEntry &e : Sidebar::entries())
 		if (e.planned || !m_pages.contains(e.key))
@@ -145,7 +179,7 @@ MainWindow::MainWindow(Studio *studio, QWidget *parent) : QMainWindow(parent), m
 		connect(s, &QShortcut::activated, this, [this, key]() { showPage(key); });
 	}
 	auto *rec = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_R), this);
-	connect(rec, &QShortcut::activated, this, [this]() { m_broadcast->outputBar()->toggleRecording(); });
+	connect(rec, &QShortcut::activated, this, [this]() { m_output->toggleRecording(); });
 	auto *nav = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_B), this);
 	connect(nav, &QShortcut::activated, this, [this]() { m_sidebar->setExpanded(!m_sidebar->expanded()); });
 
@@ -177,6 +211,9 @@ void MainWindow::showPage(const QString &key)
 		return;
 	m_stack->setCurrentWidget(w);
 	m_sidebar->setCurrent(key);
+	for (const NavEntry &e : Sidebar::entries())
+		if (e.key == key)
+			m_output->setPageName(e.label);
 	m_studio->settings().workspace.page = key;
 }
 
@@ -189,6 +226,7 @@ void MainWindow::applyLowImpact(bool on)
 {
 	m_strip->setLowImpact(on);
 	m_broadcast->setLowImpact(on);
+	m_audio->setLowImpact(on);
 }
 
 void MainWindow::restoreWorkspace()

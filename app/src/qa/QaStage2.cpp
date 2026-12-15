@@ -20,6 +20,7 @@
 #include "ui/GoLiveDialog.hpp"
 #include "ui/MainWindow.hpp"
 #include "ui/OutputBar.hpp"
+#include "ui/PerformanceStrip.hpp"
 #include "ui/SettingsPage.hpp"
 #include "music/MusicSelfTest.hpp"
 #include "music/NowPlayingService.hpp"
@@ -590,6 +591,170 @@ void QaRunner::stepRecordAv1()
 									active.encoderName.contains(QLatin1String("AV1"), Qt::CaseInsensitive);
 							ok ? pass(QStringLiteral("Recorded %1 with %2").arg(fi.fileName(), active.encoderName), d)
 							   : fail(QStringLiteral("AV1 recording mismatch: ") + st.lastError, d);
+						});
+				});
+			});
+	});
+}
+
+// Stream and record at the same time with the studio preset (2560x1440 60 fps,
+// NVENC AV1 CQP 18 Hybrid MP4 recording, NVENC H.264 stream), the stream going
+// to a local RTMP listener with a throwaway key. Checks both outputs, their
+// frame counters and what the overload diagnostics made of it.
+void QaRunner::stepStreamRecord()
+{
+	BroadcastEngine *e = m_studio->engine();
+	ui::SettingsPage *sp = m_window->settingsPage();
+	if (m_script.value(QStringLiteral("ffmpeg")).toString().isEmpty()) {
+		skip(QStringLiteral("No ffmpeg path in the script; local RTMP listener unavailable"));
+		return;
+	}
+	if (!e->streamingAvailable()) {
+		fail(QStringLiteral("Streaming unavailable: ") + e->streamingUnavailableReason());
+		return;
+	}
+	m_watchdog.start(150000);
+	const ProfileConfig orig = m_studio->settings().profile();
+	QString err;
+	if (!sp->applyStudioPreset(&err, false)) {
+		fail(QStringLiteral("Studio preset not applied: ") + err);
+		return;
+	}
+	const int port = m_script.value(QStringLiteral("rtmpPort")).toInt(19350);
+	const QString server = QStringLiteral("rtmp://127.0.0.1:%1/live").arg(port);
+	const QString dir = QDir(m_out).filePath(QStringLiteral("stream-record"));
+	QDir().mkpath(dir);
+	StreamConfig s = m_studio->settings().profile().stream;
+	s.service = QStringLiteral("custom");
+	s.server = server;
+	s.vodTrack = false;
+	s.reconnectRetries = 0;
+	m_studio->updateStreamConfig(s);
+	const QString key = throwawayKey(QStringLiteral("spindle-qa-both-"));
+	auto restore = [this, e, orig]() {
+		if (e->streamingStatus().phase != StreamPhase::Idle)
+			e->cancelStreaming();
+		m_studio->removeStreamKey(QStringLiteral("custom"), nullptr);
+		QString err;
+		m_studio->applyVideo(orig.video, &err);
+		m_studio->updateProfile(orig);
+		m_window->settingsPage()->loadFromProfile();
+	};
+	if (!m_studio->setStreamKey(QStringLiteral("custom"), key, &err)) {
+		restore();
+		fail(QStringLiteral("Could not store the throwaway key: ") + err);
+		return;
+	}
+	sp->loadFromProfile();
+	sp->recordingFolder()->setText(QDir::toNativeSeparators(dir));
+	if (!sp->saveOutputFromForm(&err)) {
+		restore();
+		fail(QStringLiteral("Output not saved: ") + err);
+		return;
+	}
+	const QString flv = QDir(dir).filePath(QStringLiteral("stream.flv"));
+	QFile::remove(flv);
+	QProcess *listener = startRtmpListener(server + QStringLiteral("/qa"), flv);
+	if (!listener) {
+		restore();
+		fail(QStringLiteral("The local RTMP listener did not start"));
+		return;
+	}
+	const int seconds = std::clamp(m_script.value(QStringLiteral("bothSeconds")).toInt(12), 6, 60);
+	ui::OutputBar *bar = m_window->broadcastPage()->outputBar();
+	m_window->showPage(QStringLiteral("broadcast"));
+	auto d = std::make_shared<QJsonObject>();
+	auto fin = [this, e, restore, listener, d, key, flv](bool ok, const QString &detail) {
+		if (listener->state() != QProcess::NotRunning && !listener->waitForFinished(10000))
+			listener->kill();
+		(*d)[QStringLiteral("streamFileBytes")] = QFileInfo(flv).exists() ? QFileInfo(flv).size() : -1;
+		const bool keyInLog = fileContains(log::currentLogFile(), key);
+		const bool keyInSettings = fileContains(paths::settingsFile(), key);
+		(*d)[QStringLiteral("keyInLog")] = keyInLog;
+		(*d)[QStringLiteral("keyInSettings")] = keyInSettings;
+		restore();
+		const bool all = ok && QFileInfo(flv).size() > 0 && !keyInLog && !keyInSettings;
+		all ? pass(detail, *d) : fail(detail + (keyInLog || keyInSettings ? QStringLiteral("; key leaked") : QString()), *d);
+	};
+	after(1500, [=]() {
+		bar->toggleRecording();
+		QString err;
+		if (!m_studio->startStreaming(&err)) {
+			if (e->recordingStatus().phase == OutputPhase::Active)
+				bar->toggleRecording();
+			fin(false, QStringLiteral("startStreaming refused: ") + err);
+			return;
+		}
+		waitFor([e]() {
+				const auto p = e->streamingStatus().phase;
+				const auto r = e->recordingStatus().phase;
+				return (p == StreamPhase::Live || p == StreamPhase::Failed) &&
+				       (r == OutputPhase::Active || r == OutputPhase::Failed);
+			},
+			20000, [=](bool) {
+				if (e->streamingStatus().phase != StreamPhase::Live ||
+				    e->recordingStatus().phase != OutputPhase::Active) {
+					const QString why = e->streamingStatus().lastError + QLatin1Char(' ') + e->recordingStatus().lastError;
+					if (e->recordingStatus().phase == OutputPhase::Active)
+						bar->toggleRecording();
+					fin(false, QStringLiteral("Outputs did not both start: ") + why.trimmed());
+					return;
+				}
+				after(seconds * 500, [this, d]() {
+					(*d)[QStringLiteral("screenshot")] = shot(m_window, QStringLiteral("stream-record-active"));
+				});
+				after(seconds * 1000, [=]() {
+					const StreamStatus st = e->streamingStatus();
+					const OutputStatus rec = e->recordingStatus();
+					const EngineStats es = e->stats(QString());
+					QJsonArray issues;
+					for (const OverloadIssue &i : m_window->performanceStrip()->overload().active())
+						issues.append(QJsonObject{{QStringLiteral("cause"), OverloadAnalyzer::causeId(i.cause)},
+									  {QStringLiteral("evidence"), i.evidence}});
+					(*d)[QStringLiteral("video")] = QStringLiteral("%1x%2").arg(es.outputWidth).arg(es.outputHeight);
+					(*d)[QStringLiteral("fps")] = es.activeFps;
+					(*d)[QStringLiteral("renderLagged")] = int(es.renderLagged);
+					(*d)[QStringLiteral("encodeSkipped")] = int(es.encodeSkipped);
+					(*d)[QStringLiteral("streamEncoder")] = st.encoderName;
+					(*d)[QStringLiteral("streamSize")] = QStringLiteral("%1x%2").arg(st.width).arg(st.height);
+					(*d)[QStringLiteral("streamKbps")] = std::round(st.kbps);
+					(*d)[QStringLiteral("streamFrames")] = int(st.totalFrames);
+					(*d)[QStringLiteral("streamDropped")] = int(st.droppedFrames);
+					(*d)[QStringLiteral("recordEncoder")] = rec.encoderName;
+					(*d)[QStringLiteral("recordFrames")] = int(rec.totalFrames);
+					(*d)[QStringLiteral("recordDropped")] = int(rec.droppedFrames);
+					(*d)[QStringLiteral("overloadFindings")] = issues;
+					bar->toggleRecording();
+					m_studio->stopStreaming();
+					waitFor([e]() {
+							const auto p = e->streamingStatus().phase;
+							const auto r = e->recordingStatus().phase;
+							return (p == StreamPhase::Idle || p == StreamPhase::Failed) &&
+							       (r == OutputPhase::Inactive || r == OutputPhase::Failed);
+						},
+						30000, [=](bool) {
+							const OutputStatus done = e->recordingStatus();
+							const QFileInfo fi(done.path);
+							(*d)[QStringLiteral("recordFile")] = fi.fileName();
+							(*d)[QStringLiteral("recordBytes")] = fi.exists() ? fi.size() : -1;
+							QFile out(QDir(m_out).filePath(QStringLiteral("last-stream-record.txt")));
+							if (out.open(QIODevice::WriteOnly | QIODevice::Truncate))
+								out.write((QDir::toNativeSeparators(done.path) + QLatin1Char('\n') +
+									   QDir::toNativeSeparators(flv))
+										  .toUtf8());
+							const bool ok = e->streamingStatus().phase == StreamPhase::Idle &&
+									done.phase == OutputPhase::Inactive && fi.size() > 0 &&
+									rec.encoderName.contains(QLatin1String("AV1"), Qt::CaseInsensitive) &&
+									st.encoderName.contains(QLatin1String("264"));
+							fin(ok, ok ? QStringLiteral("Streamed (%1, %2 dropped of %3) and recorded (%4, %5 dropped of %6) together; %7 overload finding(s)")
+									     .arg(st.encoderName)
+									     .arg(st.droppedFrames)
+									     .arg(st.totalFrames)
+									     .arg(rec.encoderName)
+									     .arg(rec.droppedFrames)
+									     .arg(rec.totalFrames)
+									     .arg(issues.size())
+								   : QStringLiteral("Simultaneous stream and recording mismatch"));
 						});
 				});
 			});

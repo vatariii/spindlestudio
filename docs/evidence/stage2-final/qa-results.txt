@@ -1,0 +1,33 @@
+Spindle Studio Stage 2 final refinement: focused QA results (scripts/run-qa-stage2.ps1 -Scale 1.5)
+Date: 2026-12-15. Each line is the runner's own summary of one step.
+
+[PASS] meters: Meters: 6 peak-hold and clip-latch checks passed
+[PASS] overload: Overload diagnostics: 14 injected-counter scenarios classified correctly
+[PASS] pages: Captured 6 pages
+[PASS] record: Recorded Spindle 2026-12-15 01-29-46.mp4 (10 MB)
+[PASS] spindle-control: Spindle control v1: 37 checks passed against the test owner
+[PASS] stream-record: Streamed (NVIDIA NVENC H.264, 0 dropped of 708) and recorded (NVIDIA NVENC AV1, 0 dropped of 715) together; 0 overload finding(s)
+[PASS] tonearm: Tonearm: 40/40 looks at the expected size, 40 show transparency, apply boundary held, output capture recorded
+[PASS] twitch-auth: Twitch sign-in: 11 mock checks passed
+[PASS] twitch: Twitch broker offline checks: self-tests, fake events in Activity, EventSub de-duplication and age check, no tokens in settings
+[PASS] workspace: Workspace captured with 3 audio strips
+
+ffprobe, stream-record (recording, then the local stream capture):
+stream|codec_name=av1|codec_type=video|width=2560|height=1440|pix_fmt=yuv420p|color_range=tv|color_space=bt709|r_frame_rate=60/1
+stream|codec_name=aac|codec_type=audio|r_frame_rate=0/0
+stream|codec_name=aac|codec_type=audio|r_frame_rate=0/0
+stream|codec_name=aac|codec_type=audio|r_frame_rate=0/0
+format|format_name=mov,mp4,m4a,3gp,3g2,mj2|duration=12.139000
+
+stream|codec_name=aac|codec_type=audio|r_frame_rate=0/0
+stream|codec_name=h264|codec_type=video|width=1920|height=1080|pix_fmt=yuv420p|color_range=tv|color_space=bt709|r_frame_rate=60/1
+format|format_name=flv|duration=12.049000
+
+OBS Studio preservation (SHA-256 against the pre-Stage 2 baseline):
+obs-install: 2347 files, 0 mismatched or missing
+obs-appdata: 3956 files, 0 mismatched or missing
+obs-hook: 4 files, 0 mismatched or missing
+HKCU Vulkan implicit-layer key: absent
+
+Idle launch of the primary build (normal configuration):
+children=0 listenTCP=0 udp=0 establishedTCP=0 idleCpuPct=0.41 workingSetMB=217

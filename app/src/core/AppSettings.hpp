@@ -22,6 +22,11 @@ struct WorkspacePrefs {
 	QByteArray windowGeometry;
 	QByteArray windowState;
 	QMap<QString, QByteArray> splitters;
+	// Panel visibility per workspace ("broadcast.left", "broadcast.side",
+	// "broadcast.mixer", ...); absent = shown.
+	QMap<QString, bool> panels;
+	QString broadcastPreset = QStringLiteral("focused"); // focused | compact | custom
+	QString broadcastSideTab = QStringLiteral("inspector");
 	QString reducedMotion = QStringLiteral("system"); // system | on | off
 	bool lowImpactMode = false;
 	bool previewEnabled = true;

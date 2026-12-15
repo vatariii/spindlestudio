@@ -15,6 +15,7 @@ class Studio;
 }
 namespace spindle::music {
 class NowPlayingService;
+class SpindleControl;
 class SpindleQueue;
 }
 namespace spindle::assets {
@@ -25,6 +26,8 @@ namespace spindle::ui {
 
 class AudioPage;
 class BroadcastPage;
+class MusicPage;
+class OutputBar;
 class PerformanceStrip;
 class ScenesPage;
 class SettingsPage;
@@ -40,10 +43,14 @@ public:
 	QString currentPage() const;
 	QWidget *page(const QString &key) const { return m_pages.value(key); }
 	BroadcastPage *broadcastPage() const { return m_broadcast; }
+	MusicPage *musicPage() const { return m_music; }
+	PerformanceStrip *performanceStrip() const { return m_strip; }
+	OutputBar *outputBar() const { return m_output; }
 	SettingsPage *settingsPage() const { return m_settings; }
 	Sidebar *sidebar() const { return m_sidebar; }
 	music::NowPlayingService *nowPlaying() const { return m_nowPlaying; }
 	music::SpindleQueue *spindleQueue() const { return m_spindleQueue; }
+	music::SpindleControl *spindleControl() const { return m_spindleControl; }
 	assets::AssetLibrary *assetLibrary() const { return m_assetLibrary; }
 
 	void restoreWorkspace();
@@ -64,12 +71,15 @@ private:
 	Sidebar *m_sidebar;
 	QStackedWidget *m_stack;
 	PerformanceStrip *m_strip;
+	OutputBar *m_output;
 	BroadcastPage *m_broadcast;
 	ScenesPage *m_scenes;
 	AudioPage *m_audio;
 	SettingsPage *m_settings;
 	music::NowPlayingService *m_nowPlaying = nullptr;
 	music::SpindleQueue *m_spindleQueue = nullptr;
+	music::SpindleControl *m_spindleControl = nullptr;
+	MusicPage *m_music = nullptr;
 	assets::AssetLibrary *m_assetLibrary = nullptr;
 	QHash<QString, QWidget *> m_pages;
 

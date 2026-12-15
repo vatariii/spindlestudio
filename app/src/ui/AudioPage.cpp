@@ -6,16 +6,23 @@
 #include "ui/Icons.hpp"
 #include "ui/Theme.hpp"
 #include "ui/Widgets.hpp"
+#include "ui/audio/AudioConsole.hpp"
 
 #include <QCheckBox>
 #include <QComboBox>
-#include <QFormLayout>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QJsonArray>
 #include <QLabel>
+#include <QLayoutItem>
 #include <QPushButton>
+#include <QScrollArea>
+#include <QSplitter>
+#include <QStackedWidget>
 #include <QVBoxLayout>
+
+#include <algorithm>
+#include <cmath>
 
 namespace spindle::ui {
 
@@ -29,10 +36,9 @@ struct TrackPlan {
 	const char *detail;
 };
 
-// Suggested routing for the studio setup. Track 1 feeds the live stream,
-// track 2 the Twitch VOD track and track 3 local recordings; tracks 4-6 are
-// stems for editing. The names can be changed (double-click a header); the
-// checkboxes are the engine's real mixer flags.
+// Suggested names for the studio setup. What each track actually feeds comes
+// from the profile (Settings › Stream and Output), never from these names:
+// track 3, for example, is whatever the owner routes to it.
 const TrackPlan kTrackPlan[6] = {
 	{"Track 1", "Live", "Everything the live audience hears"},
 	{"Track 2", "Twitch VOD", "The live mix without licensed music, sent as the Twitch VOD track"},
@@ -42,119 +48,248 @@ const TrackPlan kTrackPlan[6] = {
 	{"Track 6", "Music", "Music only"},
 };
 
-QFrame *card(QWidget *parent, const QString &title, QVBoxLayout **body)
+QString dbfs(float db)
 {
-	auto *c = panel(parent, "Card");
+	if (!std::isfinite(db) || db <= VerticalMeter::kMinDb)
+		return QStringLiteral("−∞ dBFS");
+	return QStringLiteral("%1 dBFS").arg(double(db), 0, 'f', 1).replace(QLatin1Char('-'), QChar(0x2212));
+}
+
+QFrame *section(QWidget *parent, const QString &title, QVBoxLayout **body, const char *object = "Panel")
+{
+	auto *c = panel(parent, object);
 	auto *lay = new QVBoxLayout(c);
-	lay->setContentsMargins(16, 14, 16, 14);
-	lay->setSpacing(10);
-	lay->addWidget(label(title, "SectionTitle", c));
+	lay->setContentsMargins(14, 12, 14, 12);
+	lay->setSpacing(8);
+	if (!title.isEmpty())
+		lay->addWidget(label(title, "PanelTitle", c));
 	*body = lay;
 	return c;
 }
 
 } // namespace
 
-AudioPage::AudioPage(Studio *studio, QWidget *parent) : QScrollArea(parent), m_studio(studio)
+AudioPage::AudioPage(Studio *studio, QWidget *parent) : QWidget(parent), m_studio(studio)
 {
-	setWidgetResizable(true);
-	setFrameShape(QFrame::NoFrame);
-	auto *content = new QWidget(this);
-	auto *lay = new QVBoxLayout(content);
-	lay->setContentsMargins(28, 24, 28, 24);
-	lay->setSpacing(16);
-	lay->addWidget(label(QStringLiteral("Audio"), "PageTitle", content));
+	auto *root = new QVBoxLayout(this);
+	root->setContentsMargins(16, 14, 16, 12);
+	root->setSpacing(10);
 
-	auto *row = new QHBoxLayout;
-	row->setSpacing(14);
+	// --- Title and device bar -----------------------------------------------------
+	auto *titleRow = new QHBoxLayout;
+	titleRow->setSpacing(12);
+	titleRow->addWidget(label(QStringLiteral("Audio"), "PageTitle", this));
+	auto *legend = label(QStringLiteral("Meters: dBFS after the fader · Faders: gain in dB · Routes 1–6: tracks"),
+			     "Hint", this);
+	titleRow->addWidget(legend, 1, Qt::AlignBottom);
+	root->addLayout(titleRow);
 
-	QVBoxLayout *devLay = nullptr;
-	auto *devCard = card(content, QStringLiteral("Global devices"), &devLay);
-	auto *devHint = label(QStringLiteral("Off by default. When enabled, the device is captured into every scene and "
-					     "every recording. Microphone filters you use in OBS Studio are not copied; "
-					     "add them to the device in a later stage or via imported collections."),
-			      "Muted", devCard);
-	devHint->setWordWrap(true);
-	devLay->addWidget(devHint);
-	auto *form = new QFormLayout;
-	form->setSpacing(8);
-	m_desktop = new QComboBox(devCard);
-	m_desktop->setAccessibleName(QStringLiteral("Desktop audio device"));
-	m_mic = new QComboBox(devCard);
-	m_mic->setAccessibleName(QStringLiteral("Microphone device"));
-	form->addRow(label(QStringLiteral("Desktop audio"), "Muted", devCard), m_desktop);
-	form->addRow(label(QStringLiteral("Mic / Aux"), "Muted", devCard), m_mic);
-	devLay->addLayout(form);
-	devLay->addStretch(1);
-	row->addWidget(devCard, 1);
-
-	QVBoxLayout *monLay = nullptr;
-	auto *monCard = card(content, QStringLiteral("Monitoring"), &monLay);
-	auto *monHint = label(QStringLiteral("Monitoring plays a source to the device below so you can hear it. It is "
-					     "never enabled for desktop or application audio captures, because that "
-					     "would feed the sound back into the capture."),
-			      "Muted", monCard);
-	monHint->setWordWrap(true);
-	monLay->addWidget(monHint);
-	auto *monForm = new QFormLayout;
-	m_monitor = new QComboBox(monCard);
+	auto *devices = new QFrame(this);
+	devices->setObjectName(QStringLiteral("Toolbar"));
+	auto *devLay = new QHBoxLayout(devices);
+	devLay->setContentsMargins(12, 8, 12, 8);
+	devLay->setSpacing(10);
+	auto devicePicker = [&](const QString &title, QComboBox **combo, QLabel **state, const QString &accessible) {
+		auto *col = new QVBoxLayout;
+		col->setSpacing(2);
+		auto *top = new QHBoxLayout;
+		top->setSpacing(6);
+		top->addWidget(label(title, "PanelTitle", devices));
+		*state = chip(QString(), QString(), devices);
+		top->addWidget(*state);
+		top->addStretch(1);
+		col->addLayout(top);
+		*combo = new QComboBox(devices);
+		(*combo)->setAccessibleName(accessible);
+		(*combo)->setMinimumWidth(180);
+		(*combo)->setMaximumWidth(360);
+		(*combo)->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+		col->addWidget(*combo);
+		devLay->addLayout(col, 1);
+	};
+	devicePicker(QStringLiteral("Desktop audio"), &m_desktop, &m_desktopState, QStringLiteral("Desktop audio device"));
+	devicePicker(QStringLiteral("Mic / Aux"), &m_mic, &m_micState, QStringLiteral("Microphone device"));
+	auto *monCol = new QVBoxLayout;
+	monCol->setSpacing(2);
+	auto *monTop = new QHBoxLayout;
+	monTop->setSpacing(6);
+	monTop->addWidget(label(QStringLiteral("Monitoring device"), "PanelTitle", devices));
+	m_risk = chip(QString(), QString(), devices);
+	monTop->addWidget(m_risk);
+	monTop->addStretch(1);
+	monCol->addLayout(monTop);
+	m_monitor = new QComboBox(devices);
 	m_monitor->setAccessibleName(QStringLiteral("Monitoring device"));
-	monForm->addRow(label(QStringLiteral("Device"), "Muted", monCard), m_monitor);
-	monLay->addLayout(monForm);
-	m_risk = label(QString(), "Hint", monCard);
-	m_risk->setWordWrap(true);
-	monLay->addWidget(m_risk);
-	monLay->addStretch(1);
-	row->addWidget(monCard, 1);
-	lay->addLayout(row);
+	m_monitor->setMinimumWidth(180);
+	m_monitor->setMaximumWidth(360);
+	m_monitor->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+	m_monitor->setToolTip(QStringLiteral("Where monitored sources play. Desktop and application captures are never "
+					     "monitored, because that would feed the sound back into the capture."));
+	monCol->addWidget(m_monitor);
+	devLay->addLayout(monCol, 1);
+	root->addWidget(devices);
 
+	// --- Console + channel inspector over the track matrix -------------------------
+	m_vsplit = new QSplitter(Qt::Vertical, this);
+	m_vsplit->setChildrenCollapsible(false);
+	auto *hsplit = new QSplitter(Qt::Horizontal, m_vsplit);
+	hsplit->setChildrenCollapsible(false);
+
+	QVBoxLayout *consoleLay = nullptr;
+	auto *console = section(hsplit, QString(), &consoleLay);
+	consoleLay->setContentsMargins(10, 10, 10, 10);
+	auto *consoleTitle = new QHBoxLayout;
+	consoleTitle->addWidget(label(QStringLiteral("Console"), "PanelTitle", console));
+	consoleTitle->addStretch(1);
+	consoleTitle->addWidget(label(QStringLiteral("Global devices first, then the sources of the current scene"),
+				      "Hint", console));
+	consoleLay->addLayout(consoleTitle);
+	auto *stripScroll = new QScrollArea(console);
+	stripScroll->setWidgetResizable(true);
+	stripScroll->setFrameShape(QFrame::NoFrame);
+	stripScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+	m_stripHost = new QWidget(stripScroll);
+	m_stripLay = new QHBoxLayout(m_stripHost);
+	m_stripLay->setContentsMargins(0, 0, 0, 4);
+	m_stripLay->setSpacing(8);
+	m_consoleEmpty = label(QStringLiteral("No audio sources yet. Pick a desktop or microphone device above, or add an "
+					      "audio source to the current scene."),
+			       "Muted", m_stripHost);
+	m_consoleEmpty->setWordWrap(true);
+	m_stripLay->addWidget(m_consoleEmpty);
+	m_stripLay->addStretch(1);
+	stripScroll->setWidget(m_stripHost);
+	consoleLay->addWidget(stripScroll, 1);
+	hsplit->addWidget(console);
+
+	// Channel inspector.
+	QVBoxLayout *inspLay = nullptr;
+	auto *insp = section(hsplit, QString(), &inspLay);
+	insp->setMinimumWidth(360);
+	m_inspectorStack = new QStackedWidget(insp);
+	auto *inspEmpty = label(QStringLiteral("Select a channel strip to see its levels, routing and filter chain."),
+				"Muted", m_inspectorStack);
+	inspEmpty->setWordWrap(true);
+	inspEmpty->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+	m_inspectorStack->addWidget(inspEmpty);
+	auto *inspScroll = new QScrollArea(m_inspectorStack);
+	inspScroll->setWidgetResizable(true);
+	inspScroll->setFrameShape(QFrame::NoFrame);
+	inspScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+	auto *inspBody = new QWidget(inspScroll);
+	auto *ib = new QVBoxLayout(inspBody);
+	ib->setContentsMargins(0, 0, 6, 0);
+	ib->setSpacing(10);
+	m_selName = elidedLabel(QString(), inspBody);
+	m_selName->setObjectName(QStringLiteral("SectionTitle"));
+	m_selMeta = label(QString(), "Hint", inspBody);
+	m_selMeta->setWordWrap(true);
+	ib->addWidget(m_selName);
+	ib->addWidget(m_selMeta);
+
+	auto *levels = new QFrame(inspBody);
+	levels->setObjectName(QStringLiteral("Elevated"));
+	auto *lg = new QGridLayout(levels);
+	lg->setContentsMargins(10, 8, 10, 8);
+	lg->setHorizontalSpacing(12);
+	lg->setVerticalSpacing(4);
+	auto readout = [&](int row, const QString &title, const QString &tip) {
+		auto *t = label(title, "Hint", levels);
+		t->setToolTip(tip);
+		lg->addWidget(t, row, 0);
+		auto *v = label(QStringLiteral("—"), "Readout", levels);
+		v->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+		v->setToolTip(tip);
+		lg->addWidget(v, row, 1);
+		return v;
+	};
+	m_inputPeak = readout(0, QStringLiteral("Input peak (before fader)"),
+			      QStringLiteral("What the source delivers, before its gain. Use it to set the device or "
+					     "app level."));
+	m_gain = readout(1, QStringLiteral("Fader gain"), QStringLiteral("Gain applied by the fader, in dB. 0 dB leaves "
+									 "the level unchanged."));
+	m_outPeak = readout(2, QStringLiteral("Peak (after fader)"), QStringLiteral("Highest sample after the fader, in dBFS"));
+	m_outAvg = readout(3, QStringLiteral("Average (after fader)"),
+			   QStringLiteral("RMS level after the fader, in dBFS; what the bright meter bar shows"));
+	m_clip = label(QString(), "Hint", levels);
+	m_clip->setWordWrap(true);
+	lg->addWidget(m_clip, 4, 0, 1, 2);
+	lg->setColumnStretch(1, 1);
+	ib->addWidget(levels);
+
+	ib->addWidget(label(QStringLiteral("Routing"), "PanelTitle", inspBody));
+	auto *routes = new QGridLayout;
+	routes->setHorizontalSpacing(12);
+	routes->setVerticalSpacing(4);
+	for (int t = 0; t < 6; ++t) {
+		auto *box = new QCheckBox(inspBody);
+		m_selRoutes.append(box);
+		routes->addWidget(box, t / 2, t % 2);
+		connect(box, &QCheckBox::toggled, this, [this, t](bool on) {
+			if (m_updating || m_selected.isEmpty())
+				return;
+			for (const AudioChannelInfo &cur : m_studio->engine()->audioChannels())
+				if (cur.sourceUuid == m_selected)
+					m_studio->engine()->setMixers(m_selected, on ? (cur.mixers | (1u << t))
+										     : (cur.mixers & ~(1u << t)));
+		});
+	}
+	ib->addLayout(routes);
+
+	m_preserved = label(QString(), "Hint", inspBody);
+	m_preserved->setWordWrap(true);
+	setTone(m_preserved, QStringLiteral("warn"));
+	ib->addWidget(m_preserved);
+	m_filterChain = new FilterChainWidget(studio, true, inspBody);
+	ib->addWidget(m_filterChain);
+	ib->addStretch(1);
+	inspScroll->setWidget(inspBody);
+	m_inspectorStack->addWidget(inspScroll);
+	inspLay->addWidget(m_inspectorStack, 1);
+	hsplit->addWidget(insp);
+	hsplit->setStretchFactor(0, 1);
+	hsplit->setStretchFactor(1, 0);
+	hsplit->setSizes({900, 420});
+	m_vsplit->addWidget(hsplit);
+
+	// Track matrix.
 	QVBoxLayout *trackLay = nullptr;
-	auto *trackCard = card(content, QStringLiteral("Track routing"), &trackLay);
-	auto *trackHint = label(QStringLiteral("Tick the tracks each source is mixed into. These are the engine's real "
-					       "mixer assignments and are saved with the collection. Track 1 feeds the "
-					       "stream, track 2 the Twitch VOD track and track 3 recordings by default; "
-					       "change that in Settings › Stream and Output. Leave music off track 2 to "
-					       "keep it out of VODs — that does not grant any right to stream the music."),
-				"Muted", trackCard);
+	auto *trackCard = section(m_vsplit, QString(), &trackLay);
+	auto *trackTitle = new QHBoxLayout;
+	trackTitle->addWidget(label(QStringLiteral("Track matrix"), "PanelTitle", trackCard));
+	trackTitle->addStretch(1);
+	m_recordTracks = label(QString(), "Hint", trackCard);
+	trackTitle->addWidget(m_recordTracks);
+	trackLay->addLayout(trackTitle);
+	auto *trackScroll = new QScrollArea(trackCard);
+	trackScroll->setWidgetResizable(true);
+	trackScroll->setFrameShape(QFrame::NoFrame);
+	m_trackHost = new QWidget(trackScroll);
+	m_trackGrid = new QGridLayout(m_trackHost);
+	m_trackGrid->setContentsMargins(0, 0, 6, 0);
+	m_trackGrid->setHorizontalSpacing(10);
+	m_trackGrid->setVerticalSpacing(4);
+	trackScroll->setWidget(m_trackHost);
+	trackLay->addWidget(trackScroll, 1);
+	auto *trackHint = label(QStringLiteral("Click a track name to rename it. Which tracks feed the stream, the Twitch "
+					       "VOD track and recordings is set in Settings › Stream and Output. Keeping "
+					       "music off the VOD track does not grant any right to stream the music."),
+				"Hint", trackCard);
 	trackHint->setWordWrap(true);
 	trackLay->addWidget(trackHint);
-	m_trackHost = new QWidget(trackCard);
-	m_trackGrid = new QGridLayout(m_trackHost);
-	m_trackGrid->setContentsMargins(0, 4, 0, 0);
-	m_trackGrid->setHorizontalSpacing(14);
-	m_trackGrid->setVerticalSpacing(8);
-	trackLay->addWidget(m_trackHost);
-	m_recordTracks = label(QString(), "Hint", trackCard);
-	trackLay->addWidget(m_recordTracks);
-	lay->addWidget(trackCard);
+	m_vsplit->addWidget(trackCard);
+	m_vsplit->setStretchFactor(0, 3);
+	m_vsplit->setStretchFactor(1, 1);
+	m_vsplit->setSizes({520, 300});
+	root->addWidget(m_vsplit, 1);
 
-	QVBoxLayout *filterLay = nullptr;
-	auto *filterCard = card(content, QStringLiteral("Filters"), &filterLay);
-	auto *filterHint = label(QStringLiteral("Filters run inside the engine on the source, before its volume and "
-						"track routing, so every track the source feeds is filtered. The "
-						"filter button on each mixer strip opens the same chain."),
-				 "Muted", filterCard);
-	filterHint->setWordWrap(true);
-	filterLay->addWidget(filterHint);
-	auto *pick = new QHBoxLayout;
-	m_filterSource = new QComboBox(filterCard);
-	m_filterSource->setAccessibleName(QStringLiteral("Source whose filters are shown"));
-	pick->addWidget(label(QStringLiteral("Source"), "Muted", filterCard));
-	pick->addWidget(m_filterSource, 1);
-	filterLay->addLayout(pick);
-	m_filterChain = new FilterChainWidget(studio, true, filterCard);
-	filterLay->addWidget(m_filterChain);
-	lay->addWidget(filterCard);
-	lay->addStretch(1);
-	setWidget(content);
-	connect(m_filterSource, &QComboBox::currentIndexChanged, this, [this]() {
-		m_filterChain->setSource(m_filterSource->currentData().toString(), m_filterSource->currentText());
-	});
-
+	// --- Behaviour ---------------------------------------------------------------
 	auto deviceChanged = [this](QComboBox *combo, const QString &role) {
 		if (m_updating)
 			return;
 		QString error;
+		// Only the chosen role changes; picking a device never enables the
+		// other capture.
 		if (!m_studio->engine()->setGlobalAudioDevice(role, combo->currentData().toString(), &error)) {
 			showError(this, QStringLiteral("Audio device not changed"), error);
 			refreshDevices();
@@ -181,34 +316,60 @@ AudioPage::AudioPage(Studio *studio, QWidget *parent) : QScrollArea(parent), m_s
 		refreshRisk();
 	});
 
+	m_poll.setInterval(50); // 20 Hz meters; each strip repaints only its meter
+	m_poll.setTimerType(Qt::CoarseTimer);
+	connect(&m_poll, &QTimer::timeout, this, &AudioPage::pollLevels);
+
 	BroadcastEngine *engine = studio->engine();
 	connect(engine, &BroadcastEngine::audioChannelsChanged, this, [this]() {
 		refreshDevices();
+		rebuildConsole();
 		refreshTracks();
-		refreshFilterSources();
 	});
-	connect(engine, &BroadcastEngine::audioStateChanged, this, [this]() {
+	connect(engine, &BroadcastEngine::audioStateChanged, this, [this](const QString &uuid) {
+		for (const AudioChannelInfo &c : m_studio->engine()->audioChannels())
+			if (ConsoleStrip *s = m_strips.value(c.sourceUuid); s && (uuid.isEmpty() || uuid == c.sourceUuid))
+				s->updateState(c);
 		syncTrackStates();
 		refreshRisk();
+		refreshInspector();
 	});
-	connect(engine, &BroadcastEngine::currentSceneChanged, this, &AudioPage::refreshTracks);
-	connect(engine, &BroadcastEngine::currentSceneChanged, this, &AudioPage::refreshFilterSources);
-	connect(studio, &Studio::profileChanged, this, &AudioPage::refreshTracks);
+	connect(engine, &BroadcastEngine::currentSceneChanged, this, [this]() {
+		rebuildConsole();
+		refreshTracks();
+	});
+	connect(studio, &Studio::profileChanged, this, [this]() {
+		refreshTracks();
+		refreshInspector();
+	});
 	refreshDevices();
+	rebuildConsole();
 	refreshTracks();
-	refreshFilterSources();
 }
 
-void AudioPage::refreshFilterSources()
+void AudioPage::setLowImpact(bool on)
 {
-	const QString keep = m_filterSource->currentData().toString();
-	const QSignalBlocker block(m_filterSource);
-	m_filterSource->clear();
-	for (const AudioChannelInfo &c : m_studio->engine()->audioChannels())
-		m_filterSource->addItem(c.name, c.sourceUuid);
-	const int i = m_filterSource->findData(keep);
-	m_filterSource->setCurrentIndex(i >= 0 ? i : (m_filterSource->count() ? 0 : -1));
-	m_filterChain->setSource(m_filterSource->currentData().toString(), m_filterSource->currentText());
+	m_poll.setInterval(on ? 100 : 50);
+}
+
+void AudioPage::showEvent(QShowEvent *event)
+{
+	QWidget::showEvent(event);
+	m_poll.start();
+}
+
+void AudioPage::hideEvent(QHideEvent *event)
+{
+	QWidget::hideEvent(event);
+	m_poll.stop(); // meters are not polled while the page is hidden; audio keeps running
+}
+
+QStringList AudioPage::trackNames() const
+{
+	QStringList out;
+	for (int t = 0; t < 6; ++t)
+		out << trackName(t);
+	return out;
 }
 
 QString AudioPage::trackName(int t) const
@@ -216,6 +377,19 @@ QString AudioPage::trackName(int t) const
 	const QJsonArray names = m_studio->settings().mixerPrefs.value(QStringLiteral("trackNames")).toArray();
 	const QString custom = names.at(t).toString().trimmed();
 	return custom.isEmpty() ? QLatin1String(kTrackPlan[t].purpose) : custom;
+}
+
+QString AudioPage::trackUse(int t) const
+{
+	const ProfileConfig &prof = m_studio->settings().profile();
+	QStringList uses;
+	if (prof.stream.liveTrack == t)
+		uses << QStringLiteral("Live");
+	if (prof.stream.vodTrack && prof.stream.vodTrackIndex == t)
+		uses << QStringLiteral("VOD");
+	if (prof.recording.tracks & (1u << t))
+		uses << QStringLiteral("Rec");
+	return uses.join(QStringLiteral(" + "));
 }
 
 void AudioPage::renameTrack(int t)
@@ -235,26 +409,32 @@ void AudioPage::renameTrack(int t)
 	m_studio->settings().mixerPrefs.insert(QStringLiteral("trackNames"), names);
 	m_studio->saveSettings();
 	refreshTracks();
+	refreshInspector();
 }
 
 void AudioPage::refreshDevices()
 {
 	m_updating = true;
 	BroadcastEngine *engine = m_studio->engine();
-	auto fill = [](QComboBox *combo, const QVector<DeviceInfo> &devices, const QString &current) {
+	auto fill = [](QComboBox *combo, QLabel *state, const QVector<DeviceInfo> &devices, const QString &current) {
 		combo->clear();
-		combo->addItem(QStringLiteral("Disabled"), QStringLiteral("disabled"));
+		combo->addItem(QStringLiteral("Off (no capture)"), QStringLiteral("disabled"));
 		for (const DeviceInfo &d : devices)
 			combo->addItem(d.name, d.id);
-		int idx = combo->findData(current.isEmpty() ? QStringLiteral("disabled") : current);
-		if (idx < 0 && !current.isEmpty()) {
+		const bool off = current.isEmpty() || current == QLatin1String("disabled");
+		int idx = combo->findData(off ? QStringLiteral("disabled") : current);
+		if (idx < 0 && !off) {
 			combo->addItem(QStringLiteral("Unavailable device (%1)").arg(current), current);
 			idx = combo->count() - 1;
 		}
 		combo->setCurrentIndex(std::max(0, idx));
+		state->setText(off ? QStringLiteral("Off") : QStringLiteral("Active"));
+		setTone(state, off ? QString() : QStringLiteral("live"));
+		state->setToolTip(off ? QStringLiteral("Not captured. Nothing is recorded or streamed from this device.")
+				      : QStringLiteral("Captured into every scene, recording and stream"));
 	};
-	fill(m_desktop, engine->audioDevices(false), engine->globalAudioDevice(QStringLiteral("desktop")));
-	fill(m_mic, engine->audioDevices(true), engine->globalAudioDevice(QStringLiteral("mic")));
+	fill(m_desktop, m_desktopState, engine->audioDevices(false), engine->globalAudioDevice(QStringLiteral("desktop")));
+	fill(m_mic, m_micState, engine->audioDevices(true), engine->globalAudioDevice(QStringLiteral("mic")));
 
 	m_monitor->clear();
 	for (const DeviceInfo &d : engine->monitoringDevices())
@@ -268,14 +448,137 @@ void AudioPage::refreshDevices()
 void AudioPage::refreshRisk()
 {
 	const QString risk = m_studio->engine()->monitoringFeedbackRisk();
-	m_risk->setText(risk.isEmpty() ? QStringLiteral("No feedback risk detected.") : risk);
-	setTone(m_risk, risk.isEmpty() ? QStringLiteral("ok") : QStringLiteral("warn"));
+	m_risk->setText(risk.isEmpty() ? QStringLiteral("No feedback risk") : QStringLiteral("Feedback risk"));
+	setTone(m_risk, risk.isEmpty() ? QStringLiteral("live") : QStringLiteral("warn"));
+	m_risk->setToolTip(risk.isEmpty() ? QStringLiteral("No monitored source plays into a device that is captured.")
+					  : risk);
+}
+
+void AudioPage::rebuildConsole()
+{
+	const QVector<AudioChannelInfo> channels = m_studio->engine()->audioChannels();
+	QHash<QString, ConsoleStrip *> keep;
+	// Remove strips of sources that left the console.
+	for (auto it = m_strips.begin(); it != m_strips.end(); ++it) {
+		bool present = false;
+		for (const AudioChannelInfo &c : channels)
+			present = present || c.sourceUuid == it.key();
+		if (!present) {
+			it.value()->hide();
+			it.value()->deleteLater();
+		}
+	}
+	// Rebuild order: take everything out, re-add in the engine's order.
+	while (m_stripLay->count() > 0) {
+		QLayoutItem *item = m_stripLay->takeAt(0);
+		delete item;
+	}
+	const QStringList names = trackNames();
+	for (const AudioChannelInfo &c : channels) {
+		ConsoleStrip *s = m_strips.value(c.sourceUuid);
+		if (!s) {
+			s = new ConsoleStrip(m_studio, c, m_stripHost);
+			connect(s, &ConsoleStrip::selected, this, &AudioPage::selectSource);
+		} else {
+			s->updateState(c);
+		}
+		s->setTrackNames(names);
+		keep.insert(c.sourceUuid, s);
+		m_stripLay->addWidget(s);
+	}
+	m_strips = keep;
+	m_stripLay->addWidget(m_consoleEmpty);
+	m_consoleEmpty->setVisible(channels.isEmpty());
+	m_stripLay->addStretch(1);
+	if (!m_strips.contains(m_selected))
+		m_selected = channels.isEmpty() ? QString() : channels.first().sourceUuid;
+	for (auto it = m_strips.begin(); it != m_strips.end(); ++it)
+		it.value()->setSelected(it.key() == m_selected);
+	m_filterChain->setSource(QString(), QString()); // force a reload for the selection below
+	refreshInspector();
+}
+
+void AudioPage::selectSource(const QString &uuid)
+{
+	if (!m_strips.contains(uuid))
+		return;
+	const bool changed = uuid != m_selected;
+	m_selected = uuid;
+	for (auto it = m_strips.begin(); it != m_strips.end(); ++it)
+		it.value()->setSelected(it.key() == m_selected);
+	if (changed)
+		refreshInspector();
+}
+
+void AudioPage::refreshInspector()
+{
+	ConsoleStrip *s = m_strips.value(m_selected);
+	if (!s) {
+		m_inspectorStack->setCurrentIndex(0);
+		return;
+	}
+	m_inspectorStack->setCurrentIndex(1);
+	const AudioChannelInfo &c = s->info();
+	setElidedText(m_selName, c.name);
+	m_selName->setToolTip(c.name);
+	QStringList meta;
+	meta << (c.global ? QStringLiteral("Global device, in every scene") : QStringLiteral("Source in the current scene"));
+	if (c.muted)
+		meta << QStringLiteral("muted");
+	if (c.monitoring)
+		meta << QStringLiteral("monitored");
+	m_selMeta->setText(meta.join(QStringLiteral(" · ")));
+	m_gain->setText(std::isfinite(c.volumeDb) && c.volumeDb > -100.0f
+				? QStringLiteral("%1 dB").arg(double(c.volumeDb), 0, 'f', 1).replace(QLatin1Char('-'), QChar(0x2212))
+				: QStringLiteral("−∞ dB"));
+	m_updating = true;
+	for (int t = 0; t < m_selRoutes.size(); ++t) {
+		const QString use = trackUse(t);
+		m_selRoutes[t]->setText(use.isEmpty() ? QStringLiteral("%1 · %2").arg(t + 1).arg(trackName(t))
+						      : QStringLiteral("%1 · %2 (%3)").arg(t + 1).arg(trackName(t), use));
+		m_selRoutes[t]->setChecked(c.mixers & (1u << t));
+		m_selRoutes[t]->setAccessibleName(QStringLiteral("%1 on track %2").arg(c.name).arg(t + 1));
+	}
+	m_updating = false;
+	int unavailable = 0;
+	for (const FilterInfo &f : m_studio->engine()->filters(c.sourceUuid))
+		unavailable += f.typeName.isEmpty() ? 1 : 0;
+	m_preserved->setVisible(unavailable > 0);
+	m_preserved->setText(QStringLiteral("%1 imported filter(s) use an effect this build does not have. They are kept "
+					    "unchanged and saved with the collection, but do not process audio here.")
+				     .arg(unavailable));
+	if (m_filterChain->source() != c.sourceUuid)
+		m_filterChain->setSource(c.sourceUuid, c.name);
+}
+
+void AudioPage::pollLevels()
+{
+	if (!isVisible())
+		return;
+	for (ConsoleStrip *s : std::as_const(m_strips))
+		s->poll();
+	// The numeric readouts change a few times a second.
+	if (++m_pollCount % 5 != 0)
+		return;
+	ConsoleStrip *s = m_strips.value(m_selected);
+	if (!s)
+		return;
+	const AudioLevels &l = s->levels();
+	m_inputPeak->setText(dbfs(std::max(l.inputPeakDb[0], l.inputPeakDb[1])));
+	m_outPeak->setText(dbfs(s->heldPeakDb()));
+	m_outAvg->setText(dbfs(std::max(l.magnitudeDb[0], l.magnitudeDb[1])));
+	const bool clip = s->clipLatched();
+	m_clip->setText(clip ? QStringLiteral("Clipped: the signal reached 0 dBFS. Lower the gain or the source level; "
+					      "click the meter to clear.")
+			     : QStringLiteral("No clipping since the meter was last cleared."));
+	setTone(m_clip, clip ? QStringLiteral("error") : QString());
+	setTone(m_outPeak, clip ? QStringLiteral("error") : QString());
 }
 
 void AudioPage::syncTrackStates()
 {
 	for (const AudioChannelInfo &c : m_studio->engine()->audioChannels()) {
-		const QVector<QCheckBox *> boxes = m_trackBoxes.value(c.sourceUuid);
+		const QVector<QPushButton *> boxes = m_trackBoxes.value(c.sourceUuid);
 		for (int t = 0; t < boxes.size(); ++t) {
 			const QSignalBlocker block(boxes[t]);
 			boxes[t]->setChecked(c.mixers & (1u << t));
@@ -293,44 +596,42 @@ void AudioPage::refreshTracks()
 		}
 		delete item;
 	}
-	m_trackGrid->addWidget(label(QStringLiteral("Source"), "Muted", m_trackHost), 0, 0);
-	const ProfileConfig &prof = m_studio->settings().profile();
+	m_trackGrid->addWidget(label(QStringLiteral("Source"), "Hint", m_trackHost), 0, 0);
 	for (int t = 0; t < 6; ++t) {
-		auto *head = new QPushButton(trackName(t), m_trackHost);
+		auto *head = new QPushButton(QStringLiteral("%1 · %2").arg(t + 1).arg(trackName(t)), m_trackHost);
 		head->setProperty("variant", QStringLiteral("ghost"));
 		head->setToolTip(QStringLiteral("Track %1 — %2. Click to rename.").arg(t + 1).arg(QLatin1String(kTrackPlan[t].detail)));
 		head->setAccessibleName(QStringLiteral("Track %1, %2. Rename").arg(t + 1).arg(trackName(t)));
 		connect(head, &QPushButton::clicked, this, [this, t]() { renameTrack(t); });
 		m_trackGrid->addWidget(head, 0, t + 1, Qt::AlignHCenter);
-		QStringList uses;
-		if (prof.stream.liveTrack == t)
-			uses << QStringLiteral("Stream");
-		if (prof.stream.vodTrack && prof.stream.vodTrackIndex == t)
-			uses << QStringLiteral("VOD");
-		if (prof.recording.tracks & (1u << t))
-			uses << QStringLiteral("Rec");
-		auto *use = chip(uses.isEmpty() ? QStringLiteral("Track %1").arg(t + 1)
-						: QStringLiteral("%1 · %2").arg(t + 1).arg(uses.join(QStringLiteral(" + "))),
-				 uses.isEmpty() ? QStringLiteral("planned") : QStringLiteral("accent"), m_trackHost);
-		use->setToolTip(QStringLiteral("Where track %1 goes: stream live mix, Twitch VOD track and/or recordings "
-					       "(Settings › Stream and Output)")
-					.arg(t + 1));
-		m_trackGrid->addWidget(use, 1, t + 1, Qt::AlignHCenter | Qt::AlignTop);
+		const QString use = trackUse(t);
+		auto *useChip = chip(use.isEmpty() ? QStringLiteral("Not used") : use,
+				     use.isEmpty() ? QString() : QStringLiteral("accent"), m_trackHost);
+		useChip->setToolTip(QStringLiteral("Where track %1 goes: Live = stream mix, VOD = Twitch VOD track, Rec = "
+						   "recordings (Settings › Stream and Output)")
+					    .arg(t + 1));
+		m_trackGrid->addWidget(useChip, 1, t + 1, Qt::AlignHCenter | Qt::AlignTop);
 	}
 	const QVector<AudioChannelInfo> channels = m_studio->engine()->audioChannels();
 	int r = 2;
 	for (const AudioChannelInfo &c : channels) {
-		auto *name = label(c.name, nullptr, m_trackHost);
-		name->setTextFormat(Qt::PlainText);
+		auto *name = elidedLabel(c.name, m_trackHost);
+		name->setToolTip(c.name);
+		name->setMinimumWidth(120);
 		m_trackGrid->addWidget(name, r, 0);
-		QVector<QCheckBox *> &boxes = m_trackBoxes[c.sourceUuid];
+		QVector<QPushButton *> &boxes = m_trackBoxes[c.sourceUuid];
 		for (int t = 0; t < 6; ++t) {
-			auto *box = new QCheckBox(m_trackHost);
+			auto *box = new QPushButton(m_trackHost);
+			box->setProperty("toggle", true);
+			box->setCheckable(true);
+			box->setFixedWidth(56);
 			boxes.append(box);
 			box->setChecked(c.mixers & (1u << t));
+			box->setText(box->isChecked() ? QStringLiteral("On") : QStringLiteral("—"));
 			box->setAccessibleName(QStringLiteral("%1 on track %2 (%3)").arg(c.name).arg(t + 1).arg(trackName(t)));
 			const QString uuid = c.sourceUuid;
-			connect(box, &QCheckBox::toggled, this, [this, uuid, t](bool on) {
+			connect(box, &QPushButton::toggled, this, [this, box, uuid, t](bool on) {
+				box->setText(on ? QStringLiteral("On") : QStringLiteral("—"));
 				for (const AudioChannelInfo &cur : m_studio->engine()->audioChannels()) {
 					if (cur.sourceUuid != uuid)
 						continue;
@@ -343,16 +644,21 @@ void AudioPage::refreshTracks()
 		++r;
 	}
 	if (channels.isEmpty())
-		m_trackGrid->addWidget(label(QStringLiteral("No audio sources in the current scene."), "Muted", m_trackHost),
-				       r, 0, 1, 7);
+		m_trackGrid->addWidget(label(QStringLiteral("No audio sources yet."), "Muted", m_trackHost), r, 0, 1, 7);
 	m_trackGrid->setColumnStretch(0, 2);
+	for (int t = 1; t <= 6; ++t)
+		m_trackGrid->setColumnStretch(t, 1);
+	m_trackGrid->setRowStretch(r + 1, 1);
 
 	const uint32_t tracks = m_studio->settings().profile().recording.tracks;
 	QStringList recorded;
 	for (int t = 0; t < 6; ++t)
 		if (tracks & (1u << t))
 			recorded << QString::number(t + 1);
-	m_recordTracks->setText(QStringLiteral("Recordings currently write track(s): %1").arg(recorded.join(QStringLiteral(", "))));
+	m_recordTracks->setText(QStringLiteral("Recordings write track(s) %1").arg(recorded.join(QStringLiteral(", "))));
+	const QStringList names = trackNames();
+	for (ConsoleStrip *s : std::as_const(m_strips))
+		s->setTrackNames(names);
 }
 
 } // namespace spindle::ui

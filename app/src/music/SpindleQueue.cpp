@@ -794,6 +794,15 @@ void SpindleQueue::setPollingEnabled(bool enabled)
 		QMetaObject::invokeMethod(worker, [worker]() { worker->stopPolling(); }, Qt::QueuedConnection);
 }
 
+void SpindleQueue::setWanted(const void *viewer, bool wanted)
+{
+	if (wanted)
+		m_viewers.insert(viewer);
+	else
+		m_viewers.remove(viewer);
+	setPollingEnabled(!m_viewers.isEmpty());
+}
+
 void SpindleQueue::refreshNow()
 {
 	SpindleQueueWorker *worker = m_worker;

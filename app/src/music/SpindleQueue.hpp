@@ -33,6 +33,7 @@
 #include <QObject>
 #include <QString>
 #include <QThread>
+#include <QSet>
 #include <QVector>
 
 struct sqlite3; // winsqlite3.h: typedef struct sqlite3 sqlite3;
@@ -205,6 +206,9 @@ public:
 	// also closes the database connection.
 	void setPollingEnabled(bool enabled);
 	bool pollingEnabled() const { return m_polling; }
+	// Shared demand from visible views (Music page, Broadcast dock): polls
+	// while at least one wants it. One reader, never two.
+	void setWanted(const void *viewer, bool wanted);
 	void refreshNow(); // forces a re-read on the worker thread
 
 	const SpindleQueueSnapshot &snapshot() const { return m_snapshot; }
@@ -227,6 +231,7 @@ private:
 	SpindleQueueWorker *m_worker = nullptr;
 	SpindleQueueSnapshot m_snapshot;
 	bool m_polling = false;
+	QSet<const void *> m_viewers;
 };
 
 } // namespace spindle::music

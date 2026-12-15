@@ -20,8 +20,9 @@
 namespace spindle::engine {
 
 inline constexpr int kContractMajor = 1;
-inline constexpr int kContractMinor = 4; // 1.1: registeredTypeIds(); 1.2: preservedData(); 1.3: streaming;
-                                          // 1.4: filters, source settings, shared sources, stream scaling
+inline constexpr int kContractMinor = 6; // 1.1: registeredTypeIds(); 1.2: preservedData(); 1.3: streaming;
+                                          // 1.4: filters, source settings, shared sources, stream scaling;
+                                          // 1.5: AudioLevels::inputPeakDb; 1.6: createAudition()
 
 enum class EngineHealth { Stopped, Starting, Ready, Degraded, Failed };
 
@@ -157,6 +158,11 @@ struct EngineStats {
 	uint64_t residentBytes = 0;
 	bool diskKnown = false;
 	uint64_t diskFreeBytes = 0;
+	// Capture sources (game, window, video device) visible in the program
+	// scene, and how many of them currently deliver no picture (unhooked,
+	// closed or unplugged: zero size while shown).
+	int captureSources = 0;
+	int captureStalled = 0;
 	uint32_t baseWidth = 0;
 	uint32_t baseHeight = 0;
 	uint32_t outputWidth = 0;
@@ -214,10 +220,15 @@ struct AudioChannelInfo {
 	bool global = false;
 };
 
+// Levels in dBFS from the libobs volume meter. peak and magnitude are after
+// the source's fader (gain), as libobs reports them, and are still measured
+// while the source is muted; inputPeak is before the fader, to check the
+// input gain. (Contract 1.5: inputPeakDb added.)
 struct AudioLevels {
 	int channels = 0;
 	float peakDb[2] = {-INFINITY, -INFINITY};
 	float magnitudeDb[2] = {-INFINITY, -INFINITY};
+	float inputPeakDb[2] = {-INFINITY, -INFINITY};
 };
 
 // Filters (contract 1.4). Filter names are unique per source, as in libobs.
