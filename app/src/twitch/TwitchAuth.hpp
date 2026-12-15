@@ -55,6 +55,11 @@ public:
 	explicit TwitchAuth(QObject *parent = nullptr);
 	~TwitchAuth() override;
 
+	// Where this sign-in is kept: the broadcaster uses the defaults; the bot
+	// account uses its own names ("twitch/bot", "twitch/bot-qa-test"). Call
+	// before loadStored() and before setEndpointsForTesting().
+	void setStorageNames(const QString &name, const QString &testName);
+
 	// The Client ID of the user's own public Twitch application. Not secret.
 	void setClientId(const QString &clientId);
 	QString clientId() const { return m_clientId; }
@@ -150,6 +155,7 @@ private:
 	QUrl m_idBase;
 	QUrl m_helixBase;
 	QString m_secretName = QString::fromLatin1(kSecretName);
+	QString m_testSecretName = QString::fromLatin1(kTestSecretName);
 
 	ConnectionState m_state = ConnectionState::SignedOut;
 	QString m_detail;

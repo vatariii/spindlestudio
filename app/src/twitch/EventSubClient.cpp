@@ -7,6 +7,7 @@
 #include "twitch/TwitchScopes.hpp"
 #include "twitch/WebSocketClient.hpp"
 
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonParseError>
 #include <QJsonValue>
@@ -62,6 +63,91 @@ QString tierName(const QString &tier)
 	return tier;
 }
 
+QString validColor(const QString &c)
+{
+	static const QRegularExpression re(QStringLiteral("^#[0-9A-Fa-f]{6}$"));
+	return re.match(c).hasMatch() ? c.toUpper() : QString();
+}
+
+// Emote and badge ids go into CDN URLs: only plain id characters pass.
+QString safeId(const QString &id, int maxChars = 64)
+{
+	static const QRegularExpression re(QStringLiteral("^[A-Za-z0-9_:-]+$"));
+	return id.size() <= maxChars && re.match(id).hasMatch() ? id : QString();
+}
+
+constexpr int kMaxFragments = 120;
+constexpr int kMaxBadges = 8;
+
+// "/me" arrives as \x01ACTION text\x01 in the plain text.
+bool stripAction(QString &text)
+{
+	if (text.startsWith(QLatin1String("\x01" "ACTION ")) && text.endsWith(QChar(1))) {
+		text = text.mid(8, text.size() - 9);
+		return true;
+	}
+	return false;
+}
+
+void readMessage(ActivityEvent &e, const QJsonObject &message)
+{
+	QString text = message.value(QStringLiteral("text")).toString();
+	e.action = stripAction(text);
+	e.text = cleanText(text, kMaxTextChars);
+	const QJsonArray frags = message.value(QStringLiteral("fragments")).toArray();
+	for (const QJsonValue &v : frags) {
+		if (e.fragments.size() >= kMaxFragments)
+			break;
+		const QJsonObject f = v.toObject();
+		ChatFragment out;
+		QString ftext = f.value(QStringLiteral("text")).toString();
+		if (e.action && e.fragments.isEmpty())
+			stripAction(ftext);
+		if (e.action && ftext.endsWith(QChar(1)))
+			ftext.chop(1);
+		out.text = cleanText(ftext, kMaxTextChars);
+		if (ftext.startsWith(QLatin1Char(' ')) || ftext.endsWith(QLatin1Char(' '))) {
+			// cleanText trims; keep the spaces between fragments.
+			if (ftext.startsWith(QLatin1Char(' ')))
+				out.text.prepend(QLatin1Char(' '));
+			if (ftext.endsWith(QLatin1Char(' ')) && !out.text.isEmpty())
+				out.text.append(QLatin1Char(' '));
+		}
+		const QString type = f.value(QStringLiteral("type")).toString();
+		if (type == QLatin1String("emote")) {
+			const QJsonObject em = f.value(QStringLiteral("emote")).toObject();
+			out.emoteId = safeId(em.value(QStringLiteral("id")).toString());
+			for (const QJsonValue &fmt : em.value(QStringLiteral("format")).toArray())
+				if (fmt.toString() == QLatin1String("animated"))
+					out.animated = true;
+			out.kind = out.emoteId.isEmpty() ? ChatFragment::Kind::Text : ChatFragment::Kind::Emote;
+		} else if (type == QLatin1String("cheermote")) {
+			out.kind = ChatFragment::Kind::Cheermote;
+			out.bits = f.value(QStringLiteral("cheermote")).toObject().value(QStringLiteral("bits")).toInt();
+		} else if (type == QLatin1String("mention")) {
+			out.kind = ChatFragment::Kind::Mention;
+		}
+		if (out.text.isEmpty() && out.kind == ChatFragment::Kind::Text)
+			continue;
+		e.fragments.append(out);
+	}
+}
+
+void readBadges(ActivityEvent &e, const QJsonArray &badges)
+{
+	for (const QJsonValue &v : badges) {
+		if (e.badges.size() >= kMaxBadges)
+			break;
+		const QJsonObject b = v.toObject();
+		ChatBadge out;
+		out.setId = safeId(b.value(QStringLiteral("set_id")).toString());
+		out.id = safeId(b.value(QStringLiteral("id")).toString());
+		out.info = cleanText(b.value(QStringLiteral("info")).toString(), 16);
+		if (!out.setId.isEmpty() && !out.id.isEmpty())
+			e.badges.append(out);
+	}
+}
+
 QString describeRevocation(const QString &status)
 {
 	if (status == QLatin1String("user_removed"))
@@ -105,17 +191,105 @@ ActivityEvent activityFromNotification(const QString &type, const QJsonObject &e
 		e.userName = QStringLiteral("Anonymous");
 	};
 
+	auto userId = [&e, &event](const char *idKey) { e.userId = safeId(str(event, idKey)); };
+	auto target = [&e, &event]() {
+		e.targetUserId = safeId(str(event, "target_user_id"));
+		e.targetLogin = cleanText(str(event, "target_user_login"), kMaxNameChars);
+		e.targetName = cleanText(str(event, "target_user_name"), kMaxNameChars);
+		if (e.targetName.isEmpty())
+			e.targetName = e.targetLogin;
+	};
+	auto shared = [&e, &event]() {
+		const QString source = str(event, "source_broadcaster_user_id");
+		e.sharedChat = !source.isEmpty() && source != str(event, "broadcaster_user_id");
+	};
+
 	if (type == QLatin1String("channel.chat.message")) {
 		user("chatter_user_login", "chatter_user_name");
-		e.text = cleanText(event.value(QStringLiteral("message")).toObject().value(QStringLiteral("text")).toString(),
-				   kMaxTextChars);
+		userId("chatter_user_id");
+		e.messageId = safeId(str(event, "message_id"), 80);
+		readMessage(e, event.value(QStringLiteral("message")).toObject());
+		readBadges(e, event.value(QStringLiteral("badges")).toArray());
+		e.color = validColor(str(event, "color"));
 		e.amount = event.value(QStringLiteral("cheer")).toObject().value(QStringLiteral("bits")).toInt();
+		const QJsonObject reply = event.value(QStringLiteral("reply")).toObject();
+		if (!reply.isEmpty()) {
+			e.reply.parentMessageId = safeId(str(reply, "parent_message_id"), 80);
+			e.reply.parentUserName = cleanText(str(reply, "parent_user_name"), kMaxNameChars);
+			e.reply.parentText = cleanText(str(reply, "parent_message_body"), 140);
+		}
+		e.rewardId = safeId(str(event, "channel_points_custom_reward_id"), 80);
+		e.detail = cleanText(str(event, "message_type"), 40);
+		shared();
+	} else if (type == QLatin1String("channel.chat.notification")) {
+		if (event.value(QStringLiteral("chatter_is_anonymous")).toBool())
+			anonymous();
+		else {
+			user("chatter_user_login", "chatter_user_name");
+			userId("chatter_user_id");
+		}
+		e.messageId = safeId(str(event, "message_id"), 80);
+		e.noticeType = cleanText(str(event, "notice_type"), 40);
+		readMessage(e, event.value(QStringLiteral("message")).toObject());
+		readBadges(e, event.value(QStringLiteral("badges")).toArray());
+		e.color = validColor(str(event, "color"));
+		// The system line ("X gifted 5 subs!") is Twitch's own text.
+		e.detail = cleanText(str(event, "system_message"), 300);
+		const QString nt = e.noticeType;
+		const QJsonObject body = event.value(nt.startsWith(QLatin1String("shared_chat_"))
+							     ? QStringLiteral("shared_chat_") + nt.mid(12)
+							     : nt)
+						 .toObject();
+		const QJsonObject o = body.isEmpty() ? event.value(nt).toObject() : body;
+		if (nt == QLatin1String("community_sub_gift")) {
+			e.amount = o.value(QStringLiteral("total")).toInt();
+			e.groupId = safeId(o.value(QStringLiteral("id")).toString(), 80);
+		} else if (nt == QLatin1String("sub_gift")) {
+			e.amount = 1;
+			e.groupId = safeId(o.value(QStringLiteral("community_gift_id")).toString(), 80);
+			e.targetLogin = cleanText(o.value(QStringLiteral("recipient_user_login")).toString(), kMaxNameChars);
+			e.targetName = cleanText(o.value(QStringLiteral("recipient_user_name")).toString(), kMaxNameChars);
+		} else if (nt == QLatin1String("resub")) {
+			e.amount = o.value(QStringLiteral("cumulative_months")).toInt();
+		} else if (nt == QLatin1String("raid")) {
+			e.amount = o.value(QStringLiteral("viewer_count")).toInt();
+		}
+		shared();
+	} else if (type == QLatin1String("channel.chat.message_delete")) {
+		target();
+		e.messageId = safeId(str(event, "message_id"), 80);
+	} else if (type == QLatin1String("channel.chat.clear")) {
+		user("broadcaster_user_login", "broadcaster_user_name");
+	} else if (type == QLatin1String("channel.chat.clear_user_messages")) {
+		target();
+	} else if (type == QLatin1String("channel.channel_points_custom_reward_redemption.update")) {
+		user("user_login", "user_name");
+		userId("user_id");
+		const QJsonObject reward = event.value(QStringLiteral("reward")).toObject();
+		e.detail = cleanText(reward.value(QStringLiteral("title")).toString(), kMaxNameChars * 2);
+		e.amount = reward.value(QStringLiteral("cost")).toInt();
+		e.rewardId = safeId(reward.value(QStringLiteral("id")).toString(), 80);
+		e.groupId = safeId(str(event, "id"), 80);
+		e.status = cleanText(str(event, "status"), 20).toLower();
+		e.text = cleanText(str(event, "user_input"), kMaxTextChars);
+	} else if (type == QLatin1String("channel.channel_points_custom_reward.add") ||
+		   type == QLatin1String("channel.channel_points_custom_reward.update") ||
+		   type == QLatin1String("channel.channel_points_custom_reward.remove")) {
+		user("broadcaster_user_login", "broadcaster_user_name");
+		e.rewardId = safeId(str(event, "id"), 80);
+		e.detail = cleanText(str(event, "title"), kMaxNameChars * 2);
+		e.amount = event.value(QStringLiteral("cost")).toInt();
+		e.status = event.value(QStringLiteral("is_enabled")).toBool() ? QStringLiteral("enabled")
+										 : QStringLiteral("disabled");
 	} else if (type == QLatin1String("channel.follow")) {
 		user("user_login", "user_name");
+		userId("user_id");
 	} else if (type == QLatin1String("channel.subscribe")) {
 		user("user_login", "user_name");
+		userId("user_id");
 		e.detail = tierName(str(event, "tier"));
-		if (event.value(QStringLiteral("is_gift")).toBool())
+		e.isGift = event.value(QStringLiteral("is_gift")).toBool();
+		if (e.isGift)
 			e.detail += QStringLiteral(" · gifted");
 	} else if (type == QLatin1String("channel.subscription.message")) {
 		user("user_login", "user_name");
@@ -139,12 +313,17 @@ ActivityEvent activityFromNotification(const QString &type, const QJsonObject &e
 		e.text = cleanText(str(event, "message"), kMaxTextChars);
 	} else if (type == QLatin1String("channel.raid")) {
 		user("from_broadcaster_user_login", "from_broadcaster_user_name");
+		userId("from_broadcaster_user_id");
 		e.amount = event.value(QStringLiteral("viewers")).toInt();
 	} else if (type == QLatin1String("channel.channel_points_custom_reward_redemption.add")) {
 		user("user_login", "user_name");
+		userId("user_id");
 		const QJsonObject reward = event.value(QStringLiteral("reward")).toObject();
 		e.detail = cleanText(reward.value(QStringLiteral("title")).toString(), kMaxNameChars * 2);
 		e.amount = reward.value(QStringLiteral("cost")).toInt();
+		e.rewardId = safeId(reward.value(QStringLiteral("id")).toString(), 80);
+		e.groupId = safeId(str(event, "id"), 80);
+		e.status = cleanText(str(event, "status"), 20).toLower();
 		e.text = cleanText(str(event, "user_input"), kMaxTextChars);
 	} else if (type == QLatin1String("stream.online")) {
 		user("broadcaster_user_login", "broadcaster_user_name");
@@ -531,7 +710,7 @@ QJsonObject EventSubClient::conditionFor(const QString &type) const
 		return c;
 	}
 	c.insert(QStringLiteral("broadcaster_user_id"), id);
-	if (type == QLatin1String("channel.chat.message"))
+	if (type.startsWith(QLatin1String("channel.chat.")))
 		c.insert(QStringLiteral("user_id"), id); // the token user reads the chat
 	else if (type == QLatin1String("channel.follow"))
 		c.insert(QStringLiteral("moderator_user_id"), id);

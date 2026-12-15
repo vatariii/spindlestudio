@@ -10,6 +10,7 @@
 
 #include <QDateTime>
 #include <QPointer>
+#include <QTimer>
 #include <QUuid>
 
 #include <optional>
@@ -25,8 +26,11 @@ TwitchBroker::TwitchBroker(QObject *parent)
 	: QObject(parent),
 	  m_auth(new TwitchAuth(this)),
 	  m_api(new TwitchApi(m_auth, this)),
-	  m_eventSub(new EventSubClient(m_api, this))
+	  m_eventSub(new EventSubClient(m_api, this)),
+	  m_botAuth(new TwitchAuth(this)),
+	  m_botApi(new TwitchApi(m_botAuth, this))
 {
+	m_botAuth->setStorageNames(QStringLiteral("twitch/bot"), QStringLiteral("twitch/bot-qa-test"));
 	if (g_instance) {
 		// One broker per process: Twitch allows few EventSub connections, and
 		// two brokers would race over the stored refresh token.
@@ -53,6 +57,21 @@ TwitchBroker::TwitchBroker(QObject *parent)
 	connect(m_eventSub, &EventSubClient::stateChanged, this, &TwitchBroker::eventSubStateChanged);
 	connect(m_eventSub, &EventSubClient::subscriptionStatus, this, &TwitchBroker::subscriptionStatus);
 	connect(m_eventSub, &EventSubClient::activity, this, &TwitchBroker::record);
+	connect(m_botAuth, &TwitchAuth::stateChanged, this, &TwitchBroker::botStateChanged);
+	connect(m_botAuth, &TwitchAuth::deviceCode, this, &TwitchBroker::botDeviceCode);
+	connect(m_botAuth, &TwitchAuth::identityChanged, this, [this](const TwitchIdentity &bot) {
+		const TwitchIdentity me = m_auth->identity();
+		if (bot.isValid() && me.isValid() && bot.id == me.id) {
+			// One account for both roles would blur who said what.
+			log::warn("[twitch] the bot sign-in is the broadcaster's own account; signed the bot out");
+			m_botAuth->signOut(false);
+			emit botStateChanged(ConnectionState::Error,
+					     QStringLiteral("The bot must be a different Twitch account than yours. Sign in "
+							    "with the bot account."));
+			return;
+		}
+		emit botIdentityChanged(bot);
+	});
 	connect(m_eventSub, &EventSubClient::revoked, this, [this](const QString &, const QString &status) {
 		// The user withdrew the app's access on Twitch: the token is likely
 		// gone too, so check it now rather than at the next hourly validation.
@@ -64,6 +83,10 @@ TwitchBroker::TwitchBroker(QObject *parent)
 TwitchBroker::~TwitchBroker()
 {
 	// Reverse order of construction: EventSub uses the API, the API uses auth.
+	delete m_botApi;
+	m_botApi = nullptr;
+	delete m_botAuth;
+	m_botAuth = nullptr;
 	delete m_eventSub;
 	m_eventSub = nullptr;
 	delete m_api;
@@ -85,6 +108,7 @@ void TwitchBroker::setClientId(const QString &clientId)
 	if (id == m_auth->clientId())
 		return;
 	m_auth->setClientId(id);
+	m_botAuth->setClientId(id);
 	emit clientIdChanged(id);
 }
 
@@ -99,6 +123,7 @@ void TwitchBroker::start()
 		return;
 	m_started = true;
 	m_auth->loadStored();
+	m_botAuth->loadStored();
 }
 
 void TwitchBroker::shutdown()
@@ -160,6 +185,20 @@ void TwitchBroker::clearRecentActivity()
 void TwitchBroker::signIn(const QStringList &scopeGroups)
 {
 	m_auth->startDeviceFlow(scopesForGroups(scopeGroups));
+}
+
+void TwitchBroker::addPermissions(const QStringList &scopeGroups)
+{
+	QStringList groups = grantedGroups();
+	for (const QString &g : scopeGroups)
+		if (!groups.contains(g))
+			groups << g;
+	signIn(groups);
+}
+
+QStringList TwitchBroker::grantedGroups() const
+{
+	return twitch::grantedGroups(m_auth->grantedScopes());
 }
 
 void TwitchBroker::cancelSignIn()
@@ -275,10 +314,207 @@ void TwitchBroker::startEventSubIfReady()
 
 void TwitchBroker::record(const ActivityEvent &event)
 {
-	m_recent.push_back(event);
-	while (int(m_recent.size()) > kRecentCapacity)
-		m_recent.pop_front();
+	// Chat lines and chat housekeeping go to the chat model only; the
+	// activity history keeps channel events.
+	if (listedInActivity(event)) {
+		m_recent.push_back(event);
+		while (int(m_recent.size()) > kRecentCapacity)
+			m_recent.pop_front();
+	}
 	emit activity(event);
+}
+
+// --- bot -------------------------------------------------------------------
+
+ConnectionState TwitchBroker::botState() const
+{
+	return m_botAuth->state();
+}
+
+QString TwitchBroker::botStateDetail() const
+{
+	return m_botAuth->stateDetail();
+}
+
+TwitchIdentity TwitchBroker::botIdentity() const
+{
+	return m_botAuth->identity();
+}
+
+bool TwitchBroker::botReady() const
+{
+	return m_botAuth->state() == ConnectionState::Connected && m_botAuth->isValidated() &&
+	       m_botAuth->identity().isValid() && m_botAuth->hasScope(QStringLiteral("user:write:chat")) &&
+	       m_botAuth->identity().id != m_auth->identity().id;
+}
+
+void TwitchBroker::botSignIn()
+{
+	m_botAuth->startDeviceFlow(botScopes());
+}
+
+void TwitchBroker::botCancelSignIn()
+{
+	m_botAuth->cancel();
+}
+
+void TwitchBroker::botSignOut()
+{
+	m_botAuth->signOut(true);
+}
+
+// --- chat writes -------------------------------------------------------------
+
+namespace {
+// Twitch allows 20 messages per 30 s for a normal sender (100 for the
+// broadcaster and moderators). Spindle Studio stays at the lower limit.
+constexpr int kSendWindowMs = 30000;
+constexpr int kSendLimit = 20;
+
+void failLater(QObject *ctx, const TwitchBroker::Done &done, const QString &why)
+{
+	HelixResult r;
+	r.error = why;
+	QTimer::singleShot(0, ctx, [done, r]() { done(r); });
+}
+} // namespace
+
+bool TwitchBroker::canSendAs(bool asBot, QString *why) const
+{
+	auto no = [why](const QString &w) {
+		if (why)
+			*why = w;
+		return false;
+	};
+	if (!m_auth->identity().isValid() || m_auth->state() != ConnectionState::Connected)
+		return no(QStringLiteral("Sign in to Twitch first."));
+	if (asBot) {
+		if (!botReady())
+			return no(QStringLiteral("The bot account is not signed in."));
+		return true;
+	}
+	if (!m_auth->hasScope(QStringLiteral("user:write:chat")))
+		return no(QStringLiteral("Add the \"Send chat as you\" permission in Settings → Connections."));
+	return true;
+}
+
+int TwitchBroker::sendCooldownSec(bool asBot) const
+{
+	const auto &times = m_sendTimes[asBot ? 1 : 0];
+	const qint64 now = QDateTime::currentMSecsSinceEpoch();
+	int inWindow = 0;
+	for (qint64 t : times)
+		if (now - t < kSendWindowMs)
+			++inWindow;
+	if (inWindow < kSendLimit || times.empty())
+		return 0;
+	// The oldest message in the window has to age out.
+	for (qint64 t : times)
+		if (now - t < kSendWindowMs)
+			return int((kSendWindowMs - (now - t)) / 1000) + 1;
+	return 0;
+}
+
+bool TwitchBroker::takeSendSlot(bool asBot)
+{
+	auto &times = m_sendTimes[asBot ? 1 : 0];
+	const qint64 now = QDateTime::currentMSecsSinceEpoch();
+	while (!times.empty() && now - times.front() >= kSendWindowMs)
+		times.pop_front();
+	if (int(times.size()) >= kSendLimit)
+		return false;
+	times.push_back(now);
+	return true;
+}
+
+void TwitchBroker::sendChat(const QString &text, bool asBot, const QString &replyParentId, Done done)
+{
+	QString why;
+	const QString msg = text.trimmed();
+	if (!canSendAs(asBot, &why))
+		return failLater(this, done, why);
+	if (msg.isEmpty())
+		return failLater(this, done, QStringLiteral("The message is empty."));
+	if (msg.size() > kMaxChatChars)
+		return failLater(this, done, QStringLiteral("Twitch allows at most 500 characters."));
+	if (!takeSendSlot(asBot))
+		return failLater(this, done,
+				 QStringLiteral("Sending paused for %1 s to stay inside Twitch's chat limit.")
+					 .arg(sendCooldownSec(asBot)));
+	const QString broadcaster = m_auth->identity().id;
+	const QString sender = asBot ? m_botAuth->identity().id : broadcaster;
+	TwitchApi *api = asBot ? m_botApi : m_api;
+	const QString who = asBot ? QStringLiteral("bot") : QStringLiteral("broadcaster");
+	QPointer<TwitchBroker> self(this);
+	api->sendChatMessage(broadcaster, sender, msg, replyParentId, [self, done, who, len = msg.size()](const HelixResult &r) {
+		if (self)
+			emit self->writeAttempted(QStringLiteral("chat.send"), r.ok, r.uncertain,
+						  QStringLiteral("%1, %2 characters").arg(who).arg(len));
+		log::info("[twitch] chat message as %s: %s", who.toUtf8().constData(),
+			  r.ok ? "sent" : (r.uncertain ? "outcome unknown" : "not sent"));
+		done(r);
+	});
+}
+
+bool TwitchBroker::canModerate(QString *why) const
+{
+	if (!m_auth->identity().isValid() || m_auth->state() != ConnectionState::Connected) {
+		if (why)
+			*why = QStringLiteral("Sign in to Twitch first.");
+		return false;
+	}
+	if (!m_auth->hasScope(QStringLiteral("moderator:manage:chat_messages")) ||
+	    !m_auth->hasScope(QStringLiteral("moderator:manage:banned_users"))) {
+		if (why)
+			*why = QStringLiteral("Add the \"Moderate chat\" permission in Settings → Connections.");
+		return false;
+	}
+	return true;
+}
+
+void TwitchBroker::deleteChatMessage(const QString &messageId, Done done)
+{
+	QString why;
+	if (!canModerate(&why))
+		return failLater(this, done, why);
+	const QString me = m_auth->identity().id;
+	QPointer<TwitchBroker> self(this);
+	m_api->deleteChatMessage(me, me, messageId, [self, done](const HelixResult &r) {
+		if (self)
+			emit self->writeAttempted(QStringLiteral("chat.delete"), r.ok, r.uncertain, QString());
+		done(r);
+	});
+}
+
+void TwitchBroker::banOrTimeout(const QString &userId, int seconds, const QString &reason, Done done)
+{
+	QString why;
+	if (!canModerate(&why))
+		return failLater(this, done, why);
+	if (userId.isEmpty() || userId == m_auth->identity().id)
+		return failLater(this, done, QStringLiteral("That account cannot be moderated."));
+	const QString me = m_auth->identity().id;
+	QPointer<TwitchBroker> self(this);
+	m_api->banUser(me, me, userId, seconds, reason, [self, done, seconds](const HelixResult &r) {
+		if (self)
+			emit self->writeAttempted(seconds > 0 ? QStringLiteral("chat.timeout") : QStringLiteral("chat.ban"), r.ok,
+						  r.uncertain, seconds > 0 ? QStringLiteral("%1 s").arg(seconds) : QString());
+		done(r);
+	});
+}
+
+void TwitchBroker::unban(const QString &userId, Done done)
+{
+	QString why;
+	if (!canModerate(&why))
+		return failLater(this, done, why);
+	const QString me = m_auth->identity().id;
+	QPointer<TwitchBroker> self(this);
+	m_api->unbanUser(me, me, userId, [self, done](const HelixResult &r) {
+		if (self)
+			emit self->writeAttempted(QStringLiteral("chat.unban"), r.ok, r.uncertain, QString());
+		done(r);
+	});
 }
 
 } // namespace spindle::twitch

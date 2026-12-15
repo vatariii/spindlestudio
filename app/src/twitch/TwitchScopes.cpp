@@ -19,41 +19,81 @@ const QString kRaid = QStringLiteral("channel.raid");
 const QString kRedemption = QStringLiteral("channel.channel_points_custom_reward_redemption.add");
 const QString kOnline = QStringLiteral("stream.online");
 const QString kOffline = QStringLiteral("stream.offline");
+const QString kChatNotification = QStringLiteral("channel.chat.notification");
+const QString kChatDelete = QStringLiteral("channel.chat.message_delete");
+const QString kChatClear = QStringLiteral("channel.chat.clear");
+const QString kChatClearUser = QStringLiteral("channel.chat.clear_user_messages");
+const QString kRedemptionUpdate = QStringLiteral("channel.channel_points_custom_reward_redemption.update");
+const QString kRewardAdd = QStringLiteral("channel.channel_points_custom_reward.add");
+const QString kRewardUpdate = QStringLiteral("channel.channel_points_custom_reward.update");
+const QString kRewardRemove = QStringLiteral("channel.channel_points_custom_reward.remove");
+
+// Either of these scopes allows the redemption and reward events.
+const QStringList kRedemptionScopes = {QStringLiteral("channel:read:redemptions"),
+				       QStringLiteral("channel:manage:redemptions")};
 
 } // namespace
 
 const QList<FeatureGroup> &featureGroups()
 {
 	static const QList<FeatureGroup> groups = {
-		{QStringLiteral("chat"), QStringLiteral("Chat"),
-		 QStringLiteral("Read your channel's chat in the Activity page. Spindle Studio cannot send messages."),
+		{QStringLiteral("chat"), QStringLiteral("Read chat"),
+		 QStringLiteral("Show your channel's chat in the Chat page and the chat overlay, including deleted "
+				"messages and cleared chat."),
 		 {QStringLiteral("user:read:chat")},
-		 {kChatMessage},
-		 true},
+		 {kChatMessage, kChatNotification, kChatDelete, kChatClear, kChatClearUser},
+		 true,
+		 false},
 		{QStringLiteral("follows"), QStringLiteral("Follows"), QStringLiteral("See who follows your channel."),
 		 {QStringLiteral("moderator:read:followers")},
 		 {kFollow},
-		 true},
+		 true,
+		 false},
 		{QStringLiteral("subs"), QStringLiteral("Subscriptions"),
 		 QStringLiteral("See new subscriptions, resubscription messages and gifted subscriptions."),
 		 {QStringLiteral("channel:read:subscriptions")},
 		 {kSubscribe, kSubMessage, kSubGift},
-		 true},
+		 true,
+		 false},
 		{QStringLiteral("bits"), QStringLiteral("Bits"), QStringLiteral("See cheers and how many Bits were used."),
 		 {QStringLiteral("bits:read")},
 		 {kCheer},
-		 true},
+		 true,
+		 false},
 		{QStringLiteral("redemptions"), QStringLiteral("Channel points"),
-		 QStringLiteral("See channel point reward redemptions. Spindle Studio cannot create, change or refund "
-				"rewards."),
+		 QStringLiteral("See channel point redemptions and your rewards."),
 		 {QStringLiteral("channel:read:redemptions")},
-		 {kRedemption},
-		 true},
+		 {kRedemption, kRedemptionUpdate, kRewardAdd, kRewardUpdate, kRewardRemove},
+		 true,
+		 false},
 		{QStringLiteral("streamkey"), QStringLiteral("Stream key"),
 		 QStringLiteral("Fetch your stream key when you press \"Get stream key from Twitch\", and keep it only in "
 				"the Windows Credential Manager."),
 		 {QStringLiteral("channel:read:stream_key")},
 		 {},
+		 true,
+		 false},
+		{QStringLiteral("chat-send"), QStringLiteral("Send chat as you"),
+		 QStringLiteral("Send a message you type in the Chat page, as your own account. Nothing is ever sent "
+				"automatically with this permission; the bot uses its own account."),
+		 {QStringLiteral("user:write:chat")},
+		 {},
+		 false,
+		 true},
+		{QStringLiteral("moderation"), QStringLiteral("Moderate chat"),
+		 QStringLiteral("Delete a message, time out or ban someone from the Chat page. Each action asks you to "
+				"confirm first."),
+		 {QStringLiteral("moderator:manage:chat_messages"), QStringLiteral("moderator:manage:banned_users")},
+		 {},
+		 false,
+		 true},
+		{QStringLiteral("rewards"), QStringLiteral("Manage rewards"),
+		 QStringLiteral("Create and change channel point rewards that Spindle Studio made, and mark their "
+				"redemptions fulfilled or refunded. Each change asks you to confirm first; rewards made by "
+				"other apps stay read-only."),
+		 {QStringLiteral("channel:manage:redemptions")},
+		 {},
+		 false,
 		 true},
 	};
 	return groups;
@@ -97,7 +137,9 @@ QString scopeForEventType(const QString &type)
 
 QStringList knownEventTypes()
 {
-	return {kChatMessage, kFollow, kSubscribe, kSubMessage, kSubGift, kCheer, kRedemption, kRaid, kOnline, kOffline};
+	return {kChatMessage, kChatNotification, kChatDelete, kChatClear,     kChatClearUser, kFollow,
+		kSubscribe,   kSubMessage,       kSubGift,    kCheer,         kRedemption,    kRedemptionUpdate,
+		kRewardAdd,   kRewardUpdate,     kRewardRemove, kRaid,        kOnline,        kOffline};
 }
 
 QStringList permittedEventTypes(const QStringList &grantedScopes)
@@ -105,10 +147,32 @@ QStringList permittedEventTypes(const QStringList &grantedScopes)
 	QStringList out;
 	for (const QString &type : knownEventTypes()) {
 		const QString scope = scopeForEventType(type);
-		if (scope.isEmpty() || grantedScopes.contains(scope))
+		bool ok = scope.isEmpty() || grantedScopes.contains(scope);
+		if (!ok && scope == kRedemptionScopes.first())
+			ok = grantedScopes.contains(kRedemptionScopes.last()); // manage implies read
+		if (ok)
 			out << type;
 	}
 	return out;
+}
+
+QStringList grantedGroups(const QStringList &grantedScopes)
+{
+	QStringList out;
+	for (const FeatureGroup &g : featureGroups()) {
+		bool all = !g.scopes.isEmpty();
+		for (const QString &s : g.scopes)
+			all = all && (grantedScopes.contains(s) ||
+				      (s == kRedemptionScopes.first() && grantedScopes.contains(kRedemptionScopes.last())));
+		if (all)
+			out << g.key;
+	}
+	return out;
+}
+
+QStringList botScopes()
+{
+	return {QStringLiteral("user:write:chat")};
 }
 
 QString eventTypeVersion(const QString &type)
@@ -130,6 +194,14 @@ QString describeScope(const QString &scope)
 		return QStringLiteral("See channel point redemptions");
 	if (scope == QLatin1String("channel:read:stream_key"))
 		return QStringLiteral("Read stream key");
+	if (scope == QLatin1String("user:write:chat"))
+		return QStringLiteral("Send chat messages");
+	if (scope == QLatin1String("moderator:manage:chat_messages"))
+		return QStringLiteral("Delete chat messages");
+	if (scope == QLatin1String("moderator:manage:banned_users"))
+		return QStringLiteral("Time out and ban");
+	if (scope == QLatin1String("channel:manage:redemptions"))
+		return QStringLiteral("Manage rewards and redemptions");
 	return scope;
 }
 

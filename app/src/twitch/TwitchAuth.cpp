@@ -92,6 +92,13 @@ TwitchAuth::TwitchAuth(QObject *parent)
 	});
 }
 
+void TwitchAuth::setStorageNames(const QString &name, const QString &testName)
+{
+	const bool testing = m_secretName == m_testSecretName;
+	m_secretName = testing ? testName : name;
+	m_testSecretName = testName;
+}
+
 TwitchAuth::~TwitchAuth()
 {
 	// Replies still in flight belong to m_nam and are deleted with it; the
@@ -123,7 +130,7 @@ bool TwitchAuth::setEndpointsForTesting(const QUrl &idBase, const QUrl &helixBas
 	m_idBase = idBase;
 	m_helixBase = helixBase;
 	// A test instance never reads or writes the real saved sign-in.
-	m_secretName = QString::fromLatin1(kTestSecretName);
+	m_secretName = m_testSecretName;
 	log::info("[twitch] using test endpoints on %s and %s", idBase.host().toUtf8().constData(),
 		  helixBase.host().toUtf8().constData());
 	return true;

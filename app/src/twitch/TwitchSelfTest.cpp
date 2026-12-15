@@ -382,16 +382,41 @@ void checkScopes(Checker &c)
 				      QStringLiteral("user:read:chat")};
 	c.check(defaults == expected, QStringLiteral("default feature groups request exactly the six read scopes"),
 		defaults.join(QLatin1Char(' ')));
-	bool readOnly = true;
-	for (const FeatureGroup &g : featureGroups())
+	// Stage 3 adds opt-in write groups (send chat, moderation, rewards). The
+	// invariant: a scope that can change something on Twitch belongs only to
+	// a group marked write and off by default, so it is requested only after
+	// the owner ticks that group; read groups hold read scopes only.
+	const auto changes = [](const QString &scope) {
+		return scope.contains(QLatin1String("manage")) || scope.contains(QLatin1String("edit")) ||
+		       scope.contains(QLatin1String("write")) || scope.contains(QLatin1String("bot"));
+	};
+	bool writeGated = true;
+	QStringList offenders;
+	for (const FeatureGroup &g : featureGroups()) {
+		bool groupChanges = false;
 		for (const QString &s : g.scopes)
-			if (!s.contains(QLatin1String(":read")) && s != QLatin1String("bits:read"))
-				readOnly = false;
+			groupChanges = groupChanges || changes(s);
+		if (groupChanges && (!g.write || g.defaultOn)) {
+			writeGated = false;
+			offenders << g.key;
+		}
+		if (!g.write)
+			for (const QString &s : g.scopes)
+				if (!s.contains(QLatin1String(":read"))) {
+					writeGated = false;
+					offenders << g.key;
+				}
+	}
 	for (const QString &s : defaults)
-		if (s.contains(QLatin1String("manage")) || s.contains(QLatin1String("edit")) ||
-		    s.contains(QLatin1String("write")) || s.contains(QLatin1String("bot")))
-			readOnly = false;
-	c.check(readOnly, QStringLiteral("no write, edit, manage or bot scope is ever requested"));
+		if (changes(s)) {
+			writeGated = false;
+			offenders << s;
+		}
+	c.check(writeGated, QStringLiteral("write scopes only in opt-in groups that are off by default"),
+		offenders.join(QLatin1Char(' ')));
+	c.check(botScopes() == QStringList{QStringLiteral("user:write:chat")},
+		QStringLiteral("the bot account only ever gets permission to send chat"),
+		botScopes().join(QLatin1Char(' ')));
 
 	const QStringList none = permittedEventTypes(QStringList());
 	const QStringList bitsOnly = permittedEventTypes({QStringLiteral("bits:read")});

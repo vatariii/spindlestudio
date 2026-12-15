@@ -7,7 +7,9 @@
 #pragma once
 
 #include <QByteArray>
+#include <QJsonArray>
 #include <QJsonObject>
+#include <QStringList>
 #include <QObject>
 #include <QString>
 #include <QUrlQuery>
@@ -41,6 +43,18 @@ struct SubscriptionResult {
 	QString error; // short, safe to show
 };
 
+// Result of a Helix call. A write that got no answer (network failure,
+// timeout, 5xx) is "uncertain": it may or may not have happened, so the UI
+// says so and never repeats it by itself.
+struct HelixResult {
+	int httpStatus = 0;
+	bool ok = false;
+	bool uncertain = false;
+	QString error; // short, safe to show
+	QJsonArray data;
+	QJsonObject first() const { return data.at(0).toObject(); }
+};
+
 class TwitchApi final : public QObject {
 	Q_OBJECT
 
@@ -48,6 +62,7 @@ public:
 	using UserCallback = std::function<void(std::optional<TwitchUser> user, const QString &error)>;
 	using StreamKeyCallback = std::function<void(std::optional<QString> key, const QString &error)>;
 	using SubscriptionCallback = std::function<void(const SubscriptionResult &result)>;
+	using ResultCallback = std::function<void(const HelixResult &result)>;
 
 	explicit TwitchApi(TwitchAuth *auth, QObject *parent = nullptr);
 
@@ -63,9 +78,39 @@ public:
 	void createEventSubSubscription(const QString &type, const QString &version, const QJsonObject &condition,
 					const QString &sessionId, SubscriptionCallback done);
 
+	// Chat (user:write:chat). text is at most 500 characters. drop_reason
+	// from Twitch (e.g. AutoMod) is reported as an error with ok = false.
+	void sendChatMessage(const QString &broadcasterId, const QString &senderId, const QString &text,
+			     const QString &replyParentId, ResultCallback done);
+	// Moderation (moderator:manage:chat_messages / moderator:manage:banned_users).
+	void deleteChatMessage(const QString &broadcasterId, const QString &moderatorId, const QString &messageId,
+			       ResultCallback done);
+	// durationSec 0 = ban, 1..1209600 = timeout.
+	void banUser(const QString &broadcasterId, const QString &moderatorId, const QString &userId, int durationSec,
+		     const QString &reason, ResultCallback done);
+	void unbanUser(const QString &broadcasterId, const QString &moderatorId, const QString &userId,
+		       ResultCallback done);
+	// Badges: global when broadcasterId is empty.
+	void getChatBadges(const QString &broadcasterId, ResultCallback done);
+	// Profile images and display names (at most 100 ids).
+	void getUsers(const QStringList &ids, ResultCallback done);
+	// Channel points (read: channel:read:redemptions; write: channel:manage:redemptions).
+	void getCustomRewards(const QString &broadcasterId, bool onlyManageable, ResultCallback done);
+	void createCustomReward(const QString &broadcasterId, const QJsonObject &reward, ResultCallback done);
+	void updateCustomReward(const QString &broadcasterId, const QString &rewardId, const QJsonObject &changes,
+				ResultCallback done);
+	void deleteCustomReward(const QString &broadcasterId, const QString &rewardId, ResultCallback done);
+	void getRedemptions(const QString &broadcasterId, const QString &rewardId, const QString &status,
+			    ResultCallback done);
+	// status FULFILLED or CANCELED (refunds the points); at most 50 ids.
+	void updateRedemptions(const QString &broadcasterId, const QString &rewardId, const QStringList &redemptionIds,
+			       const QString &status, ResultCallback done);
+
 private:
 	using RawCallback = std::function<void(const http::Response &response)>;
-	enum class Method { Get, PostJson };
+	enum class Method { Get, PostJson, PatchJson, Delete };
+	void helix(Method method, const QString &path, const QUrlQuery &query, const QJsonObject &body,
+		   ResultCallback done);
 
 	void call(Method method, const QString &path, const QUrlQuery &query, const QByteArray &body, RawCallback done,
 		  bool retried = false);
