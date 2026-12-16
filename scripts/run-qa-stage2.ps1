@@ -15,6 +15,8 @@
 param(
 	[string]$OutRoot = (Join-Path $env:TEMP 'spindle-studio-qa-stage2'),
 	[string]$Config = 'RelWithDebInfo',
+	# The build folder (scripts/build.ps1 -BuildDir); build\x64 when empty.
+	[string]$BuildDir = $env:SPINDLE_BUILD_DIR,
 	[string]$FFmpeg = '',
 	[string]$BrowserFixture = '',   # local HTML file; opened with ?demo=1&obs=1, never committed or logged
 	[int]$RtmpPort = 19350,
@@ -25,7 +27,9 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$bin = Join-Path $root "build\x64\rundir\$Config\bin\64bit"
+. (Join-Path $PSScriptRoot 'qa-chromium-switches.ps1')
+$buildRoot = if (-not $BuildDir) { Join-Path $root 'build\x64' } elseif ([System.IO.Path]::IsPathRooted($BuildDir)) { $BuildDir } else { Join-Path $root $BuildDir }
+$bin = Join-Path $buildRoot "rundir\$Config\bin\64bit"
 $exe = Join-Path $bin 'spindle-studio.exe'
 if (-not (Test-Path $exe)) { throw "Build first: $exe not found." }
 
@@ -87,7 +91,7 @@ function Invoke-Qa([string]$Tag, [string[]]$Steps, [string]$ConfigDir, [string]$
 	[IO.File]::WriteAllText($scriptFile, ($script | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
 	$qaArgs = @('--config-dir', $ConfigDir, '--qa', $scriptFile, '--qa-out', $OutDir)
 	if ($Scale -gt 0) { $qaArgs += @('--scale', $Scale.ToString([Globalization.CultureInfo]::InvariantCulture)) }
-	$argLine = ($qaArgs | ForEach-Object { '"' + $_ + '"' }) -join ' '
+	$argLine = (($qaArgs + $SpindleChromiumSwitches) | ForEach-Object { '"' + $_ + '"' }) -join ' '
 	$p = Start-Process -FilePath $exe -ArgumentList $argLine -WorkingDirectory $bin -PassThru -Wait
 	$txt = Join-Path $OutDir "$Tag-results.txt"
 	if (Test-Path $txt) { Get-Content $txt | Select-String 'PASS|FAIL|SKIP|passed' | ForEach-Object { Write-Host $_.Line } }

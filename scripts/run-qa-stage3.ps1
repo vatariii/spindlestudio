@@ -22,6 +22,8 @@
 param(
 	[string]$OutRoot = (Join-Path $env:TEMP 'spindle-studio-qa-stage3'),
 	[string]$Config = 'RelWithDebInfo',
+	# The build folder (scripts/build.ps1 -BuildDir); build\x64 when empty.
+	[string]$BuildDir = $env:SPINDLE_BUILD_DIR,
 	[string]$FFmpeg = '',
 	[string]$Collection = 'Untitled (from OBS)',
 	[string[]]$Only = @(),
@@ -44,7 +46,9 @@ param(
 $ErrorActionPreference = 'Stop'
 $soakPartsGiven = $PSBoundParameters.ContainsKey('SoakParts')
 $root = Split-Path -Parent $PSScriptRoot
-$bin = Join-Path $root "build\x64\rundir\$Config\bin\64bit"
+. (Join-Path $PSScriptRoot 'qa-chromium-switches.ps1')
+$buildRoot = if (-not $BuildDir) { Join-Path $root 'build\x64' } elseif ([System.IO.Path]::IsPathRooted($BuildDir)) { $BuildDir } else { Join-Path $root $BuildDir }
+$bin = Join-Path $buildRoot "rundir\$Config\bin\64bit"
 $exe = Join-Path $bin 'spindle-studio.exe'
 if (-not (Test-Path $exe)) { throw "Build first: $exe not found." }
 
@@ -71,7 +75,9 @@ function Get-Hashes {
 	$h = [ordered]@{}
 	$files = @()
 	if (Test-Path $obsData) {
-		$files += Get-ChildItem (Join-Path $obsData 'basic') -Recurse -File -Include *.json, *.ini -ErrorAction SilentlyContinue
+		# service.json holds the stream key: it is left alone, not even hashed.
+		$files += Get-ChildItem (Join-Path $obsData 'basic') -Recurse -File -Include *.json, *.ini -ErrorAction SilentlyContinue |
+			Where-Object { $_.Name -ne 'service.json' }
 		$files += Get-ChildItem $obsData -File -Filter 'global.ini' -ErrorAction SilentlyContinue
 	}
 	if (Test-Path $studioData) {
@@ -163,7 +169,7 @@ function Invoke-Qa([string]$Tag, [string[]]$Steps, [string]$ConfigDir, [string]$
 	[IO.File]::WriteAllText($scriptFile, ($script | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
 	$qaArgs = @('--config-dir', $ConfigDir, '--qa', $scriptFile, '--qa-out', $OutDir)
 	if ($Scale -gt 0) { $qaArgs += @('--scale', $Scale.ToString([Globalization.CultureInfo]::InvariantCulture)) }
-	$argLine = ($qaArgs | ForEach-Object { '"' + $_ + '"' }) -join ' '
+	$argLine = (($qaArgs + $SpindleChromiumSwitches) | ForEach-Object { '"' + $_ + '"' }) -join ' '
 	$p = Start-Process -FilePath $exe -ArgumentList $argLine -WorkingDirectory $bin -PassThru -Wait
 	$txt = Join-Path $OutDir "$Tag-results.txt"
 	if (Test-Path $txt) { Get-Content $txt | Select-String 'PASS|FAIL|SKIP|passed' | ForEach-Object { Write-Host $_.Line } }

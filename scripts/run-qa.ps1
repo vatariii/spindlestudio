@@ -12,6 +12,8 @@
 param(
 	[string]$OutRoot = (Join-Path $env:TEMP 'spindle-studio-qa'),
 	[string]$Config = 'RelWithDebInfo',
+	# The build folder (scripts/build.ps1 -BuildDir); build\x64 when empty.
+	[string]$BuildDir = $env:SPINDLE_BUILD_DIR,
 	[int]$RecordSeconds = 10,
 	[int]$PerfSeconds = 10,
 	[string]$Scales = '',   # e.g. "1.25,1.5" for DPI screenshot runs
@@ -19,7 +21,9 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$bin = Join-Path $root "build\x64\rundir\$Config\bin\64bit"
+. (Join-Path $PSScriptRoot 'qa-chromium-switches.ps1')
+$buildRoot = if (-not $BuildDir) { Join-Path $root 'build\x64' } elseif ([System.IO.Path]::IsPathRooted($BuildDir)) { $BuildDir } else { Join-Path $root $BuildDir }
+$bin = Join-Path $buildRoot "rundir\$Config\bin\64bit"
 $exe = Join-Path $bin 'spindle-studio.exe'
 if (-not (Test-Path $exe)) { throw "Build first: $exe not found (see docs/BUILD.md)." }
 
@@ -43,7 +47,7 @@ function Invoke-Qa([string]$Tag, [string[]]$Steps, [string]$ConfigDir, [string]$
 	[IO.File]::WriteAllText($scriptFile, ($script | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
 	$qaArgs = @('--config-dir', $ConfigDir, '--qa', $scriptFile, '--qa-out', $OutDir)
 	if ($Scale -gt 0) { $qaArgs += @('--scale', $Scale.ToString([Globalization.CultureInfo]::InvariantCulture)) }
-	$argLine = ($qaArgs | ForEach-Object { '"' + $_ + '"' }) -join ' '
+	$argLine = (($qaArgs + $SpindleChromiumSwitches) | ForEach-Object { '"' + $_ + '"' }) -join ' '
 	# libobs resolves its data and plugin folders relative to the working directory.
 	$p = Start-Process -FilePath $exe -ArgumentList $argLine -WorkingDirectory $bin -PassThru -Wait
 	$txt = Join-Path $OutDir "$Tag-results.txt"
