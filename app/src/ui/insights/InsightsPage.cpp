@@ -771,13 +771,12 @@ void InsightsPage::refreshEngine()
 	switch (st.phase) {
 	case StreamPhase::Live: {
 		const double dropPct = st.totalFrames ? 100.0 * st.droppedFrames / st.totalFrames : 0.0;
+		// One multi-argument arg(): a "%3" in the service name stays text.
 		stream = QStringLiteral("%1%2 · %3 · %4 dropped (%5%)")
-				 .arg(st.loopbackTest ? QStringLiteral("Local test") : QStringLiteral("Live"))
-				 .arg(st.serviceName.isEmpty() || st.loopbackTest ? QString()
-										  : QStringLiteral(" on ") + st.serviceName)
-				 .arg(kbps(st.kbps))
-				 .arg(st.droppedFrames)
-				 .arg(dropPct, 0, 'f', 1);
+				 .arg(st.loopbackTest ? QStringLiteral("Local test") : QStringLiteral("Live"),
+				      st.serviceName.isEmpty() || st.loopbackTest ? QString()
+										  : QStringLiteral(" on ") + st.serviceName,
+				      kbps(st.kbps), QString::number(st.droppedFrames), QString::number(dropPct, 'f', 1));
 		break;
 	}
 	case StreamPhase::Reconnecting:

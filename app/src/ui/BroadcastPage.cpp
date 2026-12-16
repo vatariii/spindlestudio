@@ -581,7 +581,7 @@ void BroadcastPage::updateStudioState()
 		if (t.name == name)
 			info = t;
 	const int ms = !overrideName.isEmpty() && overrideMs > 0 ? overrideMs : engine->transitionDurationMs();
-	QString note = info.fixedDuration ? name : QStringLiteral("%1 · %2 ms").arg(name).arg(ms);
+	QString note = info.fixedDuration ? name : QStringLiteral("%1 · %2 ms").arg(name, QString::number(ms));
 	if (!overrideName.isEmpty())
 		note += QStringLiteral("\nscene override");
 	if (info.mediaMissing)

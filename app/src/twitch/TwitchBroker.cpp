@@ -449,7 +449,7 @@ void TwitchBroker::sendChat(const QString &text, bool asBot, const QString &repl
 	api->sendChatMessage(broadcaster, sender, msg, replyParentId, [self, done, who, len = msg.size()](const HelixResult &r) {
 		if (self)
 			emit self->writeAttempted(QStringLiteral("chat.send"), r.ok, r.uncertain,
-						  QStringLiteral("%1, %2 characters").arg(who).arg(len));
+						  QStringLiteral("%1, %2 characters").arg(who, QString::number(len)));
 		log::info("[twitch] chat message as %s: %s", who.toUtf8().constData(),
 			  r.ok ? "sent" : (r.uncertain ? "outcome unknown" : "not sent"));
 		done(r);

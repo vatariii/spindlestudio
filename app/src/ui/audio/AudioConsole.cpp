@@ -342,7 +342,7 @@ void ConsoleStrip::setTrackNames(const QStringList &names)
 	for (int t = 0; t < m_routes.size(); ++t) {
 		const QString n = names.value(t);
 		m_routes[t]->setToolTip(QStringLiteral("Track %1 · %2").arg(t + 1).arg(n));
-		m_routes[t]->setAccessibleName(QStringLiteral("%1 on track %2, %3").arg(m_info.name).arg(t + 1).arg(n));
+		m_routes[t]->setAccessibleName(QStringLiteral("%1 on track %2, %3").arg(m_info.name, QString::number(t + 1), n));
 	}
 }
 
@@ -361,7 +361,7 @@ void ConsoleStrip::updateFilterButton()
 	if (unavailable)
 		tip += QStringLiteral(" %1 imported filter(s) are unavailable in this build and kept unchanged.").arg(unavailable);
 	m_filters->setToolTip(tip);
-	m_filters->setAccessibleName(QStringLiteral("Filters of %1, %2 active").arg(m_info.name).arg(active));
+	m_filters->setAccessibleName(QStringLiteral("Filters of %1, %2 active").arg(m_info.name, QString::number(active)));
 	if (unavailable)
 		m_filters->setIcon(icon(QStringLiteral("warning"), theme::warn));
 	else

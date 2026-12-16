@@ -973,7 +973,7 @@ void AutomationPage::refreshRewards()
 		auto *it = new QTreeWidgetItem(m_rewardsTree);
 		it->setData(0, kIdRole, r.id);
 		it->setText(0, r.title);
-		it->setToolTip(0, plainToolTip(r.prompt.isEmpty() ? r.title : r.title + QStringLiteral("\n") + r.prompt));
+		it->setToolTip(0, r.prompt.isEmpty() ? r.title : r.title + QStringLiteral("\n") + r.prompt);
 		it->setText(1, QLocale().toString(r.cost));
 		it->setTextAlignment(1, Qt::AlignRight | Qt::AlignVCenter);
 		QString state = !r.enabled ? QStringLiteral("Off") : r.paused ? QStringLiteral("Paused") : QStringLiteral("On");
@@ -1043,10 +1043,12 @@ void AutomationPage::refreshInbox()
 		// Viewer text: plain text, one line, never interpreted.
 		const QString input = d.input.simplified();
 		it->setText(3, input);
-		it->setToolTip(3, plainToolTip(input)); // never parsed as HTML (UIA-1)
+		// The app-wide guard escapes it when shown; escaping it here as well
+		// would show the escaping (UIA-1).
+		it->setToolTip(3, input);
 		QString tone;
 		it->setText(4, redemptionState(d, &tone));
-		it->setToolTip(4, plainToolTip(d.note.isEmpty() ? it->text(4) : d.note));
+		it->setToolTip(4, d.note.isEmpty() ? it->text(4) : d.note);
 		it->setForeground(4, toneColor(tone));
 		if (d.test)
 			for (int c = 0; c < 4; ++c)

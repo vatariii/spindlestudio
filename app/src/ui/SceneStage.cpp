@@ -372,7 +372,7 @@ QVector<SceneCard> buildSceneCards(Studio *studio)
 		if (t.name == current)
 			currentFixed = t.fixedDuration;
 	auto labelFor = [](const QString &name, int ms, bool fixed) {
-		return fixed || ms <= 0 ? name : QStringLiteral("%1 · %2 ms").arg(name).arg(ms);
+		return fixed || ms <= 0 ? name : QStringLiteral("%1 · %2 ms").arg(name, QString::number(ms));
 	};
 	QHash<QString, bool> fixedByName;
 	for (const TransitionInfo &t : engine->transitions())

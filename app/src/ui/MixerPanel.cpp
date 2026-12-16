@@ -234,7 +234,7 @@ void ChannelStrip::updateFilterButton()
 	m_filters->setText(total ? QString::number(active) : QString());
 	m_filters->setToolTip(total ? QStringLiteral("%1 of %2 filter(s) active — edit the chain").arg(active).arg(total)
 				    : QStringLiteral("Add filters (noise suppression, gate, EQ, compressor, limiter, gain)"));
-	m_filters->setAccessibleName(QStringLiteral("Filters of %1, %2 active").arg(m_info.name).arg(active));
+	m_filters->setAccessibleName(QStringLiteral("Filters of %1, %2 active").arg(m_info.name, QString::number(active)));
 }
 
 void ChannelStrip::setVolumeLabel(float db)

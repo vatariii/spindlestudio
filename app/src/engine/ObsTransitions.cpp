@@ -79,7 +79,7 @@ QString ObsEngine::uniqueTransitionName(const QString &base) const
 	if (!findTransition(b))
 		return b;
 	for (int i = 2;; ++i) {
-		const QString candidate = QStringLiteral("%1 %2").arg(b).arg(i);
+		const QString candidate = QStringLiteral("%1 %2").arg(b, QString::number(i));
 		if (!findTransition(candidate))
 			return candidate;
 	}

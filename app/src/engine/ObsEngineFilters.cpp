@@ -261,7 +261,7 @@ bool ObsEngine::addFilter(const QString &sourceUuid, const QString &typeId, cons
 		return existing.Get() != nullptr;
 	};
 	for (int n = 2; taken(unique) && n < 1000; n++)
-		unique = QStringLiteral("%1 %2").arg(base).arg(n);
+		unique = QStringLiteral("%1 %2").arg(base, QString::number(n));
 	OBSDataAutoRelease settings = settingsJson.isEmpty() ? obs_data_create()
 							     : obs_data_create_from_json(settingsJson.toUtf8().constData());
 	OBSSourceAutoRelease filter =

@@ -281,13 +281,30 @@ QString transformIndex(const QString &html, QString *error)
 	// where Chromium ignores it. Such a page is refused (MUS-5).
 	const QString beforeHead =
 		QStringLiteral("The overlay page has content before its <head>, which the copy does not support.");
+	// Only HTML's own white space (tab, line feed, form feed, carriage
+	// return, space) is skipped there; QString::trimmed() would also skip
+	// Unicode spaces, which HTML treats as text that opens the body. A byte
+	// order mark at the very start is dropped by the browser's decoder.
+	auto onlyHtmlSpace = [&html](qsizetype from, qsizetype to) {
+		for (qsizetype k = from; k < to; ++k) {
+			const char16_t ch = html.at(k).unicode();
+			if (ch == u'\t' || ch == u'\n' || ch == u'\f' || ch == u'\r' || ch == u' ')
+				continue;
+			if (k == 0 && ch == 0xFEFF)
+				continue;
+			return false;
+		}
+		return true;
+	};
 	while (i < n) {
 		const qsizetype lt = html.indexOf(QLatin1Char('<'), i);
 		if (lt < 0) {
+			if (headEnd < 0 && !onlyHtmlSpace(i, n))
+				return fail(beforeHead);
 			out += QStringView(html).mid(i);
 			break;
 		}
-		if (headEnd < 0 && !QStringView(html).mid(i, lt - i).trimmed().isEmpty())
+		if (headEnd < 0 && !onlyHtmlSpace(i, lt))
 			return fail(beforeHead);
 		out += QStringView(html).mid(i, lt - i);
 		const QStringView rest = QStringView(html).mid(lt);
@@ -311,6 +328,10 @@ QString transformIndex(const QString &html, QString *error)
 			continue;
 		}
 		const bool endTag = rest.startsWith(u"</");
+		// An end tag before the head (</br>, </body>, </html> and the like)
+		// also makes the browser open the head and body on its own.
+		if (endTag && headEnd < 0)
+			return fail(beforeHead);
 		if (rest.startsWith(u"<!") || rest.startsWith(u"<?") ||
 		    (endTag && (rest.size() < 3 || !rest.at(2).isLetter()))) {
 			// A doctype is kept; any other "<!", "<?" or "</" not followed by

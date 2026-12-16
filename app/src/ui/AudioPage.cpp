@@ -673,7 +673,7 @@ void AudioPage::refreshInspector()
 		m_selRoutes[t]->setText(use.isEmpty() ? QStringLiteral("%1 · %2").arg(t + 1).arg(trackName(t))
 						      : QStringLiteral("%1 · %2 (%3)").arg(t + 1).arg(trackName(t), use));
 		m_selRoutes[t]->setChecked(c.mixers & (1u << t));
-		m_selRoutes[t]->setAccessibleName(QStringLiteral("%1 on track %2").arg(c.name).arg(t + 1));
+		m_selRoutes[t]->setAccessibleName(QStringLiteral("%1 on track %2").arg(c.name, QString::number(t + 1)));
 	}
 	m_syncOffset->setValue(c.syncOffsetMs);
 	m_syncOffset->setAccessibleName(QStringLiteral("%1 sync offset").arg(c.name));
@@ -797,7 +797,7 @@ void AudioPage::refreshTracks()
 			boxes.append(box);
 			box->setChecked(c.mixers & (1u << t));
 			box->setText(box->isChecked() ? QStringLiteral("On") : QStringLiteral("—"));
-			box->setAccessibleName(QStringLiteral("%1 on track %2 (%3)").arg(c.name).arg(t + 1).arg(trackName(t)));
+			box->setAccessibleName(QStringLiteral("%1 on track %2 (%3)").arg(c.name, QString::number(t + 1), trackName(t)));
 			const QString uuid = c.sourceUuid;
 			connect(box, &QPushButton::toggled, this, [this, box, uuid, t](bool on) {
 				box->setText(on ? QStringLiteral("On") : QStringLiteral("—"));

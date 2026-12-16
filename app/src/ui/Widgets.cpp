@@ -103,7 +103,11 @@ protected:
 	{
 		const QEvent::Type t = event->type();
 		if (t == QEvent::Polish) {
-			if (auto *l = qobject_cast<QLabel *>(watched); l && l->textFormat() == Qt::AutoText)
+			// Qt's own tooltip label is left alone: every tooltip that could
+			// hold outside text reaches it already escaped by plainToolTip()
+			// (below), and as plain text it would show that escaping.
+			if (auto *l = qobject_cast<QLabel *>(watched);
+			    l && l->textFormat() == Qt::AutoText && !l->inherits("QTipLabel"))
 				l->setTextFormat(Qt::PlainText);
 			return false;
 		}

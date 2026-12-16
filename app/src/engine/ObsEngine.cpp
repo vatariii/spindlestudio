@@ -2102,8 +2102,7 @@ bool ObsEngine::saveCollection(const QString &file, const QString &name, QString
 		if (attempt == 4) {
 			if (error)
 				*error = QStringLiteral("The scene collection could not be written to %1 (Windows error %2).")
-						 .arg(QDir::toNativeSeparators(file))
-						 .arg(code);
+						 .arg(QDir::toNativeSeparators(file), QString::number(code));
 			return false;
 		}
 		Sleep(DWORD(60 * attempt));
@@ -3001,7 +3000,7 @@ bool ObsEngine::startRecording(const RecordingConfig &config, QString *error)
 	fileName = fileName.replace(QLatin1Char('/'), QLatin1Char('-')).replace(QLatin1Char('\\'), QLatin1Char('-'));
 	QString path = dir.absoluteFilePath(fileName);
 	for (int n = 2; QFileInfo::exists(path) && n < 1000; n++)
-		path = dir.absoluteFilePath(QStringLiteral("%1 (%2).%3").arg(QFileInfo(fileName).completeBaseName()).arg(n).arg(ext));
+		path = dir.absoluteFilePath(QStringLiteral("%1 (%2).%3").arg(QFileInfo(fileName).completeBaseName(), QString::number(n), ext));
 
 	OBSDataAutoRelease vset = config.videoEncoderSettingsJson.isEmpty()
 					  ? obs_data_create()

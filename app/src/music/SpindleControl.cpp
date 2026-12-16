@@ -472,7 +472,9 @@ bool SpindleControl::serverIsSameUserAndSession(quintptr pipeHandle, QString *wh
 
 void SpindleControl::onConnected()
 {
-	m_backoffMs = 2000;
+	// The back-off is reset only once Spindle accepts the session: a pipe that
+	// connects and then answers "unavailable" must still be asked less and
+	// less often (MUS-3).
 	m_timeouts.start();
 	openSession();
 }
@@ -638,6 +640,7 @@ void SpindleControl::handleMessage(const QJsonObject &msg)
 			m_leaseValidUntil = m_openSentAt.addSecs(m_leaseSeconds);
 			fitRenewToLease();
 			m_renew.start();
+			m_backoffMs = 2000;
 			setState(State::Connected);
 		} else if (reply.result == QLatin1String("conflict")) {
 			setState(State::ReadOnly, reply.reason.isEmpty()

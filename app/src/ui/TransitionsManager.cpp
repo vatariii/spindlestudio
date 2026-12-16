@@ -445,7 +445,7 @@ void TransitionsManager::addTransition(const QString &typeId)
 	QString base = transitionLabel(typeId);
 	QString name = base;
 	for (int n = 2; infoFor(engine, name).name == name && !name.isEmpty(); ++n)
-		name = QStringLiteral("%1 %2").arg(base).arg(n);
+		name = QStringLiteral("%1 %2").arg(base, QString::number(n));
 	name = askText(this, QStringLiteral("Add transition"), QStringLiteral("Name"), name);
 	if (name.isEmpty())
 		return;

@@ -160,7 +160,7 @@ void MigrationDialog::scan()
 	for (int i = 0; i < m_report.collections.size(); ++i) {
 		const CollectionReport &c = m_report.collections[i];
 		auto *item = new QListWidgetItem(icon(QStringLiteral("scenes")),
-						 c.parsed ? QStringLiteral("%1 · %2 scenes").arg(c.name).arg(c.scenes)
+						 c.parsed ? QStringLiteral("%1 · %2 scenes").arg(c.name, QString::number(c.scenes))
 							  : QStringLiteral("%1 · unreadable").arg(c.name),
 						 m_collections);
 		item->setData(Qt::UserRole, i);
@@ -222,7 +222,7 @@ void MigrationDialog::importSelected()
 		const QString base = importBaseName(c.name);
 		QString target = base + QStringLiteral(" (from OBS)");
 		for (int n = 2; QFileInfo::exists(m_studio->collectionPath(target)); ++n)
-			target = QStringLiteral("%1 (from OBS %2)").arg(base).arg(n);
+			target = QStringLiteral("%1 (from OBS %2)").arg(base, QString::number(n));
 		ImportRecord record;
 		QString error;
 		if (importCollection(c, target, &record, &error)) {
