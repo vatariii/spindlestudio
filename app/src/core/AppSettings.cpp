@@ -7,6 +7,8 @@
 #include <QJsonDocument>
 #include <QSaveFile>
 
+#include <algorithm>
+
 #include <Windows.h>
 
 namespace spindle {
@@ -41,7 +43,8 @@ QJsonObject AppSettings::profileToJson(const ProfileConfig &p)
 	QJsonObject audio{{"sample_rate", int(p.audio.sampleRate)},
 			  {"channel_setup", p.audio.channelSetup},
 			  {"monitoring_device_id", p.audio.monitoringDeviceId},
-			  {"monitoring_device_name", p.audio.monitoringDeviceName}};
+			  {"monitoring_device_name", p.audio.monitoringDeviceName},
+			  {"buffer_floor_ms", p.audio.bufferFloorMs}};
 	QJsonObject rec{{"directory", p.recording.directory},
 			{"format", p.recording.format},
 			{"filename_format", p.recording.filenameFormat},
@@ -95,6 +98,7 @@ ProfileConfig AppSettings::profileFromJson(const QJsonObject &o)
 	p.audio.channelSetup = a.value("channel_setup").toString(p.audio.channelSetup);
 	p.audio.monitoringDeviceId = a.value("monitoring_device_id").toString(p.audio.monitoringDeviceId);
 	p.audio.monitoringDeviceName = a.value("monitoring_device_name").toString(p.audio.monitoringDeviceName);
+	p.audio.bufferFloorMs = std::clamp(a.value("buffer_floor_ms").toInt(p.audio.bufferFloorMs), 0, 200);
 
 	const QJsonObject r = o.value("recording").toObject();
 	p.recording.directory = r.value("directory").toString(paths::defaultRecordingDir());
@@ -135,10 +139,10 @@ ProfileConfig AppSettings::profileFromJson(const QJsonObject &o)
 	return p;
 }
 
-ProfileConfig AppSettings::defaultTestProfile()
+ProfileConfig AppSettings::defaultProfile()
 {
 	ProfileConfig p;
-	p.name = QStringLiteral("Spindle Test");
+	p.name = QStringLiteral("Default");
 	p.recording.directory = paths::defaultRecordingDir();
 	return p;
 }
@@ -146,7 +150,7 @@ ProfileConfig AppSettings::defaultTestProfile()
 ProfileConfig &AppSettings::profile()
 {
 	if (!profiles.contains(activeProfile)) {
-		ProfileConfig p = defaultTestProfile();
+		ProfileConfig p = defaultProfile();
 		activeProfile = p.name;
 		profiles.insert(p.name, p);
 	}
@@ -206,6 +210,11 @@ bool AppSettings::load(const QString &file, QString *error)
 	workspace.previewEnabled = ws.value("preview_enabled").toBool(true);
 	workspace.safeAreas = ws.value("safe_areas").toBool(false);
 	workspace.previewZoom = ws.value("preview_zoom").toString(workspace.previewZoom);
+	workspace.studioMode = ws.value("studio_mode").toBool(false);
+	workspace.sceneView = ws.value("scene_view").toString() == QLatin1String("list") ? QStringLiteral("list")
+										: QStringLiteral("cards");
+	workspace.automationView = ws.value("automation_view").toString() == QLatin1String("list") ? QStringLiteral("list")
+												      : QStringLiteral("flow");
 
 	const QJsonObject profs = root.value("profiles").toObject();
 	for (auto it = profs.begin(); it != profs.end(); ++it)
@@ -222,6 +231,13 @@ bool AppSettings::load(const QString &file, QString *error)
 	browserHwAccel = adv.value("browser_hw_accel").toBool(true);
 	spindleDbPath = root.value("music").toObject().value("spindle_db_path").toString();
 	mixerPrefs = root.value("mixer").toObject();
+	const QJsonObject hk = root.value("hotkeys").toObject();
+	globalHotkeys = hk.value("enabled").toBool(false);
+	hotkeyBindings.clear();
+	const QJsonObject keys = hk.value("bindings").toObject();
+	for (auto it = keys.begin(); it != keys.end(); ++it)
+		if (!it.value().toString().isEmpty())
+			hotkeyBindings.insert(it.key(), it.value().toString());
 	profile();
 	return true;
 }
@@ -244,12 +260,18 @@ bool AppSettings::save(QString *error) const
 		       {"preview_enabled", workspace.previewEnabled},
 		       {"safe_areas", workspace.safeAreas},
 		       {"preview_zoom", workspace.previewZoom},
+		       {"studio_mode", workspace.studioMode},
+		       {"scene_view", workspace.sceneView},
+		       {"automation_view", workspace.automationView},
 		       {"panels", panelsJson},
 		       {"broadcast_preset", workspace.broadcastPreset},
 		       {"broadcast_side_tab", workspace.broadcastSideTab}};
 	QJsonObject profs;
 	for (auto it = profiles.begin(); it != profiles.end(); ++it)
 		profs.insert(it.key(), profileToJson(it.value()));
+	QJsonObject hotkeyJson;
+	for (auto it = hotkeyBindings.begin(); it != hotkeyBindings.end(); ++it)
+		hotkeyJson.insert(it.key(), it.value());
 	QJsonObject root{{"schema", kSchemaVersion},
 			 {"app", "Spindle Studio"},
 			 {"workspace", ws},
@@ -261,7 +283,8 @@ bool AppSettings::save(QString *error) const
 						     {"twitch_scope_groups", QJsonArray::fromStringList(twitchScopeGroups)}}},
 			 {"advanced", QJsonObject{{"browser_hw_accel", browserHwAccel}}},
 			 {"music", QJsonObject{{"spindle_db_path", spindleDbPath}}},
-			 {"mixer", mixerPrefs}};
+			 {"mixer", mixerPrefs},
+			 {"hotkeys", QJsonObject{{"enabled", globalHotkeys}, {"bindings", hotkeyJson}}}};
 
 	QSaveFile f(m_file.isEmpty() ? paths::settingsFile() : m_file);
 	if (!f.open(QIODevice::WriteOnly)) {

@@ -33,6 +33,20 @@ void setNamespace(const QString &ns)
 	g_namespace = ns;
 }
 
+void wipe(QString &value)
+{
+	if (!value.isEmpty() && value.isDetached())
+		SecureZeroMemory(value.data(), static_cast<SIZE_T>(value.size()) * sizeof(QChar));
+	value.clear();
+}
+
+void wipe(QByteArray &value)
+{
+	if (!value.isEmpty() && value.isDetached())
+		SecureZeroMemory(value.data(), static_cast<SIZE_T>(value.size()));
+	value.clear();
+}
+
 QString targetName(const QString &name)
 {
 	QMutexLocker lock(&g_mutex);

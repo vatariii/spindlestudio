@@ -25,10 +25,12 @@
 #include <QDateTime>
 #include <QElapsedTimer>
 #include <QObject>
+#include <QSet>
 #include <QThread>
 #include <QTimer>
 #include <QVector>
 
+#include <atomic>
 #include <memory>
 
 namespace spindle {
@@ -135,11 +137,18 @@ class HostWorker final : public QObject {
 public:
 	explicit HostWorker(int intervalMs);
 	~HostWorker() override;
+	// Any thread: the sample in progress skips its remaining readings.
+	void cancel() { m_cancel.store(true); }
+	// QA, any thread: the next sample first blocks for ms, as a Windows counter
+	// call that does not return would, whatever cancel() says.
+	void qaStall(int ms) { m_qaStallMs.store(ms); }
+	bool qaStalled() const { return m_qaStalled.load(); }
 public slots:
 	void begin();
 	void setInterval(int ms);
 	void sampleNow();
 	void rescanFamily();
+	void setGpuWanted(bool wanted);
 signals:
 	void sampled(const spindle::hoststats::HostSample &sample);
 
@@ -147,6 +156,10 @@ private:
 	std::unique_ptr<hoststats::HostSampler> m_sampler;
 	QTimer *m_timer = nullptr;
 	int m_intervalMs;
+	bool m_gpuWanted = false;
+	std::atomic<bool> m_cancel{false};
+	std::atomic<int> m_qaStallMs{0};
+	std::atomic<bool> m_qaStalled{false};
 };
 } // namespace detail
 
@@ -164,6 +177,10 @@ public:
 	static HealthMonitor *instance();
 
 	void setLowImpact(bool on);
+	// The expensive host readings (GPU Engine counters) are taken while a
+	// view wants them or a stream or recording runs. Demand-counted per view.
+	void setDetailWanted(const void *viewer, bool wanted);
+	bool detailSampling() const { return m_detailOn; }
 	int engineIntervalMs() const { return m_engineTimer.interval(); }
 	int hostIntervalMs() const { return m_hostIntervalMs; }
 
@@ -201,6 +218,11 @@ public:
 	// QA only: feed a host sample as if the sampling thread had taken it.
 	void qaInjectHost(const hoststats::HostSample &sample) { onHost(sample); }
 	void qaClearHistory() { m_history.clear(); }
+	// QA only: the next sample blocks the sampling thread for ms, as a Windows
+	// counter call that does not return would, and ignores cancel().
+	void qaStallNextSample(int ms) { m_worker->qaStall(ms); }
+	bool qaSamplerStalled() const { return m_worker && m_worker->qaStalled(); }
+	QThread *qaSamplingThread() const { return m_thread; }
 
 signals:
 	void engineTicked();
@@ -233,8 +255,13 @@ private:
 	Studio *m_studio;
 	QTimer m_engineTimer;
 	QElapsedTimer m_clock;
-	QThread m_thread;
+	// Heap-allocated: if the sampling thread does not stop in time at exit,
+	// it is left to finish rather than destroyed while it runs.
+	QThread *m_thread = nullptr;
 	detail::HostWorker *m_worker = nullptr;
+	QSet<const void *> m_detailViewers;
+	bool m_detailOn = false;
+	void updateDetail();
 	int m_hostIntervalMs = 2000;
 
 	bool m_engineRunning = false;

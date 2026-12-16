@@ -80,9 +80,9 @@ Totals Sampler::sample()
 	}
 
 	const qint64 wallMs = m_lastMs >= 0 ? nowMs - m_lastMs : 0;
-	SYSTEM_INFO si{};
-	GetSystemInfo(&si);
-	const double cpus = (std::max)(DWORD(1), si.dwNumberOfProcessors);
+	// Every processor group: GetProcessTimes counts time on all of them, and
+	// GetSystemInfo would count only the current group (64 at most).
+	const double cpus = (std::max)(DWORD(1), GetActiveProcessorCount(ALL_PROCESSOR_GROUPS));
 	const quint32 self = GetCurrentProcessId();
 
 	QHash<quint32, Prev> next;

@@ -125,6 +125,8 @@ HostWorker::~HostWorker() = default;
 void HostWorker::begin()
 {
 	m_sampler = std::make_unique<hoststats::HostSampler>();
+	m_sampler->setCancelFlag(&m_cancel);
+	m_sampler->setGpuWanted(m_gpuWanted);
 	m_timer = new QTimer(this);
 	m_timer->setTimerType(Qt::CoarseTimer);
 	connect(m_timer, &QTimer::timeout, this, &HostWorker::sampleNow);
@@ -145,9 +147,27 @@ void HostWorker::rescanFamily()
 		m_sampler->requestFamilyRescan();
 }
 
+void HostWorker::setGpuWanted(bool wanted)
+{
+	m_gpuWanted = wanted;
+	if (!m_sampler)
+		return;
+	m_sampler->setGpuWanted(wanted);
+	// The first collection only primes the counters; take it now so the
+	// next scheduled sample already has a reading.
+	if (wanted)
+		m_sampler->primeGpu();
+}
+
 void HostWorker::sampleNow()
 {
-	if (!m_sampler)
+	if (const int stall = m_qaStallMs.exchange(0)) {
+		// QA: a counter call that does not return in time.
+		m_qaStalled.store(true);
+		Sleep(DWORD(stall));
+		m_qaStalled.store(false);
+	}
+	if (!m_sampler || m_cancel.load())
 		return;
 	hoststats::HostSample s = m_sampler->sample();
 	FILETIME created{}, exited{}, kernel{}, user{};
@@ -164,7 +184,9 @@ void HostWorker::sampleNow()
 
 HealthMonitor::HealthMonitor(Studio *studio, QObject *parent) : QObject(parent), m_studio(studio)
 {
-	g_instance = this;
+	// The first one is the app's; a second (QA) does not take its place.
+	if (!g_instance)
+		g_instance = this;
 	qRegisterMetaType<hoststats::HostSample>("spindle::hoststats::HostSample");
 	m_clock.start();
 	loadHistory();
@@ -174,13 +196,14 @@ HealthMonitor::HealthMonitor(Studio *studio, QObject *parent) : QObject(parent),
 	connect(&m_engineTimer, &QTimer::timeout, this, &HealthMonitor::tickEngine);
 	m_engineTimer.start();
 
+	m_thread = new QThread();
 	m_worker = new detail::HostWorker(m_hostIntervalMs);
-	m_worker->moveToThread(&m_thread);
-	connect(&m_thread, &QThread::started, m_worker, &detail::HostWorker::begin);
-	connect(&m_thread, &QThread::finished, m_worker, &QObject::deleteLater);
+	m_worker->moveToThread(m_thread);
+	connect(m_thread, &QThread::started, m_worker, &detail::HostWorker::begin);
+	connect(m_thread, &QThread::finished, m_worker, &QObject::deleteLater);
 	connect(m_worker, &detail::HostWorker::sampled, this, &HealthMonitor::onHost);
-	m_thread.setObjectName(QStringLiteral("spindle-health"));
-	m_thread.start(QThread::LowPriority);
+	m_thread->setObjectName(QStringLiteral("spindle-health"));
+	m_thread->start(QThread::LowPriority);
 	tickEngine();
 }
 
@@ -193,9 +216,20 @@ HealthMonitor::~HealthMonitor()
 		endSession(m_streamTrack, false);
 	if (m_recordTrack.active)
 		endSession(m_recordTrack, false);
-	m_thread.quit();
-	if (!m_thread.wait(5000))
-		log::warn("[health] sampling thread did not stop within 5 s");
+	// The sample in progress skips what it has not read yet, the thread's
+	// loop ends, and the worker is deleted on that thread when it finishes.
+	m_worker->cancel();
+	disconnect(m_worker, nullptr, this, nullptr);
+	m_thread->quit();
+	if (m_thread->wait(5000)) {
+		delete m_thread;
+	} else {
+		// Destroying a running QThread aborts the process. A Windows counter
+		// call that has not returned is left to return on its own; the
+		// thread holds no reference to this monitor any more.
+		log::warn("[health] sampling thread did not stop within 5 s; left to finish on its own");
+	}
+	m_thread = nullptr;
 	if (g_instance == this)
 		g_instance = nullptr;
 }
@@ -203,6 +237,25 @@ HealthMonitor::~HealthMonitor()
 HealthMonitor *HealthMonitor::instance()
 {
 	return g_instance;
+}
+
+void HealthMonitor::setDetailWanted(const void *viewer, bool wanted)
+{
+	if (wanted)
+		m_detailViewers.insert(viewer);
+	else
+		m_detailViewers.remove(viewer);
+	updateDetail();
+}
+
+void HealthMonitor::updateDetail()
+{
+	const bool on = !m_detailViewers.isEmpty() || streamOn(m_stream) || m_stream.phase == StreamPhase::Connecting ||
+			m_record.phase == OutputPhase::Active;
+	if (on == m_detailOn)
+		return;
+	m_detailOn = on;
+	QMetaObject::invokeMethod(m_worker, [w = m_worker, on]() { w->setGpuWanted(on); }, Qt::QueuedConnection);
 }
 
 void HealthMonitor::setLowImpact(bool on)
@@ -230,6 +283,7 @@ void HealthMonitor::tickEngine()
 	m_engineRunning = m_stats.targetFps > 0;
 	m_stream = engine->streamingStatus();
 	m_record = engine->recordingStatus();
+	updateDetail();
 	if (m_engineRunning)
 		diagnose();
 	trackSessions();

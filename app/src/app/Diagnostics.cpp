@@ -22,10 +22,9 @@ using namespace engine;
 
 QString sanitize(const QString &text)
 {
+	// Secrets and URLs as the log writes them: a URL keeps its scheme and
+	// host only, and a user name or password before the host goes too.
 	QString out = log::redact(text);
-	// URLs: keep scheme and host only.
-	static const QRegularExpression url(QStringLiteral(R"(\b([a-zA-Z][a-zA-Z0-9+.-]{1,10})://([^\s/'"<>?#]+)([^\s'"<>]*))"));
-	out.replace(url, QStringLiteral("\\1://\\2/…"));
 	// The Windows user folder, in both separator styles.
 	const QString home = QDir::homePath();
 	for (const QString &h : {home, QDir::toNativeSeparators(home)})
@@ -42,6 +41,7 @@ QString sanitize(const QString &text)
 
 static QStringList logTail(int maxLines)
 {
+	log::flush(); // the log is written by a background thread
 	QFile f(log::currentLogFile());
 	if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
 		return {QStringLiteral("(log not readable)")};
@@ -90,16 +90,18 @@ bool exportReport(Studio *studio, const QString &file, QString *error)
 		     .arg(p.video.fpsNum)
 		     .arg(p.video.fpsDen)
 		     .arg(p.video.colorFormat, p.video.colorSpace, p.video.colorRange);
-	r << QStringLiteral("audio=%1 Hz %2").arg(p.audio.sampleRate).arg(p.audio.channelSetup);
+	r << QStringLiteral("audio=%1 Hz %2 floor:%3ms").arg(p.audio.sampleRate).arg(p.audio.channelSetup).arg(p.audio.bufferFloorMs);
 	r << QStringLiteral("recording=format:%1 encoder:%2 options:%3 tracks:0x%4 audio:%5kbps")
 		     .arg(p.recording.format, p.recording.videoEncoderId.isEmpty() ? QStringLiteral("auto") : p.recording.videoEncoderId,
-			  p.recording.videoEncoderSettingsJson.isEmpty() ? QStringLiteral("{}") : p.recording.videoEncoderSettingsJson)
+			  p.recording.videoEncoderSettingsJson.isEmpty() ? QStringLiteral("{}")
+									 : sanitize(p.recording.videoEncoderSettingsJson))
 		     .arg(p.recording.tracks, 0, 16)
 		     .arg(p.recording.audioBitrateKbps);
 	r << QStringLiteral("stream=service:%1 server:%2 encoder:%3 options:%4 %5kbps keyint:%6s size:%7x%8 live:%9")
 		     .arg(p.stream.service, sanitize(p.stream.server),
 			  p.stream.videoEncoderId.isEmpty() ? QStringLiteral("auto") : p.stream.videoEncoderId,
-			  p.stream.videoEncoderSettingsJson.isEmpty() ? QStringLiteral("{}") : p.stream.videoEncoderSettingsJson)
+			  p.stream.videoEncoderSettingsJson.isEmpty() ? QStringLiteral("{}")
+								      : sanitize(p.stream.videoEncoderSettingsJson))
 		     .arg(p.stream.videoBitrateKbps)
 		     .arg(p.stream.keyframeSec)
 		     .arg(p.stream.scaledWidth)

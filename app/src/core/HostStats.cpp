@@ -85,6 +85,24 @@ HostSampler::HostSampler() : m_pdh(std::make_unique<Pdh>())
 
 HostSampler::~HostSampler() = default;
 
+void HostSampler::setGpuWanted(bool wanted)
+{
+	if (wanted == m_gpuWanted)
+		return;
+	m_gpuWanted = wanted;
+	// Utilisation is a rate between two collections: start again from one.
+	m_pdh->gpuPrimed = false;
+}
+
+void HostSampler::primeGpu()
+{
+	Pdh &p = *m_pdh;
+	if (!m_gpuWanted || !p.gpuQuery || p.gpuPrimed)
+		return;
+	++m_gpuQueries;
+	p.gpuPrimed = PdhCollectQueryData(p.gpuQuery) == ERROR_SUCCESS;
+}
+
 bool HostSampler::parseEngineInstance(const QString &name, EngineInstance *out)
 {
 	if (!name.startsWith(QLatin1String("pid_")))
@@ -117,13 +135,20 @@ HostSample HostSampler::sample()
 	s.cpuPercent = readCpu();
 	readMemory(s);
 	s.cpuMemWallMs = double(part.nsecsElapsed()) / 1e6;
+	if (cancelled())
+		return s;
 	part.restart();
 	s.app = m_proc.sample();
 	s.procWallMs = double(part.nsecsElapsed()) / 1e6;
+	if (cancelled())
+		return s;
 	part.restart();
 	readNetwork(s);
 	s.netWallMs = double(part.nsecsElapsed()) / 1e6;
+	if (cancelled())
+		return s;
 	readCounters(s);
+	s.gpuQueries = m_gpuQueries;
 	s.sampleWallMs = double(cost.nsecsElapsed()) / 1e6;
 	return s;
 }
@@ -219,6 +244,11 @@ void HostSampler::readCounters(HostSample &s)
 	}
 
 	GpuReading &g = s.gpu;
+	if (!m_gpuWanted) {
+		g.status = QStringLiteral("Paused: the GPU Engine counters are read while Insights is open or a stream or "
+					  "recording runs.");
+		return;
+	}
 	QElapsedTimer gpuClock;
 	gpuClock.start();
 	struct Stamp {
@@ -230,6 +260,7 @@ void HostSampler::readCounters(HostSample &s)
 		g.status = p.gpuStatus;
 		return;
 	}
+	++m_gpuQueries;
 	if (PdhCollectQueryData(p.gpuQuery) != ERROR_SUCCESS) {
 		g.status = QStringLiteral("The GPU Engine counters did not answer this time.");
 		p.gpuPrimed = false;

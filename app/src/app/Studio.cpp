@@ -40,6 +40,7 @@ Studio::Studio(BroadcastEngine *engine, AppSettings *settings, QObject *parent)
 	auto dirty = [this]() { markDirty(); };
 	connect(engine, &BroadcastEngine::scenesChanged, this, dirty);
 	connect(engine, &BroadcastEngine::currentSceneChanged, this, dirty);
+	connect(engine, &BroadcastEngine::previewSceneChanged, this, dirty); // saved as current_scene
 	connect(engine, &BroadcastEngine::sceneItemsChanged, this, dirty);
 	connect(engine, &BroadcastEngine::itemTransformChanged, this, dirty);
 	connect(engine, &BroadcastEngine::audioStateChanged, this, dirty);
@@ -203,11 +204,12 @@ bool Studio::openCollection(const QString &name, QString *error)
 	}
 	if (m_engine->outputsActive()) {
 		if (error)
-			*error = QStringLiteral("Stop recording before switching scene collections.");
+			*error = QStringLiteral("%1 before switching scene collections.").arg(m_engine->stopOutputsFirstText());
 		return false;
 	}
 	// Never leave unsaved work behind: if the current collection cannot be
 	// saved, stay on it and say why instead of switching.
+	emit collectionAboutToChange();
 	if (!m_settings->activeCollection.isEmpty() && m_settings->activeCollection != name &&
 	    !saveCollectionNow(error))
 		return false;
@@ -233,9 +235,10 @@ bool Studio::createCollection(const QString &name, bool withTestScenes, QString 
 	}
 	if (m_engine->outputsActive()) {
 		if (error)
-			*error = QStringLiteral("Stop recording before switching scene collections.");
+			*error = QStringLiteral("%1 before switching scene collections.").arg(m_engine->stopOutputsFirstText());
 		return false;
 	}
+	emit collectionAboutToChange();
 	if (!m_settings->activeCollection.isEmpty() && !saveCollectionNow(error))
 		return false;
 
@@ -537,6 +540,7 @@ void Studio::cancelStreaming()
 
 void Studio::finalSave()
 {
+	emit aboutToFinalSave();
 	saveCollectionNow();
 	saveSettings();
 }

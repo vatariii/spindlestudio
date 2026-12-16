@@ -15,7 +15,7 @@ using namespace engine;
 bool completeOnboarding(Studio &studio, const OnboardingChoices &choices, QString *error)
 {
 	AppSettings &settings = studio.settings();
-	ProfileConfig profile = AppSettings::defaultTestProfile();
+	ProfileConfig profile = AppSettings::defaultProfile();
 	if (choices.canvas == QLatin1String("1440p60")) {
 		profile.video.baseWidth = profile.video.outputWidth = 2560;
 		profile.video.baseHeight = profile.video.outputHeight = 1440;
@@ -31,9 +31,10 @@ bool completeOnboarding(Studio &studio, const OnboardingChoices &choices, QStrin
 	if (!studio.applyVideo(profile.video, error))
 		return false;
 
-	QString name = QStringLiteral("Spindle Test");
+	// A new name: an existing collection is never replaced.
+	QString name = QStringLiteral("Default");
 	for (int i = 2; QFile::exists(studio.collectionPath(name)); ++i)
-		name = QStringLiteral("Spindle Test %1").arg(i);
+		name = QStringLiteral("Default %1").arg(i);
 	if (!studio.createCollection(name, choices.buildTestScenes, error))
 		return false;
 

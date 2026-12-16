@@ -10,6 +10,9 @@
 // --qa          runs a scripted QA session (see src/qa/QaRunner.hpp), writes
 //               results and screenshots to --qa-out and exits.
 // --scale       forces a UI scale factor (1.0 / 1.25 / 1.5) for DPI checks.
+//
+// Chromium switches for the browser source are added to the command line by
+// starting the executable again when they are missing (core/ChromiumSwitches.hpp).
 #include "BuildInfo.hpp"
 #include "alerts/AlertEngine.hpp"
 #include "automation/AutomationEngine.hpp"
@@ -17,6 +20,7 @@
 #include "app/Onboarding.hpp"
 #include "app/Studio.hpp"
 #include "core/AppSettings.hpp"
+#include "core/ChromiumSwitches.hpp"
 #include "core/Log.hpp"
 #include "core/Paths.hpp"
 #include "core/SecretStore.hpp"
@@ -116,10 +120,21 @@ private:
 
 int main(int argc, char *argv[])
 {
+	// Before anything else: the browser source's Chromium reads its switches
+	// from this command line, so a launch without them becomes a launch of a
+	// copy with them (core/ChromiumSwitches.hpp).
+	if (chromium::relaunchWithSwitchesIfNeeded().state == chromium::State::Relaunched)
+		return 0;
+
 	const Args args = parseArgs(argc, argv);
 	if (args.scale >= 0.5 && args.scale <= 3.0)
 		qputenv("QT_SCALE_FACTOR", QByteArray::number(args.scale, 'f', 2));
 	QGuiApplication::setHighDpiScaleFactorRoundingPolicy(Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
+	// Only the libobs displays are native windows. Without this, Qt makes every
+	// sibling of a display native, and each of those makes its ancestors native
+	// in turn: a scroll area's whole content becomes a system window that draws
+	// past the scroll area's edge. The displays clip themselves (NativeClip).
+	QCoreApplication::setAttribute(Qt::AA_DontCreateNativeWidgetSiblings);
 	enterExecutableDirectory();
 
 	QApplication app(argc, argv);
@@ -158,6 +173,19 @@ int main(int argc, char *argv[])
 	log::info("[app] %s %s (%s, git %s) on upstream libobs %s (%s)", build::kAppName, build::kVersion,
 		  build::kStage, build::kGitHash, build::kUpstreamVersion, build::kUpstreamCommit);
 	log::info("[app] config dir: %s", QDir::toNativeSeparators(paths::configDir()).toUtf8().constData());
+	{
+		const chromium::LaunchResult &cr = chromium::launchResult();
+		const QByteArray note = QString::fromStdWString(cr.note).toUtf8();
+		if (cr.state == chromium::State::Present && cr.relaunchedFrom)
+			log::info("[app] Chromium switches present (started again by process %lu to add them)",
+				  cr.relaunchedFrom);
+		else if (cr.state == chromium::State::Present)
+			log::info("[app] Chromium switches present");
+		else
+			log::warn("[app] Chromium switches %s (%s): the browser source's Chromium may contact Google "
+				  "for its background services",
+				  chromium::stateName(cr.state), note.constData());
+	}
 
 	AppSettings settings;
 	if (!settings.load(paths::settingsFile(), &error))
@@ -242,7 +270,7 @@ int main(int argc, char *argv[])
 			} else {
 				ui::OnboardingDialog dlg(&studio, nullptr);
 				if (dlg.exec() != QDialog::Accepted)
-					log::info("[app] onboarding skipped; a blank test collection is used");
+					log::info("[app] onboarding skipped; a blank collection is used");
 				if (!settings.onboardingComplete) {
 					OnboardingChoices choices;
 					choices.buildTestScenes = false;

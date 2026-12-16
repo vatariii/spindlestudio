@@ -28,4 +28,10 @@ bool exists(const QString &name);
 // Removing a credential that does not exist succeeds.
 bool remove(const QString &name, QString *error);
 
+// Best-effort wipe of a secret held in memory: zeroes the buffer when this
+// object is its only owner, then clears it. Qt strings are implicitly shared,
+// so a buffer another object still references is only released, not zeroed.
+void wipe(QString &value);
+void wipe(QByteArray &value);
+
 } // namespace spindle::secrets

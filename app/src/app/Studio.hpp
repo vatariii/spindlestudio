@@ -93,6 +93,10 @@ public:
 	void finalSave();
 
 signals:
+	// Emitted (directly) before the open collection is saved for a switch or
+	// for shutdown, so temporary changes can be put back first.
+	void collectionAboutToChange();
+	void aboutToFinalSave();
 	void collectionsChanged();
 	void activeCollectionChanged(const QString &name);
 	void profileChanged();

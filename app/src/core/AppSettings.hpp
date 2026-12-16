@@ -32,6 +32,9 @@ struct WorkspacePrefs {
 	bool previewEnabled = true;
 	bool safeAreas = false;
 	QString previewZoom = QStringLiteral("fit"); // fit | 50 | 100 | 200
+	bool studioMode = false; // Broadcast: Preview/Program (off by default)
+	QString sceneView = QStringLiteral("cards"); // Scenes page stage manager: cards | list
+	QString automationView = QStringLiteral("flow"); // Automation rules: flow | list
 };
 
 class AppSettings {
@@ -55,13 +58,19 @@ public:
 	bool browserHwAccel = true;     // obs-browser shared-texture rendering
 	QString spindleDbPath;          // empty = %LOCALAPPDATA%/Spindle/requests.db
 	QJsonObject mixerPrefs;         // meter mode, strip widths, hidden channels
+	// Global hotkeys (Stage 4): off until the owner turns them on; action id
+	// -> key as QKeySequence portable text.
+	bool globalHotkeys = false;
+	QMap<QString, QString> hotkeyBindings;
 
 	engine::ProfileConfig &profile();
 	const engine::ProfileConfig &profile() const;
 
 	static QJsonObject profileToJson(const engine::ProfileConfig &p);
 	static engine::ProfileConfig profileFromJson(const QJsonObject &o);
-	static engine::ProfileConfig defaultTestProfile();
+	// The first profile's settings. Profiles saved under other names (the
+	// "Spindle Test" of earlier versions included) are kept as they are.
+	static engine::ProfileConfig defaultProfile();
 
 private:
 	QString m_file;
