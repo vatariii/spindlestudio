@@ -4,9 +4,12 @@
 #include <QList>
 #include <QWidget>
 
+class QBoxLayout;
 class QComboBox;
 class QFrame;
+class QHBoxLayout;
 class QLabel;
+class QPushButton;
 class QSpinBox;
 class QSplitter;
 class QStackedLayout;
@@ -46,6 +49,12 @@ public:
 	void setPreviewEnabled(bool on);
 	void setSafeAreas(bool on);
 	void setZoom(const QString &zoom);
+	// Studio Mode: Preview and Program side by side with explicit transition
+	// controls. Saved with the workspace; off by default.
+	void setStudioMode(bool on);
+	bool studioMode() const;
+	QWidget *studioPreviewWidget() const;
+	QPushButton *transitionButton() const { return m_transitionGo; }
 
 	// Layout. Panel keys: "left" (scenes and sources), "side" (inspector and
 	// docks), "mixer". Presets: "focused" (Broadcast focused) and "compact"
@@ -71,16 +80,27 @@ public:
 
 signals:
 	void openSettingsSection(const QString &section);
+	void pageRequested(const QString &page);
 
 protected:
 	bool eventFilter(QObject *obj, QEvent *event) override;
 
 private:
 	void updateSceneTitle();
+	void fitToolbar();
+	void applyStudioLayout();
+	void updateStudioState();
+	void orientPreviews();
+	void commitPreview(bool cut);
 	void loadTransition();
 	void applyTransitionFromToolbar();
 	void syncToggles();
 	QWidget *panelWidget(const QString &panel) const;
+	void showPanel(const QString &panel);
+	void hidePanel(const QString &panel);
+	void fitColumns();
+	void queueFitColumns();
+	int centreMinimum() const;
 	void markCustom();
 
 	Studio *m_studio;
@@ -100,7 +120,15 @@ private:
 	QStackedLayout *m_previewStack;
 	QLabel *m_previewPaused;
 	engine::PreviewView *m_preview = nullptr;
-	QLabel *m_sceneTitle;
+	QLabel *m_programLabel = nullptr;
+	QHBoxLayout *m_toolbar = nullptr;
+	// The transition and view controls: in the toolbar row, or on a second
+	// row when the centre column is narrow.
+	QWidget *m_toolGroup = nullptr;
+	QHBoxLayout *m_toolRow2 = nullptr;
+	QFrame *m_groupLead = nullptr;
+	QFrame *m_groupTail = nullptr;
+	bool m_toolbarTwoRows = false;
 	QLabel *m_canvasLabel;
 	QWidget *m_center = nullptr;
 	QComboBox *m_transition;
@@ -115,6 +143,30 @@ private:
 	QToolButton *m_layoutButton;
 	QString m_preset = QStringLiteral("focused");
 	bool m_applying = false;
+	// "left" or "side" while a narrow window hides it (the saved layout keeps it).
+	QString m_autoHidden;
+	bool m_keepSide = false; // the side column was the outer column asked for last
+	bool m_fitQueued = false;
+
+	// Studio Mode.
+	QPushButton *m_studioToggle = nullptr;
+	QWidget *m_previewArea = nullptr;
+	QBoxLayout *m_previewBox = nullptr;
+	QWidget *m_studioColumn = nullptr;
+	QFrame *m_studioFrame = nullptr;
+	QStackedLayout *m_studioStack = nullptr;
+	QLabel *m_studioPaused = nullptr;
+	engine::PreviewView *m_studioPreview = nullptr;
+	QWidget *m_transitionColumn = nullptr;
+	QBoxLayout *m_transitionBox = nullptr;
+	QPushButton *m_transitionGo = nullptr;
+	QPushButton *m_cutGo = nullptr;
+	QLabel *m_transitionNote = nullptr;
+	QWidget *m_programCaption = nullptr;
+	QLabel *m_previewSceneName = nullptr;
+	QLabel *m_previewState = nullptr;
+	QLabel *m_programSceneName = nullptr;
+	QLabel *m_programState = nullptr;
 };
 
 } // namespace spindle::ui

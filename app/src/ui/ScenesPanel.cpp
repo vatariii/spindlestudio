@@ -65,9 +65,11 @@ ScenesPanel::ScenesPanel(Studio *studio, QWidget *parent) : QFrame(parent), m_st
 	connect(m_list, &QListWidget::currentRowChanged, this, [this](int) {
 		if (m_updating)
 			return;
+		// In Studio Mode choosing a scene prepares it in Preview; otherwise it
+		// switches Program.
 		const QString uuid = selectedUuid();
-		if (!uuid.isEmpty() && uuid != m_studio->engine()->currentSceneUuid())
-			m_studio->engine()->setCurrentScene(uuid);
+		if (!uuid.isEmpty() && uuid != m_studio->engine()->editSceneUuid())
+			m_studio->engine()->selectScene(uuid);
 		updateActions();
 	});
 	connect(m_list, &QListWidget::itemDoubleClicked, this, [this]() { renameScene(); });
@@ -94,7 +96,9 @@ ScenesPanel::ScenesPanel(Studio *studio, QWidget *parent) : QFrame(parent), m_st
 	BroadcastEngine *engine = m_studio->engine();
 	connect(engine, &BroadcastEngine::scenesChanged, this, &ScenesPanel::refresh);
 	connect(engine, &BroadcastEngine::collectionLoaded, this, &ScenesPanel::refresh);
-	connect(engine, &BroadcastEngine::currentSceneChanged, this, &ScenesPanel::syncCurrent);
+	connect(engine, &BroadcastEngine::editSceneChanged, this, &ScenesPanel::syncCurrent);
+	connect(engine, &BroadcastEngine::currentSceneChanged, this, &ScenesPanel::updateTally);
+	connect(engine, &BroadcastEngine::studioModeChanged, this, &ScenesPanel::updateTally);
 	refresh();
 }
 
@@ -107,7 +111,7 @@ QString ScenesPanel::selectedUuid() const
 void ScenesPanel::refresh()
 {
 	m_updating = true;
-	const QString current = m_studio->engine()->currentSceneUuid();
+	const QString current = m_studio->engine()->editSceneUuid();
 	m_list->clear();
 	for (const SceneInfo &s : m_studio->engine()->scenes()) {
 		auto *item = new QListWidgetItem(icon(QStringLiteral("scenes")), s.name, m_list);
@@ -116,17 +120,39 @@ void ScenesPanel::refresh()
 			m_list->setCurrentItem(item);
 	}
 	m_updating = false;
+	updateTally();
 	updateActions();
+}
+
+// Studio Mode marks the program scene with the on-air icon and says so in
+// text (tooltip and accessible name); the selected row is the preview.
+void ScenesPanel::updateTally()
+{
+	BroadcastEngine *engine = m_studio->engine();
+	const bool studio = engine->studioMode();
+	const QString program = engine->currentSceneUuid();
+	for (int i = 0; i < m_list->count(); ++i) {
+		QListWidgetItem *item = m_list->item(i);
+		const bool onProgram = studio && item->data(Qt::UserRole).toString() == program;
+		item->setIcon(icon(onProgram ? QStringLiteral("live") : QStringLiteral("scenes")));
+		item->setToolTip(onProgram ? QStringLiteral("On Program") : QString());
+		item->setData(Qt::AccessibleTextRole,
+			      onProgram ? QStringLiteral("%1, on Program").arg(item->text()) : item->text());
+	}
+	m_list->setAccessibleDescription(studio ? QStringLiteral("Studio Mode: choosing a scene prepares it in "
+								 "Preview. The scene on Program is marked.")
+						: QString());
 }
 
 void ScenesPanel::syncCurrent()
 {
 	m_updating = true;
-	const QString current = m_studio->engine()->currentSceneUuid();
+	const QString current = m_studio->engine()->editSceneUuid();
 	for (int i = 0; i < m_list->count(); ++i)
 		if (m_list->item(i)->data(Qt::UserRole).toString() == current)
 			m_list->setCurrentRow(i);
 	m_updating = false;
+	updateTally();
 	updateActions();
 }
 
@@ -156,7 +182,7 @@ void ScenesPanel::addScene()
 		showError(this, QStringLiteral("Scene not created"), error);
 		return;
 	}
-	engine->setCurrentScene(uuid);
+	engine->selectScene(uuid);
 }
 
 void ScenesPanel::duplicateScene()
@@ -176,7 +202,7 @@ void ScenesPanel::duplicateScene()
 		showError(this, QStringLiteral("Scene not duplicated"), error);
 		return;
 	}
-	engine->setCurrentScene(copy);
+	engine->selectScene(copy);
 }
 
 void ScenesPanel::renameScene()

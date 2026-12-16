@@ -50,6 +50,8 @@ private:
 	QVector<engine::SceneItemInfo> m_items;
 	QListWidget *m_list;
 	QLabel *m_kept;
+	QLabel *m_editNote = nullptr;
+	void updateEditNote();
 	QMenu *m_addMenu;
 	QToolButton *m_add;
 	QToolButton *m_remove;

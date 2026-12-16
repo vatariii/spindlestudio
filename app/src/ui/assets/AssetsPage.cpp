@@ -1281,13 +1281,15 @@ void AssetsPage::addToScene()
 				  .arg(plan.typeLabel, asset.fileName()));
 		return;
 	}
-	const QString scene = engine->currentSceneUuid();
+	// The scene being edited: the preview in Studio Mode, otherwise Program.
+	const QString scene = engine->editSceneUuid();
 	if (scene.isEmpty()) {
 		showError(this, QStringLiteral("No scene is open"),
 			  QStringLiteral("Open or create a scene on the Broadcast page first."));
 		return;
 	}
 	if ((asset.kind == AssetKind::Video || asset.kind == AssetKind::Audio) && engine->outputsActive() &&
+	    engine->sourceOnProgram(scene) &&
 	    !confirm(this, QStringLiteral("Add media while live?"),
 		     QStringLiteral("You are streaming or recording. “%1” starts playing as soon as it is in the current "
 				    "scene, and its sound goes out with the stream or recording.")

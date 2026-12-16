@@ -29,6 +29,7 @@ public:
 private:
 	void refresh();
 	void syncCurrent();
+	void updateTally();
 	QString selectedUuid() const;
 	void updateActions();
 

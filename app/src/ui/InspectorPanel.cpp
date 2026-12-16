@@ -61,10 +61,31 @@ InspectorPanel::InspectorPanel(Studio *studio, QWidget *parent) : QFrame(parent)
 	m_stack = new QStackedWidget(this);
 	outer->addWidget(m_stack, 1);
 
-	// Empty state.
-	auto *empty = new QWidget(m_stack);
+	// Nothing selected: details of the scene being edited, then what to do.
+	auto *emptyScroll = new QScrollArea(m_stack);
+	emptyScroll->setWidgetResizable(true);
+	emptyScroll->setFrameShape(QFrame::NoFrame);
+	auto *empty = new QWidget(emptyScroll);
 	auto *emptyLay = new QVBoxLayout(empty);
-	emptyLay->setContentsMargins(0, 8, 0, 0);
+	emptyLay->setContentsMargins(0, 4, 4, 0);
+	emptyLay->setSpacing(6);
+	m_sceneName = label(QString(), "SectionTitle", empty);
+	m_sceneName->setWordWrap(true);
+	m_sceneName->setTextFormat(Qt::PlainText);
+	m_sceneStats = label(QString(), "Muted", empty);
+	m_sceneStats->setWordWrap(true);
+	m_sceneTransition = label(QString(), "Hint", empty);
+	m_sceneTransition->setWordWrap(true);
+	m_sceneTransition->setTextFormat(Qt::PlainText);
+	m_sceneIssues = label(QString(), "Hint", empty);
+	m_sceneIssues->setWordWrap(true);
+	m_sceneIssues->setTextFormat(Qt::PlainText);
+	setTone(m_sceneIssues, QStringLiteral("warn"));
+	emptyLay->addWidget(m_sceneName);
+	emptyLay->addWidget(m_sceneStats);
+	emptyLay->addWidget(m_sceneTransition);
+	emptyLay->addWidget(m_sceneIssues);
+	emptyLay->addSpacing(6);
 	m_emptyHint = label(QStringLiteral("Select a source in the list, or click it in the preview, to edit its "
 					   "position, scale, rotation and crop."),
 			    "Muted", empty);
@@ -73,16 +94,27 @@ InspectorPanel::InspectorPanel(Studio *studio, QWidget *parent) : QFrame(parent)
 	emptyLay->addSpacing(8);
 	auto *addSource = button(QStringLiteral("Add a source…"), QString(), empty);
 	addSource->setIcon(icon(QStringLiteral("plus")));
+	auto *transitions = button(QStringLiteral("Transitions…"), QStringLiteral("ghost"), empty);
+	transitions->setIcon(icon(QStringLiteral("transition")));
+	transitions->setToolTip(QStringLiteral("Manage transitions and this scene's transition override"));
+	m_sceneMissing = button(QStringLiteral("Missing media…"), QStringLiteral("ghost"), empty);
+	m_sceneMissing->setIcon(icon(QStringLiteral("warning")));
+	m_sceneMissing->setToolTip(QStringLiteral("Find and relink the files this collection cannot open"));
 	auto *hide = button(QStringLiteral("Hide this column"), QStringLiteral("ghost"), empty);
 	hide->setIcon(icon(QStringLiteral("panel-right")));
 	hide->setToolTip(QStringLiteral("Gives the preview more room. Bring it back with the panel button above the "
 					"preview."));
 	emptyLay->addWidget(addSource, 0, Qt::AlignLeft);
+	emptyLay->addWidget(transitions, 0, Qt::AlignLeft);
+	emptyLay->addWidget(m_sceneMissing, 0, Qt::AlignLeft);
 	emptyLay->addWidget(hide, 0, Qt::AlignLeft);
 	emptyLay->addStretch(1);
+	emptyScroll->setWidget(empty);
 	connect(addSource, &QPushButton::clicked, this, &InspectorPanel::addSourceRequested);
+	connect(transitions, &QPushButton::clicked, this, &InspectorPanel::manageTransitionsRequested);
+	connect(m_sceneMissing, &QPushButton::clicked, this, &InspectorPanel::missingMediaRequested);
 	connect(hide, &QPushButton::clicked, this, &InspectorPanel::hideRequested);
-	m_stack->addWidget(empty);
+	m_stack->addWidget(emptyScroll);
 
 	// Item editor.
 	auto *scroll = new QScrollArea(m_stack);
@@ -240,7 +272,20 @@ InspectorPanel::InspectorPanel(Studio *studio, QWidget *parent) : QFrame(parent)
 
 	BroadcastEngine *engine = m_studio->engine();
 	connect(engine, &BroadcastEngine::selectionChanged, this, &InspectorPanel::onSelection);
-	connect(engine, &BroadcastEngine::currentSceneChanged, this, [this](const QString &uuid) { onSelection(uuid, 0); });
+	connect(engine, &BroadcastEngine::editSceneChanged, this, [this](const QString &uuid) { onSelection(uuid, 0); });
+	// Scene details (nothing selected) and the live notes follow Program,
+	// the scene list and the transition settings.
+	auto details = [this]() {
+		if (m_item == 0)
+			reloadSceneDetails();
+		else
+			reload();
+	};
+	connect(engine, &BroadcastEngine::currentSceneChanged, this, details);
+	connect(engine, &BroadcastEngine::scenesChanged, this, details);
+	connect(engine, &BroadcastEngine::transitionsChanged, this, details);
+	connect(engine, &BroadcastEngine::collectionLoaded, this, details);
+	connect(engine, &BroadcastEngine::missingAssetsChanged, this, details);
 	connect(engine, &BroadcastEngine::itemTransformChanged, this, [this](const QString &scene, qint64 id) {
 		if (scene == m_scene && id == m_item)
 			reload();
@@ -249,7 +294,73 @@ InspectorPanel::InspectorPanel(Studio *studio, QWidget *parent) : QFrame(parent)
 		if (scene == m_scene)
 			reload();
 	});
-	onSelection(engine->currentSceneUuid(), engine->selectedItem());
+	onSelection(engine->editSceneUuid(), engine->selectedItem());
+}
+
+void InspectorPanel::reloadSceneDetails()
+{
+	BroadcastEngine *engine = m_studio->engine();
+	QString name;
+	for (const SceneInfo &s : engine->scenes())
+		if (s.uuid == m_scene)
+			name = s.name;
+	if (name.isEmpty()) {
+		m_sceneName->setText(QStringLiteral("No scene"));
+		m_sceneStats->setText(QStringLiteral("Add a scene in the scene list to start."));
+		m_sceneTransition->hide();
+		m_sceneIssues->hide();
+		m_sceneMissing->hide();
+		return;
+	}
+	const bool studio = engine->studioMode();
+	const bool onProgram = engine->sourceOnProgram(m_scene);
+	m_sceneName->setText(name);
+	const QVector<SceneItemInfo> items = engine->sceneItems(m_scene);
+	int hidden = 0;
+	int missing = 0;
+	int held = 0;
+	int unavailable = 0;
+	for (const SceneItemInfo &i : items) {
+		if (!i.visible)
+			hidden++;
+		missing += i.missingFiles;
+		if (i.unavailableType)
+			unavailable++;
+		if (i.typeId.startsWith(QLatin1String("browser_source")) && m_studio->isHeldWebPage(i.sourceUuid))
+			held++;
+	}
+	QStringList stats;
+	stats << (items.size() == 1 ? QStringLiteral("1 source") : QStringLiteral("%1 sources").arg(items.size()));
+	if (hidden)
+		stats << QStringLiteral("%1 hidden").arg(hidden);
+	if (studio)
+		stats << (onProgram ? QStringLiteral("on Program") : QStringLiteral("in Preview"));
+	m_sceneStats->setText(stats.join(QStringLiteral(" · ")));
+
+	int overrideMs = 0;
+	const QString overrideName = engine->sceneTransitionOverride(m_scene, &overrideMs);
+	if (overrideName.isEmpty())
+		m_sceneTransition->setText(QStringLiteral("Switching to this scene uses the current transition (%1).")
+						   .arg(engine->currentTransition()));
+	else
+		m_sceneTransition->setText(
+			overrideMs > 0 ? QStringLiteral("Switching to this scene uses its override: %1, %2 ms.")
+						 .arg(overrideName)
+						 .arg(overrideMs)
+				       : QStringLiteral("Switching to this scene uses its override: %1.").arg(overrideName));
+	m_sceneTransition->show();
+
+	QStringList issues;
+	if (missing)
+		issues << (missing == 1 ? QStringLiteral("1 missing file") : QStringLiteral("%1 missing files").arg(missing));
+	if (held)
+		issues << (held == 1 ? QStringLiteral("1 web page held for review")
+				     : QStringLiteral("%1 web pages held for review").arg(held));
+	if (unavailable)
+		issues << QStringLiteral("%1 source(s) of a type this build does not load").arg(unavailable);
+	m_sceneIssues->setText(issues.join(QStringLiteral(" · ")));
+	m_sceneIssues->setVisible(!issues.isEmpty());
+	m_sceneMissing->setVisible(missing > 0);
 }
 
 void InspectorPanel::onSelection(const QString &scene, qint64 itemId)
@@ -266,6 +377,7 @@ void InspectorPanel::reload()
 	if (m_item == 0 || !engine->itemTransform(m_scene, m_item, &t)) {
 		m_item = 0;
 		m_stack->setCurrentIndex(0);
+		reloadSceneDetails();
 		return;
 	}
 	SceneItemInfo info;
@@ -286,6 +398,14 @@ void InspectorPanel::reload()
 		state << QStringLiteral("%1 missing file(s)").arg(info.missingFiles);
 	if (info.unavailableType)
 		state << QStringLiteral("Type unavailable in this build");
+	// Studio Mode: say what reaches Program now (a scene item's layout only
+	// when its scene is on Program; a source's own settings wherever it is).
+	if (engine->studioMode()) {
+		if (engine->sourceOnProgram(m_scene))
+			state << QStringLiteral("Scene on Program: changes are live");
+		else if (engine->sourceOnProgram(info.sourceUuid))
+			state << QStringLiteral("Also on Program: its settings, filters and audio change live");
+	}
 	m_state->setText(state.join(QStringLiteral(" · ")));
 	m_sourceUuid = info.sourceUuid;
 	m_hasAudio = info.hasAudio;

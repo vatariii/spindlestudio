@@ -43,6 +43,13 @@ SourcesPanel::SourcesPanel(Studio *studio, QWidget *parent) : QFrame(parent), m_
 		header->addWidget(b);
 	lay->addLayout(header);
 
+	// Studio Mode: whether edits here reach Program now.
+	m_editNote = label(QString(), "Hint", this);
+	m_editNote->setWordWrap(true);
+	m_editNote->setTextFormat(Qt::PlainText);
+	m_editNote->setVisible(false);
+	lay->addWidget(m_editNote);
+
 	m_list = new QListWidget(this);
 	m_list->setAccessibleName(QStringLiteral("Sources in the current scene"));
 	m_list->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -100,8 +107,11 @@ SourcesPanel::SourcesPanel(Studio *studio, QWidget *parent) : QFrame(parent), m_
 	});
 
 	BroadcastEngine *engine = m_studio->engine();
-	connect(engine, &BroadcastEngine::currentSceneChanged, this, &SourcesPanel::refresh);
+	connect(engine, &BroadcastEngine::editSceneChanged, this, &SourcesPanel::refresh);
+	connect(engine, &BroadcastEngine::currentSceneChanged, this, &SourcesPanel::updateEditNote);
+	connect(engine, &BroadcastEngine::studioModeChanged, this, &SourcesPanel::updateEditNote);
 	connect(engine, &BroadcastEngine::collectionLoaded, this, &SourcesPanel::refresh);
+	connect(engine, &BroadcastEngine::missingAssetsChanged, this, &SourcesPanel::refresh);
 	connect(engine, &BroadcastEngine::sceneItemsChanged, this, [this](const QString &scene) {
 		if (scene == m_scene || scene.isEmpty())
 			refresh();
@@ -188,8 +198,9 @@ QWidget *SourcesPanel::rowWidget(const SceneItemInfo &info)
 void SourcesPanel::refresh()
 {
 	BroadcastEngine *engine = m_studio->engine();
-	m_scene = engine->currentSceneUuid();
+	m_scene = engine->editSceneUuid();
 	m_items = m_scene.isEmpty() ? QVector<SceneItemInfo>() : engine->sceneItems(m_scene);
+	updateEditNote();
 	const int64_t selected = engine->selectedItem();
 
 	m_updating = true;
@@ -349,6 +360,28 @@ void SourcesPanel::showAddMenu()
 {
 	if (m_add->isEnabled())
 		m_add->showMenu();
+}
+
+// Studio Mode: says whether edits here reach Program now. A preview scene
+// that is not on Program keeps layout changes off the stream until the
+// transition; a source's own settings, filters and audio are shared by every
+// scene that shows it, so they change on Program at once wherever it is.
+void SourcesPanel::updateEditNote()
+{
+	BroadcastEngine *engine = m_studio->engine();
+	const bool studio = engine->studioMode();
+	m_list->setAccessibleName(studio ? QStringLiteral("Sources in the preview scene")
+					 : QStringLiteral("Sources in the current scene"));
+	if (!studio || m_scene.isEmpty()) {
+		m_editNote->setVisible(false);
+		return;
+	}
+	const bool live = engine->sourceOnProgram(m_scene);
+	m_editNote->setText(live ? QStringLiteral("This scene is on Program: changes show on the stream and the recording now.")
+				 : QStringLiteral("Preview: changes here reach Program when you transition. A source's "
+						  "settings, filters and audio change at once wherever it is on Program."));
+	setTone(m_editNote, live ? QStringLiteral("warn") : QString());
+	m_editNote->setVisible(true);
 }
 
 } // namespace spindle::ui

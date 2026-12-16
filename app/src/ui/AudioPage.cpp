@@ -18,6 +18,8 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QSlider>
+#include <QSpinBox>
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QVBoxLayout>
@@ -146,9 +148,13 @@ AudioPage::AudioPage(Studio *studio, QWidget *parent) : QWidget(parent), m_studi
 				      "Hint", console));
 	consoleLay->addLayout(consoleTitle);
 	auto *stripScroll = new QScrollArea(console);
+	m_stripScroll = stripScroll;
 	stripScroll->setWidgetResizable(true);
 	stripScroll->setFrameShape(QFrame::NoFrame);
-	stripScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+	// Strips scroll sideways. Upright only on a window too short for a whole
+	// strip (balanceSplit avoids it where it can): with the bar off, the
+	// route buttons at the bottom were cut off and out of reach.
+	stripScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
 	m_stripHost = new QWidget(stripScroll);
 	m_stripLay = new QHBoxLayout(m_stripHost);
 	m_stripLay->setContentsMargins(0, 0, 0, 4);
@@ -237,6 +243,82 @@ AudioPage::AudioPage(Studio *studio, QWidget *parent) : QWidget(parent), m_studi
 	}
 	ib->addLayout(routes);
 
+	// Timing and channels: libobs' per-source sync offset, mono downmix and
+	// balance, saved with the collection.
+	ib->addWidget(label(QStringLiteral("Timing and channels"), "PanelTitle", inspBody));
+	auto *tc = new QGridLayout;
+	tc->setHorizontalSpacing(12);
+	tc->setVerticalSpacing(6);
+	auto *syncLabel = label(QStringLiteral("Sync offset"), "Hint", inspBody);
+	m_syncOffset = new QSpinBox(inspBody);
+	m_syncOffset->setObjectName(QStringLiteral("AudioSyncOffset"));
+	m_syncOffset->setRange(engine::kSyncOffsetMinMs, engine::kSyncOffsetMaxMs);
+	m_syncOffset->setSingleStep(10);
+	m_syncOffset->setSuffix(QStringLiteral(" ms"));
+	m_syncOffset->setKeyboardTracking(false); // applied on Enter, arrows or leaving the field
+	m_syncOffset->setAccelerated(true);
+	const QString syncTip = QStringLiteral("Delays this source's sound to line it up with video (positive), or plays "
+					       "it earlier (negative, at most 950 ms). Affects the stream, recordings and "
+					       "monitoring.");
+	m_syncOffset->setToolTip(syncTip);
+	syncLabel->setToolTip(syncTip);
+	syncLabel->setBuddy(m_syncOffset);
+	tc->addWidget(syncLabel, 0, 0);
+	tc->addWidget(m_syncOffset, 0, 1, 1, 2);
+	connect(m_syncOffset, &QSpinBox::valueChanged, this, [this](int ms) {
+		if (!m_updating && !m_selected.isEmpty())
+			m_studio->engine()->setSyncOffsetMs(m_selected, ms);
+	});
+	m_mono = new QCheckBox(QStringLiteral("Mono (mix left and right into both)"), inspBody);
+	m_mono->setObjectName(QStringLiteral("AudioMono"));
+	m_mono->setToolTip(QStringLiteral("Downmixes this source to mono before it is mixed, for a microphone or a "
+					  "device that only fills one side."));
+	tc->addWidget(m_mono, 1, 0, 1, 3);
+	connect(m_mono, &QCheckBox::toggled, this, [this](bool on) {
+		if (!m_updating && !m_selected.isEmpty()) {
+			m_studio->engine()->setForceMono(m_selected, on);
+			// Balance does not act on mono. The inspector follows the source at
+			// once: with the strip's cached state it would tick Mono off again and
+			// leave Balance enabled until the queued change signal arrived.
+			reloadSelected();
+		}
+	});
+	auto *balLabel = label(QStringLiteral("Balance"), "Hint", inspBody);
+	m_balance = new QSlider(Qt::Horizontal, inspBody);
+	m_balance->setObjectName(QStringLiteral("AudioBalance"));
+	m_balance->setRange(0, 100);
+	m_balance->setPageStep(10);
+	m_balance->setTickPosition(QSlider::TicksBelow);
+	m_balance->setTickInterval(50);
+	balLabel->setBuddy(m_balance);
+	m_balanceValue = label(QString(), "Readout", inspBody);
+	m_balanceValue->setMinimumWidth(m_balanceValue->fontMetrics().horizontalAdvance(QStringLiteral("Centre")) + 4);
+	m_balanceValue->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+	m_balanceCentre = button(QStringLiteral("Centre"), QStringLiteral("ghost"), inspBody);
+	m_balanceCentre->setToolTip(QStringLiteral("Return the balance to the centre"));
+	tc->addWidget(balLabel, 2, 0);
+	tc->addWidget(m_balance, 2, 1);
+	tc->addWidget(m_balanceValue, 2, 2);
+	tc->addWidget(m_balanceCentre, 3, 2, Qt::AlignRight);
+	m_balanceHint = label(QString(), "Hint", inspBody);
+	m_balanceHint->setWordWrap(true);
+	tc->addWidget(m_balanceHint, 3, 0, 1, 2);
+	tc->setColumnStretch(1, 1);
+	ib->addLayout(tc);
+	auto showBalance = [this](int v) {
+		m_balanceValue->setText(v == 50  ? QStringLiteral("Centre")
+					: v < 50 ? QStringLiteral("L %1").arg((50 - v) * 2)
+						 : QStringLiteral("R %1").arg((v - 50) * 2));
+		m_balance->setAccessibleDescription(m_balanceValue->text());
+		m_balanceCentre->setEnabled(m_balance->isEnabled() && v != 50);
+	};
+	connect(m_balance, &QSlider::valueChanged, this, [this, showBalance](int v) {
+		showBalance(v);
+		if (!m_updating && !m_selected.isEmpty())
+			m_studio->engine()->setBalance(m_selected, float(v) / 100.0f);
+	});
+	connect(m_balanceCentre, &QPushButton::clicked, this, [this]() { m_balance->setValue(50); });
+
 	m_preserved = label(QString(), "Hint", inspBody);
 	m_preserved->setWordWrap(true);
 	setTone(m_preserved, QStringLiteral("warn"));
@@ -266,6 +348,7 @@ AudioPage::AudioPage(Studio *studio, QWidget *parent) : QWidget(parent), m_studi
 	// Track matrix.
 	QVBoxLayout *trackLay = nullptr;
 	auto *trackCard = section(m_vsplit, QString(), &trackLay);
+	m_trackCard = trackCard;
 	auto *trackTitle = new QHBoxLayout;
 	trackTitle->addWidget(label(QStringLiteral("Track matrix"), "PanelTitle", trackCard));
 	trackTitle->addStretch(1);
@@ -292,6 +375,7 @@ AudioPage::AudioPage(Studio *studio, QWidget *parent) : QWidget(parent), m_studi
 	m_vsplit->setStretchFactor(0, 3);
 	m_vsplit->setStretchFactor(1, 1);
 	m_vsplit->setSizes({520, 300});
+	connect(m_vsplit, &QSplitter::splitterMoved, this, [this]() { m_splitByUser = true; });
 	root->addWidget(m_vsplit, 1);
 
 	// --- Behaviour ---------------------------------------------------------------
@@ -367,6 +451,35 @@ void AudioPage::showEvent(QShowEvent *event)
 {
 	QWidget::showEvent(event);
 	m_poll.start();
+	balanceSplit();
+}
+
+void AudioPage::resizeEvent(QResizeEvent *event)
+{
+	QWidget::resizeEvent(event); // the layouts below are already at the new size
+	balanceSplit();
+}
+
+void AudioPage::balanceSplit()
+{
+	if (m_splitByUser || m_vsplit->count() != 2 || !isVisible())
+		return;
+	const QList<int> sizes = m_vsplit->sizes();
+	const int total = sizes.value(0) + sizes.value(1);
+	QWidget *top = m_vsplit->widget(0);
+	if (total <= 0 || top->height() <= 0)
+		return;
+	// The console's own rows (title, margins, a sideways bar when strips
+	// overflow) plus the tallest strip at its minimum.
+	const int above = m_stripScroll->mapTo(top, QPoint(0, 0)).y();
+	const int below = top->height() - above - m_stripScroll->height();
+	QScrollBar *across = m_stripScroll->horizontalScrollBar();
+	const int need = above + below + 2 * m_stripScroll->frameWidth() + m_stripHost->minimumSizeHint().height() +
+			 (across->isVisible() ? across->height() : 0);
+	const int trackMin = m_trackCard->minimumSizeHint().height();
+	const int console = std::clamp(std::max(need, total * 5 / 8), 0, std::max(0, total - trackMin));
+	if (std::abs(console - sizes.value(0)) > 1)
+		m_vsplit->setSizes({console, total - console});
 }
 
 void AudioPage::hideEvent(QHideEvent *event)
@@ -521,6 +634,17 @@ void AudioPage::selectSource(const QString &uuid)
 		refreshInspector();
 }
 
+void AudioPage::reloadSelected()
+{
+	if (ConsoleStrip *s = m_strips.value(m_selected))
+		for (const AudioChannelInfo &c : m_studio->engine()->audioChannels())
+			if (c.sourceUuid == m_selected) {
+				s->updateState(c);
+				break;
+			}
+	refreshInspector();
+}
+
 void AudioPage::refreshInspector()
 {
 	ConsoleStrip *s = m_strips.value(m_selected);
@@ -529,6 +653,7 @@ void AudioPage::refreshInspector()
 		return;
 	}
 	m_inspectorStack->setCurrentIndex(1);
+	m_selChannels = -1; // the next meter poll checks the layout once more
 	const AudioChannelInfo &c = s->info();
 	setElidedText(m_selName, c.name);
 	m_selName->setToolTip(c.name);
@@ -550,6 +675,24 @@ void AudioPage::refreshInspector()
 		m_selRoutes[t]->setChecked(c.mixers & (1u << t));
 		m_selRoutes[t]->setAccessibleName(QStringLiteral("%1 on track %2").arg(c.name).arg(t + 1));
 	}
+	m_syncOffset->setValue(c.syncOffsetMs);
+	m_syncOffset->setAccessibleName(QStringLiteral("%1 sync offset").arg(c.name));
+	m_mono->setChecked(c.forceMono);
+	m_mono->setAccessibleName(QStringLiteral("%1 mono").arg(c.name));
+	// libobs balances stereo input only, and not once it is downmixed.
+	const bool balances = c.stereoInput && !c.forceMono;
+	m_balance->setEnabled(balances);
+	m_balance->setAccessibleName(QStringLiteral("%1 balance").arg(c.name));
+	m_balance->setValue(qRound(std::clamp(double(c.balance), 0.0, 1.0) * 100.0));
+	m_balanceValue->setText(m_balance->value() == 50 ? QStringLiteral("Centre")
+				: m_balance->value() < 50 ? QStringLiteral("L %1").arg((50 - m_balance->value()) * 2)
+							  : QStringLiteral("R %1").arg((m_balance->value() - 50) * 2));
+	m_balanceCentre->setEnabled(balances && m_balance->value() != 50);
+	m_balanceHint->setText(balances ? QString()
+				 : c.forceMono ? QStringLiteral("Balance does not apply while the source is mono.")
+					       : QStringLiteral("Balance applies to stereo sound; this source delivers mono "
+								"or has not played yet."));
+	m_balanceHint->setVisible(!balances);
 	m_updating = false;
 	int unavailable = 0;
 	for (const FilterInfo &f : m_studio->engine()->filters(c.sourceUuid))
@@ -575,6 +718,18 @@ void AudioPage::pollLevels()
 	if (!s)
 		return;
 	const AudioLevels &l = s->levels();
+	// A media source's speaker layout is known only once it has decoded audio, and libobs
+	// sends no signal for it. Its meter's channel count changes when it does, so the
+	// layout is read again then; until now Balance stayed disabled with "has not played
+	// yet" on a stereo file that was playing.
+	if (l.channels != m_selChannels) {
+		m_selChannels = l.channels;
+		for (const AudioChannelInfo &c : m_studio->engine()->audioChannels())
+			if (c.sourceUuid == m_selected && c.stereoInput != s->info().stereoInput) {
+				reloadSelected();
+				return;
+			}
+	}
 	m_inputPeak->setText(dbfs(std::max(l.inputPeakDb[0], l.inputPeakDb[1])));
 	m_outPeak->setText(dbfs(s->heldPeakDb()));
 	m_outAvg->setText(dbfs(std::max(l.magnitudeDb[0], l.magnitudeDb[1])));

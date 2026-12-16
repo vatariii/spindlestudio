@@ -12,6 +12,9 @@ class QGridLayout;
 class QHBoxLayout;
 class QLabel;
 class QPushButton;
+class QScrollArea;
+class QSlider;
+class QSpinBox;
 class QSplitter;
 class QStackedWidget;
 
@@ -49,6 +52,7 @@ public:
 protected:
 	void showEvent(QShowEvent *event) override;
 	void hideEvent(QHideEvent *event) override;
+	void resizeEvent(QResizeEvent *event) override;
 
 private:
 	void refreshDevices();
@@ -57,7 +61,14 @@ private:
 	void syncTrackStates();
 	void refreshRisk();
 	void refreshInspector();
+	// Reads the selected source's state from the engine now (its change
+	// signals arrive queued), then refreshes the inspector.
+	void reloadSelected();
 	void pollLevels();
+	// Until the divider is dragged, gives the console the height a strip needs
+	// (routes included) while the track matrix keeps its minimum. On a window
+	// too short for both the strips scroll instead of being cut off.
+	void balanceSplit();
 	QStringList trackNames() const;
 	QString trackName(int t) const;
 	QString trackUse(int t) const;
@@ -71,6 +82,9 @@ private:
 	QLabel *m_micState;
 	QLabel *m_risk;
 	QSplitter *m_vsplit;
+	QScrollArea *m_stripScroll;
+	QWidget *m_trackCard;
+	bool m_splitByUser = false;
 	QWidget *m_stripHost;
 	QHBoxLayout *m_stripLay;
 	QLabel *m_consoleEmpty;
@@ -87,6 +101,12 @@ private:
 	QLabel *m_gain;
 	QLabel *m_clip;
 	QVector<QCheckBox *> m_selRoutes;
+	QSpinBox *m_syncOffset;
+	QCheckBox *m_mono;
+	QSlider *m_balance;
+	QLabel *m_balanceValue;
+	QPushButton *m_balanceCentre;
+	QLabel *m_balanceHint;
 	QLabel *m_preserved;
 	FilterChainWidget *m_filterChain;
 
@@ -98,6 +118,8 @@ private:
 
 	QTimer m_poll;
 	int m_pollCount = 0;
+	// The selected source's meter channel count when the inspector last checked its layout.
+	int m_selChannels = -1;
 	bool m_updating = false;
 };
 

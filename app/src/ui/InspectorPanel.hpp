@@ -29,10 +29,13 @@ public:
 signals:
 	void addSourceRequested();
 	void hideRequested();
+	void manageTransitionsRequested();
+	void missingMediaRequested();
 
 private:
 	void onSelection(const QString &scene, qint64 itemId);
 	void reload();
+	void reloadSceneDetails();
 	void apply();
 
 	Studio *m_studio;
@@ -42,6 +45,12 @@ private:
 
 	QStackedWidget *m_stack;
 	QLabel *m_emptyHint;
+	// Nothing selected: the scene being edited.
+	QLabel *m_sceneName = nullptr;
+	QLabel *m_sceneStats = nullptr;
+	QLabel *m_sceneTransition = nullptr;
+	QLabel *m_sceneIssues = nullptr;
+	QPushButton *m_sceneMissing = nullptr;
 	QLabel *m_name;
 	QLabel *m_type;
 	QLabel *m_state;
