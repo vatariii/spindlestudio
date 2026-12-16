@@ -88,6 +88,11 @@ Output: `build\x64\rundir\RelWithDebInfo\bin\64bit\spindle-studio.exe`, next to 
 DLLs, in the upstream runtime layout (`rundir\RelWithDebInfo\core` for plugins, `data` for their
 data).
 
+The commit the exe was built from is stamped at build time, not at configure time:
+`app/cmake/GitStamp.cmake` runs on every build and rewrites `GitStamp.hpp` only when the commit
+or the dirty state changed. Settings › About, diagnostics and QA results show the short hash, with
+`+dirty` when the working tree had uncommitted changes; QA results also carry the full commit.
+
 Why these options:
 
 - `CMAKE_PROJECT_INCLUDE` adds the Spindle Studio frontend from outside the upstream tree.
@@ -149,7 +154,14 @@ cd build\x64\rundir\RelWithDebInfo\bin\64bit
 .\spindle-studio.exe --scale 1.5                      # force a UI scale for DPI checks
 ```
 
-The first launch shows onboarding: it creates a "Spindle Test" profile and collection with a
+When the command line lacks the browser engine's switches (see
+[ARCHITECTURE.md](ARCHITECTURE.md#browser-engine-switches)), the exe starts itself again with them
+and the first process exits at once. It does not under a debugger. To keep the browser engine's
+own background services (Widevine, Google account features), set
+`SPINDLE_STUDIO_CHROMIUM_BACKGROUND_NETWORKING=1` before starting it.
+
+The first launch shows onboarding: it creates a "Default" profile and collection (earlier versions
+named them "Spindle Test"; existing ones keep their names) with optional starter scenes: a
 generated test card, a 1 kHz test tone at −20 dBFS, a caption and a break scene. Desktop audio and
 microphone capture stay off until you enable them. Recordings go to the folder chosen there
 (default `%USERPROFILE%\Videos\Spindle Studio`).
@@ -219,3 +231,75 @@ powershell -File scripts/run-qa-stage3.ps1 -Only creator-soak -SoakSeconds 600
 - **Checks:** every run checks that OBS Studio's files, Spindle Studio's own settings and the
   owner folders are unchanged.
 - **Output:** results go under `%TEMP%\spindle-studio-qa-stage3` (or `-OutRoot`).
+
+Stage 4 QA uses the same ffmpeg. The QA scripts read `-BuildDir` (default `build\x64`, or
+`$env:SPINDLE_BUILD_DIR`), so a development build can be tested while another build is in use:
+
+```powershell
+powershell -File scripts/run-qa-stage4.ps1 -BuildDir build/x64-dev               # the Stage 4 checks
+powershell -File scripts/run-qa-stage4.ps1 -Only s4findings                      # the audit findings' tests
+powershell -File scripts/run-qa-stage4.ps1 -Only s4layout -Scale 1.5             # layout matrix at 150 %
+powershell -File scripts/run-qa-stage4.ps1 -Only alertstress,alertstress-tone -Load 28 -Repeat 2
+powershell -File scripts/run-qa-stage4.ps1 -OutRoot <earlier run> -Reanalyse -Tag s4-again
+powershell -File scripts/run-qa-soak4.ps1 -OutRoot C:\SpindleQA\s4-soak -Minutes 240 -LiquidGlassSource <overlay folder>
+powershell -File scripts/run-qa-bench4.ps1 -OutRoot C:\SpindleQA\s4-bench -Minutes 10 -Passes 5 -LiquidGlassSource <overlay folder>
+```
+
+- **`stage4`** (the default) runs `s4switches`, `s4quiet`, `s4insights`, `s4nowplaying`,
+  `s4audioprops`, `s4studio`, `s4hotkeys`, `s4scenes`, `s4chat`, `s4flow`, `s4activity`,
+  `s4nativeclip`, `s4findings`, `s4overlaysync`, `s4quit` and `s4layout`, each in a fresh app.
+  `s4findings` holds one test per audit finding (`$env:SPINDLE_QA_FINDINGS=F-26,F-11` runs only
+  those). `s4overlaysync` (F-06, F-07) puts a synthetic probe overlay through Studio's copy and
+  bridge, reloads its page or adds a new source with chat, deletes and clears sent at the same
+  moment, and reads the program preview back until it shows exactly the expected messages; it also
+  times moderation while a message waits for its author's picture. `s4chatstall` measures how long
+  chat line changes hold the UI thread; it is not in `stage4`.
+- **Alert stress** (`alertstress`, `alertstress-tone`) records twenty alerts, spaced and queued back
+  to back, beside a one-file baseline, and measures each alert's picture-to-sound offset and any gap
+  in the sound. `-Load <n>` keeps n CPU threads busy during the run; `-Repeat <n>` runs it n times.
+- **Soak** (`run-qa-soak4.ps1`): the studio preset on air for `-Minutes` (stream to a local RTMP
+  listener, AV1 Hybrid MP4 recording with three tracks), a real window capture of the QA GPU load
+  (`tests/tools/gpuload`, calibrated to `-GpuTarget` percent), TEST chat at 10 lines a second, other
+  TEST events, an alert every `-AlertEverySec`, page and scene changes, armed automation against a
+  fixture outlet and, with `-LiquidGlassSource`, the overlay. It stops early, keeping its results,
+  if the GPU reaches `-TempLimit` °C twice in a row or the recording drive falls below 8 GB.
+  `tests/tools/soak/analyze_soak.py` computes the slopes and gates after the first 30 minutes.
+- **Comparison** (`run-qa-bench4.ps1`): the same workloads (W1 test card and tone; W2 adds three
+  looping clips, the overlay, a Tonearm source and alerts; W3 adds the GPU load) in Spindle Studio
+  and in a portable copy of stock OBS Studio built with `scripts/build.ps1 -UpstreamOnly`, one app
+  at a time, measured from outside (`tests/tools/bench/procmon.py`, `nvidia-smi`, the libobs log).
+  OBS Studio runs from `<OutRoot>\obs-portable` with a configuration written by
+  `tests/tools/bench/obs_bench.py`, driven by `obs_bench.lua` through its own Scripts tool. The
+  copy leaves out `win-capture` (stock OBS would copy its capture hook into
+  `%ProgramData%\obs-studio-hook`) and `obs-websocket`; no workload uses them. Each keeps an empty
+  file in its place, because libobs stops loading core modules at the first missing one; it logs
+  the empty file as "not an OBS plugin" and never loads it. Tonearm is copied from Spindle Studio's
+  build. The order follows the qualification protocol: an unmeasured thermal warm-up
+  (`-ThermalWarmupSec`, 300), then per pass the workloads, and which app goes first in each, in a
+  seeded random order (`-Order random -Seed 20261216`, written to `s4-bench-order.json` before the
+  first run); each run has `-WarmupSec` (120) left out of every statistic, `-Minutes` measured, and
+  `-PauseSec` (120) of rest before it. Each recording is decoded in full right after its run and,
+  if it decodes cleanly, deleted (`-KeepRecordings` keeps them). Results:
+  `<OutRoot>\s4-bench-summary.md`: every run, medians and spread, paired differences with a sign
+  test interval, and the protocol's suggested acceptance gates. Two rows come from the libobs
+  profiler summary each app logs at exit: frames on time (frame intervals within 2 % of 16.7 ms)
+  and the 99th percentile of `render_displays`. The GPU 3D figure Windows charges to each app
+  counts queued presents and flips as engine time, so it is reported but is not a measure of work;
+  `nvidia-smi` utilisation and board power are. Neither app's window is in front during a run:
+  Windows 11 then ignores a timer-resolution request unless the process opts out, which Spindle
+  Studio does while an output runs (`ObsEngine::updateFramePacing`) and stock OBS Studio does not.
+  Each Spindle Studio sample records how long `Sleep(1)` took (`sleep1Ms`): 1-2 ms with the 1 ms
+  timer, about 15.6 ms without it.
+- **The GPU load** (`tests/tools/gpuload`) is built by the soak and the comparison. It calibrates
+  its work per frame to a target total 3D use, or takes a fixed amount with `--loops <n>`, so two
+  apps can be compared under the same load. In W3 the comparison also reports the frame rate the load
+  itself reached (it is capped at 60): the more of the GPU an app leaves, the faster the load runs.
+- **Chromium switches.** Every QA launcher passes the switches from
+  `scripts/qa-chromium-switches.ps1`, so the app does not need to start itself again (see
+  [ARCHITECTURE.md](ARCHITECTURE.md#browser-engine-switches)) and its process id stays the one the
+  script started. `s4switches` checks that the app's list and the script's list agree, and that a
+  launch without them starts itself again with them; `s4quiet` shows a local page for 60 s and fails
+  on any connection to another computer or any downloaded browser component.
+- **Checks:** every run hashes OBS Studio's files (not `service.json`), Spindle Studio's own
+  settings and collections, `%ProgramData%\obs-studio-hook` and the owner folders it reads, before
+  and after.

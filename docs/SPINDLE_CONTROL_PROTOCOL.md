@@ -95,7 +95,7 @@ Spindle's own repository. This repository does not change Spindle.
 | `rejected` | Spindle's rules said no. `reason` is a sentence suitable for the UI. |
 | `unavailable` | Not possible right now: no lease, control turned off, Spindle closing, or an action this version does not offer. |
 | `conflict` | `expectedRevision` did not match, or the lease is held by another client. Nothing changed. |
-| `uncertain` | Set by the client, not the server. No reply arrived within 5 s, or the connection dropped with the request in flight. The change may or may not have happened. Repeating the same idempotency key is safe, and so is reading a snapshot. Sending the same intent under a new key is not safe. |
+| `uncertain` | Set by the client, not the server. No reply arrived within 5 s (15 s for `request.add`, whose catalog search can take up to about 10 s), or the connection dropped with the request in flight. The change may or may not have happened. Repeating the same idempotency key is safe, and so is reading a snapshot. Sending the same intent under a new key is not safe. |
 
 Most replies carry the current `snapshot`. The client treats every snapshot
 as the new truth.
@@ -176,7 +176,7 @@ by recent finished items.
 |---|---|---|
 | `session.open` / `session.renew` / `session.close` | `{client, subscribe}` | See Lease. |
 | `queue.snapshot` | — | Always allowed; no lease needed. |
-| `request.add` | `{title, artist, requester, explicit?}` | Spindle's normal admission rules: requests on, explicit policy, no duplicate active song, queue and per-viewer limits. Adds made from Studio are the streamer's own and post nothing to chat. |
+| `request.add` | `{title, artist, requester, explicit?}` | Requests on, explicit policy, no duplicate active song. Adds made from Studio are the streamer's own: like the streamer's own `!sr`, Spindle 0.9.x does not apply the queue, per-viewer or cooldown limits to them, and they post nothing to chat. The control server's rate limit (one add every 2 s, a burst of 4) still applies. |
 | `request.cancel` | `{id}` | Only while `queued` (not yet sent to the player). |
 | `request.remove` | `{id, acknowledgePlayer?}` | For `in_player` items, `acknowledgePlayer: true` is required. The song stays in the player's Play Next; removing it only takes it off Spindle's list. Refused while `placing` or `confirming`. An owner may also refuse it for `uncertain` and `needs_look` items that may be in the player (Spindle does): resolve those instead. Set-aside items (`notSent`) can be removed. |
 | `request.markPlayed` | `{id}` | Only for `in_player`. |
@@ -197,8 +197,14 @@ a request, and it does not change Spindle's queue.
 This interface does not change how Spindle delivers songs: one delivery
 worker, one song at a time, confirmed delivery before a request counts as in
 the player, uncertain adds only ever re-checked read-only, no keystroke
-injection, no `SetForegroundWindow`, and no unsupported queue APIs. Spotify
-stays disabled.
+injection, no `SetForegroundWindow`, and no unsupported queue APIs.
+
+Spotify: Spindle 0.9.x can deliver to Spotify when the streamer chooses it in
+Spindle's Settings. Each item then carries `provider` (`apple_music` or
+`spotify`). Spotify only acknowledges an add; Spindle reports such an item as
+`in_player`, although nothing confirmed it in Spotify's queue. Studio names
+the service on the row and offers the Apple Music re-check only for Apple
+Music requests.
 
 ## Client behaviour in Studio
 

@@ -1,5 +1,69 @@
 # Changes
 
+## 0.4.0: Stage 4 audit corrections and workstation (`develop`, in review)
+
+Every audit finding with its decision, fix, test and remaining risk:
+[docs/STAGE4_FINDINGS.md](docs/STAGE4_FINDINGS.md). Gates, the soak, the comparison with OBS
+Studio and owner steps: [docs/STAGE4_CLOSEOUT.md](docs/STAGE4_CLOSEOUT.md).
+
+- **Audit corrections (F-01 to F-28).** Among them:
+  - the log no longer locks, allocates or flushes on libobs's threads: a fixed ring drained by a
+    low-priority writer, which counts what it has to drop;
+  - closing the window while live finishes the outputs without freezing the UI, and no libobs
+    callback can deadlock against the main thread;
+  - diagnostics and the log strip URL credentials and secret-named values;
+  - the Spindle control pipe is opened at identification level, checks the server's user and
+    session first, and stops retrying when refused; handshake timeout, lease conflicts and the
+    64 KiB frame limit are enforced;
+  - overlay messages survive a page reload, and avatars no longer hold up deletes;
+  - alerts wait until their media is decoded instead of a fixed delay, start on the graphics
+    thread, and never fall back to changing faders;
+  - Twitch requests respect rate limits, at most four EventSub subscriptions are in flight, and
+    replies are capped at 4 MB;
+  - temporary visibility changes from automation overlap correctly and are never saved;
+  - cooldowns are spent only when a run is accepted; rewards back off and read the whole
+    backlog;
+  - recording refuses a full drive; GPU counters run only while Insights is visible;
+  - slow file and media work moved off the UI thread; the chat list no longer lays out its
+    whole history when one line changes (S4-22).
+- **Browser sources make no background requests** (S4-23). The app starts itself with the
+  Chromium switches that turn off the browser engine's component downloads and its calls to
+  Google; see [ARCHITECTURE.md](docs/ARCHITECTURE.md#browser-engine-switches).
+- **Audio buffering floor** (S4-04): 64 ms by default (Settings › Audio), so libobs never runs
+  with no audio buffering, where an alert could slip by one audio frame.
+- **Workstation:**
+  - Studio Mode: a preview scene beside the program, Transition and Cut, staged nested scenes
+    (engine contract 1.13);
+  - global hotkeys, off until turned on, for actions on this computer only (never to go live, arm
+    automation or act on Twitch), with conflict detection;
+  - the Scenes page as a stage manager with scene cards, and relinking of missing media for
+    sources, filters and transitions (contract 1.14);
+  - Chat quick actions (Reply, Delete, Time out, More) with keyboard equivalents and a
+    confirmation for moderation; a pointer hold that keeps the line under the pointer in place;
+  - the Automation Flow editor beside the List view, editing the same rule, with undo, a dry-run
+    trace and an unsaved-changes guard;
+  - the Activity page: filters, search, event details, replay as a local TEST alert, and
+    "Show in Chat";
+  - per-source audio sync offset, mono and balance (contract 1.11);
+  - layouts that fit from 1100×680 to 1440p at 100 %, 125 % and 150 % scale; previews and
+    auditions clipped inside scroll areas.
+- **Full source review.** Fourteen read-only reviewers covered all 272 source files, and two
+  more reviewed the fixes. Their items are in the register: engine selection after a scene change,
+  plain-text labels, hotkeys held during the quit question, a Twitch sign-in during a token
+  renewal, alert file checks with a deadline, and back-off when Spindle has no lease to give.
+- **Behaviour change: global hotkeys.** Studio now refuses Ctrl or Ctrl+Shift with an arrow,
+  Home, End, Page Up, Page Down, Insert, Delete or Backspace as a global hotkey, because text
+  fields everywhere use those keys to move and select by word. An existing binding on one of them
+  stays in the settings but is not registered; Settings › Hotkeys says why, and it can be set
+  again on another key.
+- **Version.** 0.4.0 from a single source in CMake, also in the manifest and the file resources.
+- **QA.** `scripts/run-qa-stage4.ps1` (the Stage 4 steps, alert stress, layout matrix),
+  `run-qa-soak4.ps1` (the on-air soak), `run-qa-bench4.ps1` (the comparison with a self-built stock
+  OBS Studio), `tests/tools/gpuload`, and the licence inventory check
+  (`tests/tools/inventory/license_inventory.py`).
+
+Not a release: no installer, tag or binary is published.
+
 ## 0.3.0: Stage 3 creator ecosystem (`develop`, in review)
 
 Gate-by-gate status, test evidence and owner steps: [docs/STAGE3_CLOSEOUT.md](docs/STAGE3_CLOSEOUT.md).

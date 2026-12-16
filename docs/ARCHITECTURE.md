@@ -1,4 +1,4 @@
-# Spindle Studio architecture (Stage 3)
+# Spindle Studio architecture (Stage 4)
 
 ## Shape
 
@@ -25,7 +25,7 @@ spindle-studio.exe (C++20, Qt 6, Windows)
 ├─ overlay/     LiquidGlassOverlay: private copy of the owner's overlay, typed bridge
 ├─ alerts/      AlertEngine (queue, program playback), AlertPack (header-only media reading)
 ├─ automation/  rules model, AutomationEngine (dry run / armed, audit), RewardsService
-├─ engine/      BroadcastEngine contract 1.9 (typed, versioned)  ◄── the only door to the engine
+├─ engine/      BroadcastEngine contract 1.15 (typed, versioned)  ◄── the only door to the engine
 │   └─ ObsEngine   in-process libobs 33.0.3 adapter: preview, scenes, sources, filters, meters,
 │                  outputs, collection load/save, auditions (ObsAudition), named transitions
 │                  (ObsTransitions), browser events (ObsBrowserEvents), alert stages
@@ -59,7 +59,7 @@ after that; a stream only after a confirmed Go Live.
 `app/src/engine/BroadcastEngine.hpp` and `EngineTypes.hpp` define the boundary between the
 workspace and any engine adapter.
 
-- **Versioned.** Contract 1.9. Minor versions only add.
+- **Versioned.** Contract 1.15. Minor versions only add.
   - 1.1 `registeredTypeIds()`; 1.2 `preservedData()`; 1.3 streaming; 1.4 filters, source
     settings, shared sources and stream scaling; 1.5 `AudioLevels::inputPeakDb`; 1.6 isolated
     auditions (`createAudition`) and the capture counters in `EngineStats`.
@@ -69,6 +69,29 @@ workspace and any engine adapter.
     on auditions. Fire and forget: a page that has not finished loading misses the event.
   - 1.9 alert stages: `AlertStage`, `createPrivateAlertStage`, `bindAlertStage`, media cues and
     playback state, and `sourceOnProgram()`.
+  - 1.10 `AlertStage::ready()`: both clips of a loaded cue are open and their first frames decoded
+    (and, on the program, both layers deactivated since the last alert), so the caller waits for
+    readiness, with a time limit, instead of a fixed delay.
+  - 1.11 per-source audio: `setSyncOffsetMs` (−950 to 20 000 ms), `setForceMono`, `setBalance`
+    (stereo input only), reported in `AudioChannelInfo`; libobs saves them with the collection.
+  - 1.12 `sourceTypeChoices(typeId, key)`: the value/label choices a loaded source type offers for
+    a list setting, read from the type's own properties. The Tonearm panel builds its preset and
+    layout buttons from it, so it follows the installed Tonearm instead of a copy of its lists.
+  - 1.13 Studio Mode: a preview scene beside the program (`setPreviewScene`), `transitionToProgram`
+    (the preview scene's transition, or a cut), `createStudioPreview` (an editable display of the
+    preview scene; the program display turns read-only) and `editSceneUuid` (the scene the editing
+    panels follow).
+  - 1.14 missing media owners: `MissingAsset::owner`, `sourceUuid` and `filterName` name the
+    source, filter or transition that refers to a missing file; `relinkMissingFile` and
+    `rescanMissingAssets`. Scans run on the main thread after a graphics-thread fence, so they read
+    the settings a deferred source update has already applied (S4-07).
+  - 1.15 `holdSavedVisibility`: while automation shows or hides an item for a while, a collection
+    save writes the state it will return to, not the temporary one (F-11). Added later in 1.15,
+    before any release: `SceneItemInfo::selected` (libobs's own selection flag, which draws the
+    outline; cleared when a scene leaves Program or Preview, ENG-1); the
+    `programTransitionFinished()` signal (a timed transition has ended, so tallies and "edits are
+    live" notes can update, UIC-8); and an optional `onClosed` callback on
+    `openSourcePropertiesByUuid`, called when the properties dialog closes (UIB-2).
 - **Typed.** Plain value types; the UI never sees `obs_*` pointers. Sources, scenes and items are
   addressed by UUID and item id.
 - **Thread rule.** Every method is called on the Qt main thread and every signal is emitted on it.
@@ -264,6 +287,11 @@ failure.
   atomic collection saves.
 - **Every creator model is bounded** (above), and the creator soak checks the bounds under load
   ([Stage 3 closeout](STAGE3_CLOSEOUT.md#creator-soak)).
+- **Frame pacing does not depend on the window.** libobs paces its video thread with `Sleep` on a
+  1 ms timer. Windows 11 ignores that timer request while none of the process's windows is visible,
+  so a minimized or covered studio would sleep in 15.6 ms steps. While a recording or stream is
+  starting, running or stopping, the engine opts the process out of that throttling
+  (`ObsEngine::updateFramePacing`); with nothing going out, Windows decides again.
 
 ## Overload diagnostics
 
@@ -337,6 +365,41 @@ without running its code.
   `^[a-z][a-z0-9-]{0,31}$`; obs-browser re-serialises the payload, so it can only arrive as data.
 - **win-capture** is loaded only when its graphics-hook installer is a guaranteed no-op, and never
   when elevated. Spindle Studio does not bypass anti-cheat or protected capture.
+
+### Browser engine switches
+
+obs-browser runs Chromium (CEF 150, Chrome runtime). Left alone, its profile services download
+about 100 MB of components into the browser profile on the first launch (Widevine, certificate
+revocation lists, Optimization Guide models and others) and contact Google every session (network
+time, Optimization Guide, AI-mode eligibility, the Google account list). CEF reads its switches
+only from the host process's own command line, and obs-browser has no setting for them, so
+`core/ChromiumSwitches` makes sure the command line carries:
+
+```
+--disable-background-networking
+--disable-component-update
+--disable-features=NetworkTimeServiceQuerying,AimServerEligibilityEnabled,AimServerRequestOnStartupEnabled,OptimizationHints,OptimizationTargetPrediction
+--gaia-url=http://gaia.localhost:9/
+```
+
+The last one points the account list at a port Chromium refuses to use, so that request fails
+inside the process, with no DNS lookup and no socket. obs-browser merges its own
+`--disable-features` list with this one.
+
+- **Start.** The first thing `main()` does is check its own command line. When a switch is
+  missing, it starts the same exe again with the original arguments (quoted again by the rules
+  `CommandLineToArgvW` reads them by) plus the missing switches, the same standard handles and
+  window state, and an environment variable naming its own process id; then it exits with 0
+  before Qt or libobs start. The copy reads and clears that variable, so it never starts a third
+  process, and logs how it got its switches. Under a debugger the switches are left missing (the
+  debugger would lose the process) and the log says so.
+- **Opting out.** `SPINDLE_STUDIO_CHROMIUM_BACKGROUND_NETWORKING=1` keeps Chromium's defaults.
+- **Cost.** Browser sources cannot play DRM-protected media (no Widevine). Chromium keeps the
+  certificate and safety lists built into this version instead of downloading newer ones. Google
+  account features in a browser source are off (obs-browser already turns sign-in off).
+  Windows' own proxy auto-detection (`wpad` lookups on the local network) is not affected.
+- **Checked by** `s4switches` (state, lists, a launch without the switches) and `s4quiet` (a local
+  page for 60 s: no connection to another computer, no component downloaded).
 
 ## Safety boundaries in Stage 3
 
