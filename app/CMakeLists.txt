@@ -24,16 +24,21 @@ if(NOT TARGET OBS::properties-view)
   add_subdirectory("${CMAKE_SOURCE_DIR}/shared/properties-view" "${CMAKE_BINARY_DIR}/shared/properties-view")
 endif()
 
+# The commit is stamped at every build (GitStamp.hpp), not at configure time:
+# a configure-time hash went stale after later commits (QAL-7).
+set(SPINDLE_GIT_STAMP "${CMAKE_CURRENT_BINARY_DIR}/generated/GitStamp.hpp")
 execute_process(
-  COMMAND git rev-parse --short HEAD
-  WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-  OUTPUT_VARIABLE SPINDLE_STUDIO_GIT_HASH
-  OUTPUT_STRIP_TRAILING_WHITESPACE
-  ERROR_QUIET
+  COMMAND "${CMAKE_COMMAND}" "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}" "-DOUT=${SPINDLE_GIT_STAMP}" -P
+          "${CMAKE_CURRENT_SOURCE_DIR}/cmake/GitStamp.cmake"
 )
-if(NOT SPINDLE_STUDIO_GIT_HASH)
-  set(SPINDLE_STUDIO_GIT_HASH "unknown")
-endif()
+add_custom_target(
+  spindle-git-stamp
+  COMMAND "${CMAKE_COMMAND}" "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}" "-DOUT=${SPINDLE_GIT_STAMP}" -P
+          "${CMAKE_CURRENT_SOURCE_DIR}/cmake/GitStamp.cmake"
+  BYPRODUCTS "${SPINDLE_GIT_STAMP}"
+  COMMENT "Stamping the git commit"
+  VERBATIM
+)
 
 execute_process(
   COMMAND git rev-parse HEAD
@@ -55,6 +60,7 @@ file(GLOB_RECURSE spindle_sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}
 
 add_executable(spindle-studio WIN32)
 add_executable(Spindle::studio ALIAS spindle-studio)
+add_dependencies(spindle-studio spindle-git-stamp)
 
 target_sources(
   spindle-studio
