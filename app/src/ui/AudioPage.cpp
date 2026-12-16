@@ -747,7 +747,10 @@ void AudioPage::syncTrackStates()
 		const QVector<QPushButton *> boxes = m_trackBoxes.value(c.sourceUuid);
 		for (int t = 0; t < boxes.size(); ++t) {
 			const QSignalBlocker block(boxes[t]);
-			boxes[t]->setChecked(c.mixers & (1u << t));
+			const bool on = c.mixers & (1u << t);
+			boxes[t]->setChecked(on);
+			// The toggled handler that sets the text is blocked here (UIC-4).
+			boxes[t]->setText(on ? QStringLiteral("On") : QStringLiteral("—"));
 		}
 	}
 }

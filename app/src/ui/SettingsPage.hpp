@@ -46,7 +46,9 @@ public:
 	// tracks 1–3, NVENC H.264 stream scaled to 1080p. Explicit action only.
 	// askFirst=false is for QA only (the same code path without the modal).
 	bool applyStudioPreset(QString *error, bool askFirst = true);
-	void loadFromProfile();
+	// keepPending: sections with unsaved edits keep them (a profile write
+	// from another page, UIC-7); otherwise every field is reloaded.
+	void loadFromProfile(bool keepPending = false);
 	void showSection(const QString &id);
 	QStringList sectionIds() const { return m_sectionIds; }
 	// The Twitch account panel (owned by the page once added).

@@ -7,7 +7,11 @@
 #include <QDialog>
 #include <QElapsedTimer>
 #include <QFrame>
+#include <QCheckBox>
+#include <QHash>
+#include <QLabel>
 #include <QPointer>
+#include <QStringList>
 #include <QTimer>
 
 #include <memory>
@@ -129,6 +133,9 @@ private:
 	QLabel *m_queueCounts = nullptr;
 	QListWidget *m_pendingList = nullptr;
 	QListWidget *m_historyList = nullptr;
+	// What the Recent list last showed: it is rebuilt only when that changes,
+	// not on every 200 ms progress tick (UIA-7).
+	QString m_historySignature;
 	QPushButton *m_replay = nullptr;
 	// stream card
 	QLabel *m_streamText = nullptr;
@@ -149,6 +156,14 @@ private:
 	QTabWidget *m_inspector = nullptr;
 	// kinds card
 	QVBoxLayout *m_kindRows = nullptr;
+	// One row per alert kind, updated in place while the kinds stay the same:
+	// a row is never deleted inside its own checkbox's signal (UIA-2).
+	struct KindRow {
+		QPointer<QCheckBox> box;
+		QPointer<QLabel> info;
+	};
+	QStringList m_kindKeys;
+	QHash<QString, KindRow> m_kindWidgets;
 	// placement card
 	QButtonGroup *m_anchorGroup = nullptr;
 	QSlider *m_scale = nullptr;

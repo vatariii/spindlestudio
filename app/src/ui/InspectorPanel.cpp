@@ -282,6 +282,7 @@ InspectorPanel::InspectorPanel(Studio *studio, QWidget *parent) : QFrame(parent)
 			reload();
 	};
 	connect(engine, &BroadcastEngine::currentSceneChanged, this, details);
+	connect(engine, &BroadcastEngine::programTransitionFinished, this, details);
 	connect(engine, &BroadcastEngine::scenesChanged, this, details);
 	connect(engine, &BroadcastEngine::transitionsChanged, this, details);
 	connect(engine, &BroadcastEngine::collectionLoaded, this, details);

@@ -11,6 +11,7 @@
 
 #include <QPointer>
 #include <QString>
+#include <QTimer>
 #include <QWidget>
 
 class QComboBox;
@@ -45,6 +46,9 @@ public:
 	// Shows only this viewer's messages, with a chip that clears it ("" clears).
 	void showViewer(const QString &login, const QString &displayName);
 	QString viewerFilter() const;
+
+	// A reply target is set (the reply bar shows). For QA.
+	bool replying() const { return !m_replyTo.isEmpty(); }
 
 signals:
 	void openConnectionsRequested();
@@ -81,6 +85,9 @@ private:
 	QPushButton *m_send;
 	QLabel *m_status;
 	bool m_sending = false;
+	// One countdown tick during a send cooldown, however often the composer
+	// is refreshed (UIB-4).
+	QTimer *m_cooldownTick = nullptr;
 };
 
 } // namespace spindle::ui

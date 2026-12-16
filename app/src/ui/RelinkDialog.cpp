@@ -27,6 +27,8 @@
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
+#include <Windows.h>
+
 #include <algorithm>
 
 namespace spindle::ui {
@@ -125,13 +127,33 @@ QString ownerText(const MissingAsset &m)
 	return QStringLiteral("“%1”").arg(m.sourceName);
 }
 
+// A missing file's old folder, or the nearest of its parents that still
+// exists. Runs on the UI thread, so a path on another machine (UNC or a
+// mapped network drive) is never probed: an unreachable host would block
+// for the network timeout (UIB-3).
 QString nearestExistingFolder(const QString &path)
 {
-	QDir d = QFileInfo(path).absoluteDir();
-	for (int i = 0; i < 16 && !d.exists(); ++i)
-		if (!d.cdUp())
+	const QString clean = QDir::cleanPath(QDir::fromNativeSeparators(path));
+	if (clean.startsWith(QStringLiteral("//")))
+		return QDir::homePath();
+	if (clean.size() >= 2 && clean.at(1) == QLatin1Char(':')) {
+		const std::wstring root = (clean.left(2) + QStringLiteral("\\")).toStdWString();
+		const UINT type = GetDriveTypeW(root.c_str());
+		if (type == DRIVE_REMOTE || type == DRIVE_NO_ROOT_DIR || type == DRIVE_UNKNOWN)
+			return QDir::homePath();
+	}
+	// Walk up by string: QDir::cdUp() refuses to move to a parent that does
+	// not exist, so it never climbed more than one level.
+	QString dir = QFileInfo(clean).path();
+	for (int i = 0; i < 32 && !dir.isEmpty(); ++i) {
+		if (QFileInfo(dir).isDir())
+			return dir;
+		const QString up = QFileInfo(dir).path();
+		if (up == dir)
 			break;
-	return d.exists() ? d.absolutePath() : QDir::homePath();
+		dir = up;
+	}
+	return QDir::homePath();
 }
 
 } // namespace

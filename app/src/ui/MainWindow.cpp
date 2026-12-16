@@ -238,7 +238,12 @@ MainWindow::MainWindow(Studio *studio, QWidget *parent) : QMainWindow(parent), m
 	auto *prefs = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_Comma), this);
 	connect(prefs, &QShortcut::activated, this, [this]() { showPage(QStringLiteral("settings")); });
 	auto *rec = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_R), this);
-	connect(rec, &QShortcut::activated, this, [this]() { m_output->toggleRecording(); });
+	connect(rec, &QShortcut::activated, this, [this]() {
+		// The window stays enabled while the outputs end for a quit; a new
+		// recording must not start then (UIC-1).
+		if (!m_quitting)
+			m_output->toggleRecording();
+	});
 	auto *nav = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_B), this);
 	connect(nav, &QShortcut::activated, this, [this]() { m_sidebar->setExpanded(!m_sidebar->expanded()); });
 
@@ -419,6 +424,10 @@ void MainWindow::closeEvent(QCloseEvent *event)
 	const bool streaming = phase != StreamPhase::Idle && phase != StreamPhase::Failed;
 	const OutputPhase rp = m_studio->engine()->recordingStatus().phase;
 	const bool recording = rp != OutputPhase::Inactive && rp != OutputPhase::Failed;
+	// Global hotkeys are held while the question is open, so none can start
+	// an output the answer below does not know about (UIC-1).
+	if (streaming || recording)
+		m_hotkeys->setHeld(true);
 	if ((streaming || recording) &&
 	    !confirm(this,
 		     streaming ? QStringLiteral("Stream in progress") : QStringLiteral("Recording in progress"),
@@ -429,6 +438,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
 				 : QStringLiteral("Quitting stops the recording and finishes the file first. Quit Spindle "
 						  "Studio?"),
 		     streaming ? QStringLiteral("End stream and quit") : QStringLiteral("Stop recording and quit"))) {
+		m_hotkeys->setHeld(false);
 		event->ignore();
 		return;
 	}

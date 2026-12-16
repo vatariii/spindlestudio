@@ -203,7 +203,10 @@ void FilterChainWidget::refresh()
 		item->setData(Qt::UserRole + 1, f.configurable);
 		item->setToolTip(purpose(f.typeId));
 		Qt::ItemFlags flags = Qt::ItemIsSelectable | Qt::ItemIsEnabled;
-		if (f.configurable)
+		// Any filter of a type this build provides can be bypassed, with or
+		// without properties (Invert Polarity has none); a filter of an
+		// unavailable type is kept exactly as it was (UIC-2).
+		if (!f.typeName.isEmpty())
 			flags |= Qt::ItemIsUserCheckable;
 		item->setFlags(flags);
 		item->setCheckState(f.enabled ? Qt::Checked : Qt::Unchecked);

@@ -764,6 +764,7 @@ void ObsEngine::shutdown()
 			obs_transition_set(t.source, nullptr);
 	for (uint32_t ch = 0; ch < MAX_CHANNELS; ch++)
 		obs_set_output_source(ch, nullptr);
+	m_transitionStopSignal.Disconnect();
 	m_transition = nullptr;
 	m_transitions.clear();
 	m_opaqueTransitions.clear();
@@ -797,6 +798,7 @@ void ObsEngine::shutdown()
 		},
 		&leftovers);
 
+	m_transitionStopSignal.Disconnect();
 	m_transition = nullptr;
 
 	if (m_cpuInfo) {
@@ -1196,12 +1198,18 @@ bool ObsEngine::setCurrentScene(const QString &uuid)
 		// (an empty collection gaining one) becomes the preview too.
 		if (!m_previewScene) {
 			setPreviewSource(target);
+			clearSelectionFlags(target);
 			m_selectedItem = 0;
 			emit previewSceneChanged(uuid);
 			emit editSceneChanged(uuid);
 			emit selectionChanged(uuid, 0);
 		}
 	} else {
+		// The outline is drawn from libobs' per-item flag: clear it in the
+		// scene leaving the editor and in the one arriving, so nothing stays
+		// outlined while the panels show no selection (ENG-1).
+		clearSelectionFlags(cur);
+		clearSelectionFlags(target);
 		m_selectedItem = 0;
 		emit editSceneChanged(uuid);
 		emit selectionChanged(uuid, 0);
@@ -1427,6 +1435,7 @@ QVector<SceneItemInfo> ObsEngine::sceneItems(const QString &sceneUuid) const
 		info.hasAudio = flags & OBS_SOURCE_AUDIO;
 		info.visible = obs_sceneitem_visible(item);
 		info.locked = obs_sceneitem_locked(item);
+		info.selected = obs_sceneitem_selected(item);
 		info.isGroup = obs_sceneitem_is_group(item);
 		info.isScene = obs_source_is_scene(source) && !info.isGroup;
 		// From the last fenced scan, never a live plugin query (see
@@ -1735,6 +1744,21 @@ void ObsEngine::selectItem(const QString &sceneUuid, int64_t itemId)
 		m_selectedItem = itemId;
 		emit selectionChanged(sceneUuid, itemId);
 	}
+}
+
+void ObsEngine::clearSelectionFlags(obs_source_t *sceneSource)
+{
+	obs_scene_t *scene = sceneSource ? obs_scene_from_source(sceneSource) : nullptr;
+	if (!scene)
+		return;
+	obs_scene_enum_items(
+		scene,
+		[](obs_scene_t *, obs_sceneitem_t *item, void *) {
+			if (obs_sceneitem_selected(item))
+				obs_sceneitem_select(item, false);
+			return true;
+		},
+		nullptr);
 }
 
 void ObsEngine::notifySelectionFromPreview(const QString &sceneUuid, int64_t itemId)

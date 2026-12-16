@@ -1188,7 +1188,26 @@ void MusicPage::runAction(const music::ControlItem &r, const QString &action)
 			     QStringLiteral("Remove from list")))
 			return;
 		payload[QStringLiteral("acknowledgePlayer")] = true;
+	} else if (action == QLatin1String("request.markPlayed")) {
+		// Each of these takes the request off Spindle's list for good, so it
+		// is confirmed first, as the page header promises (UIB-6).
+		if (!confirm(this, QStringLiteral("Mark as played?"),
+			     QStringLiteral("“%1”%2 is taken off Spindle's list as played. This cannot be undone; the "
+					    "player is not changed.")
+				     .arg(song, r.requester.isEmpty() ? QString() : QStringLiteral(", requested by ") + r.requester),
+			     QStringLiteral("Mark played")))
+			return;
 	} else if (action.startsWith(QLatin1String("resolve."))) {
+		const bool delivered = action == QLatin1String("resolve.delivered");
+		if (!confirm(this, delivered ? QStringLiteral("It is in the player?") : QStringLiteral("It is not in the player?"),
+			     (delivered ? QStringLiteral("You found “%1” in the player's Play Next. Spindle records it as "
+							 "delivered and takes it off its list.")
+					: QStringLiteral("You checked and “%1” is not in the player. Spindle records that and "
+							 "takes it off its list; it does not add the song again, so the viewer "
+							 "would have to request it again."))
+				     .arg(song),
+			     delivered ? QStringLiteral("It is in the player") : QStringLiteral("It is not in the player")))
+			return;
 		sendAction = QStringLiteral("request.resolve");
 		payload[QStringLiteral("outcome")] = action.mid(8);
 	}

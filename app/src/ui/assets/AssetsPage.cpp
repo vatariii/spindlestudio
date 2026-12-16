@@ -18,6 +18,8 @@
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QPointer>
+#include <QThread>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QHideEvent>
@@ -1387,22 +1389,41 @@ void AssetsPage::offerFolderRelink(const QString &oldPath, const QString &newPat
 	if (!oldRoot.contains(QLatin1Char('/')) || !newRoot.contains(QLatin1Char('/')))
 		return; // never map a whole drive
 	const QString prefix = AssetLibrary::normalizedKey(oldRoot) + QLatin1Char('/');
-	int fixable = 0;
+	QStringList targets;
 	for (const Asset &x : m_library->assets())
-		if (x.missing && AssetLibrary::normalizedKey(x.path).startsWith(prefix) &&
-		    QFileInfo(newRoot + x.path.mid(oldRoot.size())).isFile())
-			++fixable;
-	if (fixable == 0)
+		if (x.missing && AssetLibrary::normalizedKey(x.path).startsWith(prefix))
+			targets.append(newRoot + x.path.mid(oldRoot.size()));
+	if (targets.isEmpty())
 		return;
-	if (!confirm(this, QStringLiteral("Relink the other files too?"),
-		     QStringLiteral("%1 other missing file(s) from “%2” were found at the same place in “%3”. Relink "
-				    "them too? Nothing on disk changes.")
-			     .arg(QLocale().toString(fixable), QDir::toNativeSeparators(oldRoot),
-				  QDir::toNativeSeparators(newRoot)),
-		     QStringLiteral("Relink %1 more").arg(QLocale().toString(fixable)), false))
-		return;
-	const RelinkReport r = m_library->relinkFolder(oldRoot, newRoot);
-	notify(QStringLiteral("info"), QStringLiteral("Relinked %1 more file(s).").arg(r.relinked));
+	// Up to the library's 5000 files, possibly on a slow or network disk:
+	// checked off the UI thread, and the offer is made when that is done
+	// (UIA-5).
+	const QPointer<AssetsPage> self(this);
+	QThread *probe = QThread::create([self, targets, oldRoot, newRoot]() {
+		int fixable = 0;
+		for (const QString &t : targets)
+			if (QFileInfo(t).isFile())
+				++fixable;
+		QMetaObject::invokeMethod(
+			qApp,
+			[self, fixable, oldRoot, newRoot]() {
+				if (!self || fixable == 0)
+					return;
+				if (!confirm(self, QStringLiteral("Relink the other files too?"),
+					     QStringLiteral("%1 other missing file(s) from “%2” were found at the same place in "
+							    "“%3”. Relink them too? Nothing on disk changes.")
+						     .arg(QLocale().toString(fixable), QDir::toNativeSeparators(oldRoot),
+							  QDir::toNativeSeparators(newRoot)),
+					     QStringLiteral("Relink %1 more").arg(QLocale().toString(fixable)), false) ||
+				    !self)
+					return;
+				const RelinkReport r = self->m_library->relinkFolder(oldRoot, newRoot);
+				self->notify(QStringLiteral("info"), QStringLiteral("Relinked %1 more file(s).").arg(r.relinked));
+			},
+			Qt::QueuedConnection);
+	});
+	connect(probe, &QThread::finished, probe, &QObject::deleteLater);
+	probe->start(QThread::LowPriority);
 }
 
 void AssetsPage::relinkCurrentFolder()

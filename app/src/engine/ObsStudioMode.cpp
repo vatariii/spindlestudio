@@ -59,8 +59,11 @@ void ObsEngine::setStudioMode(bool on)
 	} else {
 		// Leaving Studio Mode never changes Program (as OBS Studio): the
 		// editing panels return to the program scene.
-		if (m_previewScene.Get() != program.Get())
+		if (m_previewScene.Get() != program.Get()) {
+			clearSelectionFlags(m_previewScene);
+			clearSelectionFlags(program);
 			m_selectedItem = 0;
+		}
 		setPreviewSource(nullptr);
 		m_studioMode = false;
 	}
@@ -88,6 +91,8 @@ bool ObsEngine::setPreviewScene(const QString &uuid)
 		return false;
 	if (target.Get() == m_previewScene.Get())
 		return true;
+	clearSelectionFlags(m_previewScene);
+	clearSelectionFlags(target);
 	setPreviewSource(target);
 	m_selectedItem = 0;
 	emit previewSceneChanged(uuid);
@@ -106,6 +111,7 @@ void ObsEngine::ensurePreviewSceneValid()
 	// The preview scene was deleted: Preview follows Program.
 	OBSSource program = OBSGetStrongRef(m_currentScene);
 	setPreviewSource(program);
+	clearSelectionFlags(program);
 	m_selectedItem = 0;
 	const QString uuid = previewSceneUuid();
 	emit previewSceneChanged(uuid);

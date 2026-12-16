@@ -94,12 +94,12 @@ bool ObsEngine::updateSourceSettings(const QString &sourceUuid, const QString &s
 	return true;
 }
 
-bool ObsEngine::openSourcePropertiesByUuid(QWidget *parent, const QString &sourceUuid)
+bool ObsEngine::openSourcePropertiesByUuid(QWidget *parent, const QString &sourceUuid, std::function<void()> onClosed)
 {
 	OBSSource source = sourceByUuid(sourceUuid);
 	if (!source || !obs_source_configurable(source))
 		return false;
-	openSourceProperties(parent, source);
+	openSourceProperties(parent, source, std::move(onClosed));
 	return true;
 }
 

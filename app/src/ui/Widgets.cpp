@@ -13,6 +13,10 @@
 #include <QFontMetrics>
 #include <QHelpEvent>
 #include <QToolTip>
+#include <QAbstractItemView>
+#include <QCoreApplication>
+#include <QTabBar>
+#include <QTextDocument>
 #include <QDialogButtonBox>
 #include <QHBoxLayout>
 #include <QLineEdit>
@@ -73,9 +77,66 @@ void ColumnScrollArea::applyGap(bool barShown)
 	l->setContentsMargins(m);
 }
 
+QString plainToolTip(const QString &text)
+{
+	if (!Qt::mightBeRichText(text))
+		return text;
+	// Escaped, so the markup is shown as text and never parsed (no images,
+	// no links, no file:// or UNC loads).
+	QString escaped = text.toHtmlEscaped();
+	escaped.replace(QLatin1Char('\n'), QStringLiteral("<br>"));
+	return QStringLiteral("<qt>") + escaped + QStringLiteral("</qt>");
+}
+
+namespace {
+
+// Spindle Studio never shows rich text: labels and tooltips carry text from
+// outside (media sessions, chat, redemptions, Spindle, imported collections),
+// and Qt would otherwise parse anything that looks like HTML, including
+// <img src="file://host/..."> (UIA-1, UIA-3, UIB-1).
+class PlainTextGuard final : public QObject {
+public:
+	using QObject::QObject;
+
+protected:
+	bool eventFilter(QObject *watched, QEvent *event) override
+	{
+		const QEvent::Type t = event->type();
+		if (t == QEvent::Polish) {
+			if (auto *l = qobject_cast<QLabel *>(watched); l && l->textFormat() == Qt::AutoText)
+				l->setTextFormat(Qt::PlainText);
+			return false;
+		}
+		if (t != QEvent::ToolTip || !watched->isWidgetType())
+			return false;
+		auto *w = static_cast<QWidget *>(watched);
+		auto *help = static_cast<QHelpEvent *>(event);
+		QString tip;
+		if (auto *view = qobject_cast<QAbstractItemView *>(w->parentWidget()); view && view->viewport() == w)
+			tip = view->indexAt(help->pos()).data(Qt::ToolTipRole).toString();
+		else if (auto *tabs = qobject_cast<QTabBar *>(w))
+			tip = tabs->tabToolTip(tabs->tabAt(help->pos()));
+		else
+			tip = w->toolTip();
+		if (!Qt::mightBeRichText(tip))
+			return false; // Qt shows it as plain text
+		QToolTip::showText(help->globalPos(), plainToolTip(tip), w);
+		return true;
+	}
+};
+
+} // namespace
+
+void installPlainTextGuard(QCoreApplication *app)
+{
+	app->installEventFilter(new PlainTextGuard(app));
+}
+
 QLabel *label(const QString &text, const char *objectName, QWidget *parent)
 {
-	auto *l = new QLabel(text, parent);
+	auto *l = new QLabel(parent);
+	l->setTextFormat(Qt::PlainText);
+	l->setText(text);
 	if (objectName)
 		l->setObjectName(QLatin1String(objectName));
 	return l;
@@ -83,7 +144,9 @@ QLabel *label(const QString &text, const char *objectName, QWidget *parent)
 
 QLabel *chip(const QString &text, const QString &tone, QWidget *parent)
 {
-	auto *l = new QLabel(text, parent);
+	auto *l = new QLabel(parent);
+	l->setTextFormat(Qt::PlainText);
+	l->setText(text);
 	l->setProperty("chip", true);
 	l->setProperty("tone", tone);
 	l->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
@@ -123,6 +186,7 @@ class ElidedLabel final : public QLabel {
 public:
 	ElidedLabel(const QString &text, QWidget *parent) : QLabel(parent), m_full(text)
 	{
+		setTextFormat(Qt::PlainText);
 		setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
 		setMinimumWidth(24);
 		refresh();
@@ -162,7 +226,7 @@ protected:
 			e->ignore();
 			return true;
 		}
-		QToolTip::showText(static_cast<QHelpEvent *>(e)->globalPos(), tip, this);
+		QToolTip::showText(static_cast<QHelpEvent *>(e)->globalPos(), plainToolTip(tip), this);
 		return true;
 	}
 

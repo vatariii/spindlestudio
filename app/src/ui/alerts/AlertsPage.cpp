@@ -1189,7 +1189,10 @@ void AlertsPage::refresh()
 		const QSignalBlocker b1(m_volume), b2(m_hold), b3(m_monitor);
 		m_volume->setValue(m_engine->masterVolume());
 		m_volumeValue->setText(QStringLiteral("%1 %").arg(m_engine->masterVolume()));
-		m_hold->setValue(m_engine->holdSeconds());
+		// A field still being edited (it commits on editingFinished) is not
+		// overwritten by a background refresh (UIA-6).
+		if (!m_hold->hasFocus())
+			m_hold->setValue(m_engine->holdSeconds());
 		m_monitor->setChecked(m_engine->monitorProgramSound());
 	}
 
@@ -1231,11 +1234,52 @@ void AlertsPage::refresh()
 
 void AlertsPage::refreshKinds()
 {
+	const QVector<KindRule> rules = m_engine->rules();
+	auto clipText = [this](const KindRule &r) {
+		QString clip;
+		if (!r.video.isEmpty()) {
+			const alerts::MediaInfo info = m_engine->media(r.video);
+			clip = info.ok         ? (info.seconds > 0 ? seconds(info.seconds) : QStringLiteral("clip"))
+			       : info.checking ? QStringLiteral("checking…")
+					       : QStringLiteral("missing");
+			if (r.minAmount > 0)
+				clip += QStringLiteral(" · from %1").arg(QLocale().toString(r.minAmount));
+		} else {
+			clip = r.key == QLatin1String("resub") ? QStringLiteral("sub clip") : QStringLiteral("no clip");
+		}
+		return clip;
+	};
+	QStringList keys;
+	for (const KindRule &r : rules)
+		keys.append(r.key);
+
+	// The same kinds: update the rows in place, so focus stays where it is and
+	// a checkbox is never deleted while it is still emitting toggled (UIA-2).
+	if (keys == m_kindKeys) {
+		for (const KindRule &r : rules) {
+			const KindRow row = m_kindWidgets.value(r.key);
+			if (row.box && row.box->isChecked() != r.enabled) {
+				const QSignalBlocker block(row.box);
+				row.box->setChecked(r.enabled);
+			}
+			if (row.info) {
+				row.info->setText(clipText(r));
+				row.info->setToolTip(r.video.isEmpty() ? QString() : shortName(r.video));
+			}
+		}
+		return;
+	}
+
 	while (QLayoutItem *it = m_kindRows->takeAt(0)) {
-		delete it->widget();
+		if (QWidget *w = it->widget()) {
+			w->hide();
+			w->deleteLater();
+		}
 		delete it;
 	}
-	for (const KindRule &r : m_engine->rules()) {
+	m_kindKeys = keys;
+	m_kindWidgets.clear();
+	for (const KindRule &r : rules) {
 		auto *row = new QWidget;
 		auto *h = new QHBoxLayout(row);
 		h->setContentsMargins(0, 2, 0, 2);
@@ -1251,18 +1295,7 @@ void AlertsPage::refreshKinds()
 			m_engine->setRule(rule);
 		});
 		h->addWidget(box);
-		QString clip;
-		if (!r.video.isEmpty()) {
-			const alerts::MediaInfo info = m_engine->media(r.video);
-			clip = info.ok         ? (info.seconds > 0 ? seconds(info.seconds) : QStringLiteral("clip"))
-			       : info.checking ? QStringLiteral("checking…")
-					       : QStringLiteral("missing");
-			if (r.minAmount > 0)
-				clip += QStringLiteral(" · from %1").arg(QLocale().toString(r.minAmount));
-		} else {
-			clip = r.key == QLatin1String("resub") ? QStringLiteral("sub clip") : QStringLiteral("no clip");
-		}
-		auto *info = label(clip, "Hint", row);
+		auto *info = label(clipText(r), "Hint", row);
 		info->setToolTip(r.video.isEmpty() ? QString() : shortName(r.video));
 		h->addWidget(info, 1);
 		auto *edit = button(QStringLiteral("Edit…"), QStringLiteral("ghost"), row);
@@ -1270,6 +1303,7 @@ void AlertsPage::refreshKinds()
 		connect(edit, &QPushButton::clicked, this, [this, key]() { openKindEditor(key); });
 		h->addWidget(edit);
 		m_kindRows->addWidget(row);
+		m_kindWidgets.insert(key, KindRow{box, info});
 	}
 }
 
@@ -1286,7 +1320,8 @@ void AlertsPage::refreshPlacement()
 	m_marginValue->setText(QStringLiteral("%1 %").arg(l.marginPct));
 	m_captionOn->setChecked(l.caption);
 	m_font->setCurrentFont(QFont(l.font));
-	m_fontSize->setValue(l.fontSize);
+	if (!m_fontSize->hasFocus()) // committed on editingFinished (UIA-6)
+		m_fontSize->setValue(l.fontSize);
 	setColorButton(m_color, l.color);
 	setColorButton(m_outline, l.outline);
 	m_captionOffset->setValue(l.captionOffsetPct);
@@ -1327,23 +1362,46 @@ void AlertsPage::refreshQueue()
 		counts += QStringLiteral(" · %1 follows merged").arg(m_engine->mergedCount());
 	m_queueCounts->setText(counts);
 
-	m_pendingList->clear();
+	// The waiting list keeps its rows (and scroll position) while only the
+	// waiting times move; it is rebuilt when the queue itself changes (UIA-7).
 	const QDateTime now = QDateTime::currentDateTimeUtc();
-	for (const AlertItem &p : pending) {
-		const qint64 age = p.received.secsTo(now);
-		auto *it = new QListWidgetItem(QStringLiteral("%1   ·  waiting %2 s").arg(itemTitle(p)).arg(age), m_pendingList);
+	const bool sameRows = !pending.isEmpty() && m_pendingList->count() == pending.size() &&
+			      m_pendingList->item(0)->flags() != Qt::NoItemFlags;
+	if (!sameRows) {
+		const int scroll = m_pendingList->verticalScrollBar()->value();
+		m_pendingList->clear();
+		for (int i = 0; i < pending.size(); ++i)
+			new QListWidgetItem(m_pendingList);
+		if (pending.isEmpty()) {
+			auto *it = new QListWidgetItem(QStringLiteral("No alerts waiting"), m_pendingList);
+			it->setForeground(theme::text2);
+			it->setFlags(Qt::NoItemFlags);
+		}
+		m_pendingList->verticalScrollBar()->setValue(scroll);
+	}
+	for (int i = 0; i < pending.size(); ++i) {
+		const AlertItem &p = pending.at(i);
+		QListWidgetItem *it = m_pendingList->item(i);
+		it->setText(QStringLiteral("%1   ·  waiting %2 s").arg(itemTitle(p)).arg(p.received.secsTo(now)));
 		it->setToolTip(QStringLiteral("Waiting since %1").arg(p.received.toLocalTime().toString(QStringLiteral("HH:mm:ss"))));
 	}
-	if (pending.isEmpty()) {
-		auto *it = new QListWidgetItem(QStringLiteral("No alerts waiting"), m_pendingList);
-		it->setForeground(theme::text2);
-		it->setFlags(Qt::NoItemFlags);
-	}
 
+	const QVector<AlertItem> history = m_engine->history();
+	QString signature;
+	for (const AlertItem &h : history)
+		signature += QStringLiteral("%1:%2:%3;").arg(h.id).arg(int(h.status)).arg(h.note.size());
+	if (signature == m_historySignature && m_historyList->count() > 0) {
+		m_replay->setEnabled(m_historyList->currentItem() != nullptr &&
+				     m_historyList->currentItem()->data(Qt::UserRole).toULongLong() != 0);
+		m_stop->setEnabled(m_auditionPlaying || m_auditionPending);
+		return;
+	}
+	m_historySignature = signature;
 	const quint64 selected = m_historyList->currentItem() ? m_historyList->currentItem()->data(Qt::UserRole).toULongLong() : 0;
+	const int historyScroll = m_historyList->verticalScrollBar()->value();
 	const QSignalBlocker block(m_historyList);
 	m_historyList->clear();
-	for (const AlertItem &h : m_engine->history()) {
+	for (const AlertItem &h : history) {
 		QString line = QStringLiteral("%1   %2   %3")
 				       .arg(h.received.toLocalTime().toString(QStringLiteral("HH:mm")),
 					    alerts::statusLabel(h.status), itemTitle(h));
@@ -1365,6 +1423,7 @@ void AlertsPage::refreshQueue()
 		it->setForeground(theme::text2);
 		it->setFlags(Qt::NoItemFlags);
 	}
+	m_historyList->verticalScrollBar()->setValue(historyScroll);
 	m_replay->setEnabled(m_historyList->currentItem() != nullptr &&
 			     m_historyList->currentItem()->data(Qt::UserRole).toULongLong() != 0);
 	m_stop->setEnabled(m_auditionPlaying || m_auditionPending);

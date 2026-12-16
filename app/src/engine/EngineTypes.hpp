@@ -209,6 +209,7 @@ struct SceneItemInfo {
 	QString typeName;
 	bool visible = true;
 	bool locked = false;
+	bool selected = false; // libobs' per-item flag the editor outline is drawn from
 	bool hasVideo = false;
 	bool hasAudio = false;
 	bool isScene = false;

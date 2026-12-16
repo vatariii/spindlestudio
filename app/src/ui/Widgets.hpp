@@ -8,12 +8,21 @@
 #include <QScrollArea>
 #include <QString>
 
+class QCoreApplication;
+
 class QPushButton;
 class QToolButton;
 class QWidget;
 class QLayout;
 
 namespace spindle::ui {
+
+// Text that may come from outside, made safe for a tooltip: plain text is
+// returned as is; anything Qt would read as HTML is escaped.
+QString plainToolTip(const QString &text);
+// Installs the process-wide guard that keeps every QLabel and tooltip plain
+// text (see Widgets.cpp). Called once, right after QApplication exists.
+void installPlainTextGuard(QCoreApplication *app);
 
 QLabel *label(const QString &text, const char *objectName = nullptr, QWidget *parent = nullptr);
 QLabel *chip(const QString &text, const QString &tone, QWidget *parent = nullptr);

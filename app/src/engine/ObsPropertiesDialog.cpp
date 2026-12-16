@@ -115,9 +115,11 @@ private:
 
 } // namespace
 
-void openSourceProperties(QWidget *parent, obs_source_t *source)
+void openSourceProperties(QWidget *parent, obs_source_t *source, std::function<void()> onClosed)
 {
 	auto *dialog = new SourcePropertiesDialog(parent, source);
+	if (onClosed)
+		QObject::connect(dialog, &QDialog::finished, dialog, [onClosed = std::move(onClosed)]() { onClosed(); });
 	dialog->open();
 }
 

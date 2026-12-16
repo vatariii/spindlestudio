@@ -84,6 +84,8 @@ QString ownShortcut(const QKeySequence &seq)
 			return QStringLiteral("the sidebar");
 		if (k == Qt::Key_Comma)
 			return QStringLiteral("opening Settings");
+		if (k == Qt::Key_Up || k == Qt::Key_Down)
+			return QStringLiteral("moving a scene or source up or down");
 	}
 	return QString();
 }
@@ -171,6 +173,15 @@ QString GlobalHotkeys::refusal(const QKeySequence &seq)
 		static const QSet<unsigned> editing = {'A', 'C', 'V', 'X', 'Z', 'Y', 'S', 'F', 'N', 'O', 'P', 'W', 'T', 'Q'};
 		if (editing.contains(vk))
 			return QStringLiteral("Most programs use this key (copy, paste, save, …).");
+	}
+	// Ctrl (and Ctrl+Shift) with the arrows and the editing block move and
+	// select by word or paragraph in every text field (UIC-6).
+	if (ctrl && !alt && !win) {
+		static const QSet<unsigned> navigation = {VK_LEFT,  VK_RIGHT, VK_UP,     VK_DOWN,  VK_HOME,
+							   VK_END,   VK_PRIOR, VK_NEXT,   VK_DELETE, VK_INSERT,
+							   VK_BACK};
+		if (navigation.contains(vk))
+			return QStringLiteral("Text fields everywhere use this key to move or select by word.");
 	}
 	if (ctrl && alt && vk == VK_DELETE)
 		return QStringLiteral("Windows keeps Ctrl+Alt+Delete.");

@@ -146,6 +146,15 @@ void ObsEngine::setOutputTransition(obs_source_t *transition)
 		obs_set_output_source(0, transition);
 	}
 	m_transition = transition;
+	m_transitionStopSignal.Connect(obs_source_get_signal_handler(transition), "transition_stop",
+				       &ObsEngine::onTransitionStop, this);
+}
+
+// libobs thread: the panels' "on Program" notes are refreshed on the UI thread.
+void ObsEngine::onTransitionStop(void *data, calldata_t *)
+{
+	auto *self = static_cast<ObsEngine *>(data);
+	QMetaObject::invokeMethod(self, [self]() { emit self->programTransitionFinished(); }, Qt::QueuedConnection);
 }
 
 TransitionInfo ObsEngine::describeTransition(const NamedTransition &t) const

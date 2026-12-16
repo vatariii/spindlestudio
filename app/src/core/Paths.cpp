@@ -17,18 +17,21 @@ QString sub(const QString &name)
 }
 } // namespace
 
+QString defaultConfigDir()
+{
+	// GenericConfigLocation is %LOCALAPPDATA% on Windows; prefer roaming %APPDATA%.
+	QString appData = qEnvironmentVariable("APPDATA");
+	if (appData.isEmpty())
+		appData = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
+	return QDir::cleanPath(appData + QStringLiteral("/Vatari/Spindle Studio"));
+}
+
 bool initialize(const QString &overrideConfigDir, QString *error)
 {
-	if (!overrideConfigDir.isEmpty()) {
+	if (!overrideConfigDir.isEmpty())
 		g_configDir = QDir::cleanPath(QDir(overrideConfigDir).absolutePath());
-	} else {
-		const QString roaming = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
-		// GenericConfigLocation is %LOCALAPPDATA% on Windows; prefer roaming %APPDATA%.
-		QString appData = qEnvironmentVariable("APPDATA");
-		if (appData.isEmpty())
-			appData = roaming;
-		g_configDir = QDir::cleanPath(appData + QStringLiteral("/Vatari/Spindle Studio"));
-	}
+	else
+		g_configDir = defaultConfigDir();
 
 	const QString obsDir = QDir::cleanPath(obsConfigDir());
 	if (!obsDir.isEmpty() && g_configDir.startsWith(obsDir, Qt::CaseInsensitive)) {

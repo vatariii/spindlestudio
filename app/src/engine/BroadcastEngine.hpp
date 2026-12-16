@@ -17,6 +17,7 @@
 #include <QObject>
 #include <QSize>
 
+#include <functional>
 #include <optional>
 
 class QWidget;
@@ -198,7 +199,9 @@ public:
 	// Contract 1.4 -------------------------------------------------------
 	// Merges the JSON object into the source settings and applies it.
 	virtual bool updateSourceSettings(const QString &sourceUuid, const QString &settingsJson, QString *error) = 0;
-	virtual bool openSourcePropertiesByUuid(QWidget *parent, const QString &sourceUuid) = 0;
+	// onClosed runs when the (non-blocking) dialog is closed, however it ends.
+	virtual bool openSourcePropertiesByUuid(QWidget *parent, const QString &sourceUuid,
+						std::function<void()> onClosed = {}) = 0;
 	// Adds a reference to an existing source (same identity, no second
 	// instance: a browser overlay or media file plays once).
 	virtual int64_t addExistingSource(const QString &sceneUuid, const QString &sourceUuid, QString *error) = 0;
@@ -350,6 +353,9 @@ public:
 signals:
 	void scenesChanged();
 	void currentSceneChanged(const QString &uuid);
+	// A timed transition on the output has ended: the scene it left is no
+	// longer active on Program (UIC-8).
+	void programTransitionFinished();
 	void sceneItemsChanged(const QString &sceneUuid);
 	void itemTransformChanged(const QString &sceneUuid, qint64 itemId);
 	void selectionChanged(const QString &sceneUuid, qint64 itemId);

@@ -8,7 +8,8 @@
 // --config-dir  isolates all Spindle Studio state (settings, collections,
 //               logs) in <dir>; used by QA and for side-by-side test setups.
 // --qa          runs a scripted QA session (see src/qa/QaRunner.hpp), writes
-//               results and screenshots to --qa-out and exits.
+//               results and screenshots to --qa-out and exits. It needs a
+//               --config-dir other than the owner's own folder.
 // --scale       forces a UI scale factor (1.0 / 1.25 / 1.5) for DPI checks.
 //
 // Chromium switches for the browser source are added to the command line by
@@ -45,6 +46,7 @@
 
 #include <Windows.h>
 
+#include <cstdio>
 #include <filesystem>
 #include <memory>
 
@@ -143,8 +145,23 @@ int main(int argc, char *argv[])
 	QApplication::setApplicationVersion(QString::fromLatin1(build::kVersion));
 	QApplication::setWindowIcon(QIcon(QStringLiteral(":/res/images/spindle-mark.png")));
 	ui::theme::apply(app);
+	ui::installPlainTextGuard(&app);
 
 	QString error;
+	// A QA script saves settings, renames scenes and switches collections: it
+	// only ever runs against a separate configuration folder, never the
+	// owner's own (QAL-1).
+	if (!args.qaScript.isEmpty()) {
+		const QString own = paths::defaultConfigDir();
+		const QString chosen = args.configDir.isEmpty() ? QString()
+							       : QDir::cleanPath(QDir(args.configDir).absolutePath());
+		if (chosen.isEmpty() || chosen.compare(own, Qt::CaseInsensitive) == 0 ||
+		    chosen.startsWith(own + QLatin1Char('/'), Qt::CaseInsensitive)) {
+			std::fprintf(stderr, "--qa needs --config-dir <a separate folder>; it never runs against "
+					     "the owner's own configuration folder.\n");
+			return 2;
+		}
+	}
 	if (!paths::initialize(args.configDir, &error)) {
 		ui::showError(nullptr, QStringLiteral("Spindle Studio cannot start"), error);
 		return 1;

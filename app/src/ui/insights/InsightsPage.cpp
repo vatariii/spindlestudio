@@ -10,6 +10,8 @@
 #include <QCheckBox>
 #include <QDateTime>
 #include <QDir>
+#include <QHash>
+#include <QSet>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QGridLayout>
@@ -973,11 +975,24 @@ void InsightsPage::refreshHost()
 					      : QStringLiteral("The driver reports no separate video-encode engine"));
 	}
 	{
+		// Updated in place, matched by PID, so the current row and a screen
+		// reader's position survive each sample (UIB-5).
 		m_processes->setUpdatesEnabled(false);
-		m_processes->clear();
+		QHash<qulonglong, QTreeWidgetItem *> byPid;
+		for (int i = 0; i < m_processes->topLevelItemCount(); ++i) {
+			QTreeWidgetItem *it = m_processes->topLevelItem(i);
+			byPid.insert(it->data(0, Qt::UserRole).toULongLong(), it);
+		}
+		QSet<qulonglong> seen;
 		if (have) {
 			for (const procstats::ProcessInfo &p : host.app.processes) {
-				auto *item = new QTreeWidgetItem(m_processes);
+				const qulonglong pid = qulonglong(p.pid);
+				seen.insert(pid);
+				QTreeWidgetItem *item = byPid.value(pid);
+				if (!item) {
+					item = new QTreeWidgetItem(m_processes);
+					item->setData(0, Qt::UserRole, pid);
+				}
 				item->setText(0, p.name);
 				item->setText(1, processRole(p.name));
 				item->setText(2, QString::number(p.pid));
@@ -989,6 +1004,9 @@ void InsightsPage::refreshHost()
 					item->setTextAlignment(c, Qt::AlignRight | Qt::AlignVCenter);
 			}
 		}
+		for (auto it = byPid.cbegin(); it != byPid.cend(); ++it)
+			if (!seen.contains(it.key()))
+				delete it.value();
 		fitRows(m_processes, 2, 8);
 		m_processes->setUpdatesEnabled(true);
 	}

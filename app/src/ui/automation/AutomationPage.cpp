@@ -32,6 +32,7 @@
 #include <QStackedWidget>
 #include <QTabWidget>
 #include <QToolButton>
+#include <QTimer>
 #include <QTreeWidget>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -301,10 +302,15 @@ AutomationPage::AutomationPage(AutomationEngine *engine, RewardsService *rewards
 	});
 	lay->addWidget(m_tabs, 1);
 
-	connect(m_engine, &AutomationEngine::rulesChanged, this, [this]() {
-		refreshRules();
-		refreshCommands();
-	});
+	// Queued: a rule or command is switched from its own tree item's
+	// itemChanged, and the refresh clears the trees (UIA-4).
+	connect(
+		m_engine, &AutomationEngine::rulesChanged, this,
+		[this]() {
+			refreshRules();
+			refreshCommands();
+		},
+		Qt::QueuedConnection);
 	connect(m_engine, &AutomationEngine::modeChanged, this, [this]() {
 		refreshHeader();
 		refreshRules();
@@ -967,7 +973,7 @@ void AutomationPage::refreshRewards()
 		auto *it = new QTreeWidgetItem(m_rewardsTree);
 		it->setData(0, kIdRole, r.id);
 		it->setText(0, r.title);
-		it->setToolTip(0, r.prompt.isEmpty() ? r.title : r.title + QStringLiteral("\n") + r.prompt);
+		it->setToolTip(0, plainToolTip(r.prompt.isEmpty() ? r.title : r.title + QStringLiteral("\n") + r.prompt));
 		it->setText(1, QLocale().toString(r.cost));
 		it->setTextAlignment(1, Qt::AlignRight | Qt::AlignVCenter);
 		QString state = !r.enabled ? QStringLiteral("Off") : r.paused ? QStringLiteral("Paused") : QStringLiteral("On");
@@ -1037,10 +1043,10 @@ void AutomationPage::refreshInbox()
 		// Viewer text: plain text, one line, never interpreted.
 		const QString input = d.input.simplified();
 		it->setText(3, input);
-		it->setToolTip(3, input);
+		it->setToolTip(3, plainToolTip(input)); // never parsed as HTML (UIA-1)
 		QString tone;
 		it->setText(4, redemptionState(d, &tone));
-		it->setToolTip(4, d.note.isEmpty() ? it->text(4) : d.note);
+		it->setToolTip(4, plainToolTip(d.note.isEmpty() ? it->text(4) : d.note));
 		it->setForeground(4, toneColor(tone));
 		if (d.test)
 			for (int c = 0; c < 4; ++c)
@@ -1374,9 +1380,12 @@ void AutomationPage::ruleToggled(QTreeWidgetItem *item, int column)
 	const bool on = item->checkState(0) == Qt::Checked;
 	QString why;
 	if (!m_engine->setRuleEnabled(id, on, &why)) {
-		showError(this, QStringLiteral("Rule not changed"), why);
-		refreshRules();
-		refreshCommands();
+		// After itemChanged has returned: the refresh deletes this item (UIA-4).
+		QTimer::singleShot(0, this, [this, why]() {
+			refreshRules();
+			refreshCommands();
+			showError(this, QStringLiteral("Rule not changed"), why);
+		});
 	}
 }
 

@@ -110,6 +110,7 @@ SourcesPanel::SourcesPanel(Studio *studio, QWidget *parent) : QFrame(parent), m_
 	connect(engine, &BroadcastEngine::editSceneChanged, this, &SourcesPanel::refresh);
 	connect(engine, &BroadcastEngine::currentSceneChanged, this, &SourcesPanel::updateEditNote);
 	connect(engine, &BroadcastEngine::studioModeChanged, this, &SourcesPanel::updateEditNote);
+	connect(engine, &BroadcastEngine::programTransitionFinished, this, &SourcesPanel::updateEditNote);
 	connect(engine, &BroadcastEngine::collectionLoaded, this, &SourcesPanel::refresh);
 	connect(engine, &BroadcastEngine::missingAssetsChanged, this, &SourcesPanel::refresh);
 	connect(engine, &BroadcastEngine::sceneItemsChanged, this, [this](const QString &scene) {

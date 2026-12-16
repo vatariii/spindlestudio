@@ -8,6 +8,8 @@ namespace spindle::paths {
 // Must be called once, after QApplication exists. An empty override uses
 // %APPDATA%/Vatari/Spindle Studio. Spindle Studio never writes to the
 // OBS Studio configuration directory.
+// The owner's own configuration folder (%APPDATA%/Vatari/Spindle Studio).
+QString defaultConfigDir();
 bool initialize(const QString &overrideConfigDir, QString *error);
 
 QString configDir();

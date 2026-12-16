@@ -415,8 +415,16 @@ void ChatPage::refreshComposer()
 	m_send->setEnabled(can && !m_sending && len > 0 && wait == 0);
 	m_send->setText(m_sending ? QStringLiteral("Sending…") : wait > 0 ? QStringLiteral("Wait %1 s").arg(wait)
 								       : QStringLiteral("Send"));
-	if (wait > 0)
-		QTimer::singleShot(1000, this, &ChatPage::refreshComposer);
+	if (wait > 0) {
+		if (!m_cooldownTick) {
+			m_cooldownTick = new QTimer(this);
+			m_cooldownTick->setSingleShot(true);
+			m_cooldownTick->setInterval(1000);
+			connect(m_cooldownTick, &QTimer::timeout, this, &ChatPage::refreshComposer);
+		}
+		if (!m_cooldownTick->isActive())
+			m_cooldownTick->start();
+	}
 }
 
 void ChatPage::send()

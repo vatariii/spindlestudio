@@ -16,7 +16,7 @@ namespace spindle::engine {
 // Window-modal dialog editing the live source settings. Changes apply
 // immediately (like OBS Studio); Cancel restores the settings captured when
 // the dialog opened.
-void openSourceProperties(QWidget *parent, obs_source_t *source);
+void openSourceProperties(QWidget *parent, obs_source_t *source, std::function<void()> onClosed = {});
 
 // Editor for an encoder type. settingsJson holds explicit overrides only;
 // settingsJson() of the editor returns explicit overrides only (defaults are

@@ -441,6 +441,7 @@ BroadcastPage::BroadcastPage(Studio *studio, QWidget *parent) : QWidget(parent),
 	connect(engine, &BroadcastEngine::studioModeChanged, this, &BroadcastPage::applyStudioLayout);
 	connect(engine, &BroadcastEngine::previewSceneChanged, this, &BroadcastPage::updateStudioState);
 	connect(engine, &BroadcastEngine::currentSceneChanged, this, &BroadcastPage::updateStudioState);
+	connect(engine, &BroadcastEngine::programTransitionFinished, this, &BroadcastPage::updateStudioState);
 	connect(engine, &BroadcastEngine::scenesChanged, this, &BroadcastPage::updateStudioState);
 	connect(engine, &BroadcastEngine::transitionsChanged, this, &BroadcastPage::updateStudioState);
 	connect(engine, &BroadcastEngine::streamingStatusChanged, this, &BroadcastPage::updateStudioState);

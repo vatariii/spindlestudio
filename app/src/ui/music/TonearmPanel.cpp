@@ -11,6 +11,7 @@
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QPointer>
 #include <QDir>
 #include <QFileDialog>
 #include <QFormLayout>
@@ -297,8 +298,14 @@ TonearmPanel::TonearmPanel(Studio *studio, music::NowPlayingService *nowPlaying,
 		engine::BroadcastEngine *e = m_studio->engine();
 		if (m_target.isEmpty() || !e)
 			return;
-		e->openSourcePropertiesByUuid(window(), m_target);
-		selectTarget(m_target); // reload what the dialog changed
+		// The dialog does not block: reload what it changed once it is
+		// closed, or a later Apply would write the old settings back (UIB-2).
+		const QPointer<TonearmPanel> self(this);
+		const QString target = m_target;
+		e->openSourcePropertiesByUuid(window(), target, [self, target]() {
+			if (self && self->m_target == target)
+				self->selectTarget(target);
+		});
 	});
 	if (m_nowPlaying)
 		connect(m_nowPlaying, &music::NowPlayingService::changed, this, [this]() {

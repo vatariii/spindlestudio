@@ -103,7 +103,8 @@ public:
 	bool openItemProperties(QWidget *parent, const QString &sceneUuid, int64_t itemId) override;
 	QString sourceSettingsJson(const QString &sourceUuid) const override;
 	bool updateSourceSettings(const QString &sourceUuid, const QString &settingsJson, QString *error) override;
-	bool openSourcePropertiesByUuid(QWidget *parent, const QString &sourceUuid) override;
+	bool openSourcePropertiesByUuid(QWidget *parent, const QString &sourceUuid,
+					std::function<void()> onClosed = {}) override;
 	int64_t addExistingSource(const QString &sceneUuid, const QString &sourceUuid, QString *error) override;
 	QVector<SceneItemInfo> allSources() const override;
 
@@ -239,6 +240,7 @@ private:
 
 	// libobs signal trampolines (any thread) -> queued main-thread work.
 	static void onSourceCreate(void *data, calldata_t *cd);
+	static void onTransitionStop(void *data, calldata_t *cd);
 	static void onBrowserUpdate(void *data, calldata_t *cd);
 	static void onSourceRemove(void *data, calldata_t *cd);
 	static void onSourceRename(void *data, calldata_t *cd);
@@ -300,6 +302,8 @@ private:
 	OBSSource m_previewScene;
 	bool m_forceCut = false; // the next program switch cuts (transitionToProgram)
 	void setPreviewSource(obs_source_t *scene);
+	// Clears libobs' selected flag on every item of a scene (ENG-1).
+	void clearSelectionFlags(obs_source_t *sceneSource);
 	void ensurePreviewSceneValid();
 	OBSSource sceneSourceByUuid(const QString &uuid) const;
 
@@ -315,6 +319,7 @@ private:
 	};
 	QHash<QString, std::shared_ptr<SceneSignals>> m_sceneSignals;
 	std::vector<OBSSignal> m_globalSignals;
+	OBSSignal m_transitionStopSignal; // on m_transition (UIC-8)
 	QSet<QString> m_pendingItemRefresh;
 	QSet<QString> m_pendingTransform;
 	QSet<QString> m_pendingAudio;

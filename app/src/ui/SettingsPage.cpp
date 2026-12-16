@@ -249,7 +249,7 @@ SettingsPage::SettingsPage(Studio *studio, MainWindow *window, QWidget *parent)
 		if (m_selfUpdate)
 			refreshStatus();
 		else
-			loadFromProfile(); // profile replaced elsewhere (onboarding, Audio page)
+			loadFromProfile(true); // profile changed elsewhere (onboarding, Audio page)
 	});
 	loadFromProfile();
 	const ProfileConfig &start = m_studio->settings().profile();
@@ -718,7 +718,11 @@ void SettingsPage::buildStream()
 		updateStreamForm();
 	});
 	connect(m_streamEncoderOptions, &QPushButton::clicked, this, [this]() {
+		const QString before = m_streamEncoderJson;
 		editEncoderOptions(m_streamEncoder, &m_streamEncoderJson, QStringLiteral("Stream encoder options"));
+		// The options dialog is outside the section's own widgets (UIC-3).
+		if (m_streamEncoderJson != before)
+			setPending(QStringLiteral("stream"), true);
 		updateStreamForm();
 	});
 	connect(m_saveStream, &QPushButton::clicked, this, [this]() {
@@ -975,10 +979,16 @@ void SettingsPage::buildOutput()
 		updateEncoderSummary();
 	});
 	connect(m_encoderOptions, &QPushButton::clicked, this, [this]() {
+		const QString before = m_encoderJson;
 		editEncoderOptions(m_encoder, &m_encoderJson, QStringLiteral("Recording encoder options"));
+		// The options dialog is outside the section's own widgets (UIC-3).
+		if (m_encoderJson != before)
+			setPending(QStringLiteral("output"), true);
 		updateEncoderSummary();
 	});
 	connect(m_encoderReset, &QPushButton::clicked, this, [this]() {
+		if (!m_encoderJson.isEmpty())
+			setPending(QStringLiteral("output"), true);
 		m_encoderJson.clear();
 		updateEncoderSummary();
 	});
@@ -1469,41 +1479,50 @@ void SettingsPage::refreshStatus()
 	refreshAbout();
 }
 
-void SettingsPage::loadFromProfile()
+void SettingsPage::loadFromProfile(bool keepPending)
 {
 	m_loading = true;
+	const QSet<QString> kept = keepPending ? m_pending : QSet<QString>();
 	struct Done {
 		SettingsPage *page;
+		QSet<QString> kept;
 		~Done()
 		{
 			page->m_loading = false;
-			page->m_pending.clear();
+			page->m_pending = kept;
 			if (!page->m_side.isEmpty())
 				page->updateSide();
 		}
-	} done{this};
+	} done{this, kept};
 	const ProfileConfig &p = m_studio->settings().profile();
-	m_base->setCurrentText(QStringLiteral("%1x%2").arg(p.video.baseWidth).arg(p.video.baseHeight));
-	m_output->setCurrentText(QStringLiteral("%1x%2").arg(p.video.outputWidth).arg(p.video.outputHeight));
-	selectData(m_fps, QStringLiteral("%1/%2").arg(p.video.fpsNum).arg(p.video.fpsDen));
-	selectData(m_colorFormat, p.video.colorFormat);
-	selectData(m_colorSpace, p.video.colorSpace);
-	selectData(m_colorRange, p.video.colorRange);
-	selectData(m_scaleFilter, p.video.scaleFilter);
-
-	m_folder->setText(QDir::toNativeSeparators(p.recording.directory));
-	selectData(m_format, p.recording.format);
-	m_filename->setText(p.recording.filenameFormat);
-	{
-		const QSignalBlocker b2(m_encoder);
-		selectData(m_encoder, p.recording.videoEncoderId);
+	const bool loadVideo = !kept.contains(QStringLiteral("video"));
+	const bool loadOutput = !kept.contains(QStringLiteral("output"));
+	const bool loadStream = !kept.contains(QStringLiteral("stream"));
+	if (loadVideo) {
+		m_base->setCurrentText(QStringLiteral("%1x%2").arg(p.video.baseWidth).arg(p.video.baseHeight));
+		m_output->setCurrentText(QStringLiteral("%1x%2").arg(p.video.outputWidth).arg(p.video.outputHeight));
+		selectData(m_fps, QStringLiteral("%1/%2").arg(p.video.fpsNum).arg(p.video.fpsDen));
+		selectData(m_colorFormat, p.video.colorFormat);
+		selectData(m_colorSpace, p.video.colorSpace);
+		selectData(m_colorRange, p.video.colorRange);
+		selectData(m_scaleFilter, p.video.scaleFilter);
 	}
-	m_encoderJson = p.recording.videoEncoderSettingsJson;
-	selectData(m_audioBitrate, p.recording.audioBitrateKbps);
-	for (int t = 0; t < 6; ++t)
-		m_tracks[t]->setChecked(p.recording.tracks & (1u << t));
 
-	{
+	if (loadOutput) {
+		m_folder->setText(QDir::toNativeSeparators(p.recording.directory));
+		selectData(m_format, p.recording.format);
+		m_filename->setText(p.recording.filenameFormat);
+		{
+			const QSignalBlocker b2(m_encoder);
+			selectData(m_encoder, p.recording.videoEncoderId);
+		}
+		m_encoderJson = p.recording.videoEncoderSettingsJson;
+		selectData(m_audioBitrate, p.recording.audioBitrateKbps);
+		for (int t = 0; t < 6; ++t)
+			m_tracks[t]->setChecked(p.recording.tracks & (1u << t));
+	}
+
+	if (loadStream) {
 		const QSignalBlocker b4(m_service);
 		const QSignalBlocker b5(m_streamEncoder);
 		const QSignalBlocker b6(m_vodTrack);

@@ -11,6 +11,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -22,6 +23,27 @@
 #include <QVBoxLayout>
 
 namespace spindle::ui {
+
+namespace {
+
+// A collection name a file can carry: the characters Windows reserves become
+// "-", no leading or trailing dots or spaces, and short enough that the
+// " (from OBS n)" suffix stays within the 80 characters Studio accepts.
+QString importBaseName(const QString &obsName)
+{
+	static const QRegularExpression reserved(QStringLiteral(R"([<>:"/\\|?*\x00-\x1F]+)"));
+	QString name = obsName;
+	name.replace(reserved, QStringLiteral("-"));
+	name = name.simplified();
+	while (name.startsWith(QLatin1Char('.')) || name.startsWith(QLatin1Char('-')))
+		name.remove(0, 1);
+	name = name.left(60).trimmed();
+	while (name.endsWith(QLatin1Char('.')) || name.endsWith(QLatin1Char('-')))
+		name.chop(1);
+	return name.trimmed().isEmpty() ? QStringLiteral("OBS collection") : name.trimmed();
+}
+
+} // namespace
 
 using namespace migration;
 
@@ -195,9 +217,12 @@ void MigrationDialog::importSelected()
 	int held = 0;
 	for (int idx : chosen) {
 		const CollectionReport &c = m_report.collections[idx];
-		QString target = c.name + QStringLiteral(" (from OBS)");
+		// OBS allows names a file cannot carry ("Main: Gaming"); the copy
+		// gets the nearest valid name instead of a refusal (UIC-5).
+		const QString base = importBaseName(c.name);
+		QString target = base + QStringLiteral(" (from OBS)");
 		for (int n = 2; QFileInfo::exists(m_studio->collectionPath(target)); ++n)
-			target = QStringLiteral("%1 (from OBS %2)").arg(c.name).arg(n);
+			target = QStringLiteral("%1 (from OBS %2)").arg(base).arg(n);
 		ImportRecord record;
 		QString error;
 		if (importCollection(c, target, &record, &error)) {
