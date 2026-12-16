@@ -14,8 +14,12 @@
 // count is fixed, so the work per frame is the same for the rest of the run.
 // A guard lowers it by a tenth if the 3D engine stays above --cap per cent for
 // five seconds in a row, and says so in the report. --loops N skips the
-// calibration and uses N from the first frame, so two runs (Spindle Studio and
-// stock OBS Studio in the comparison) get exactly the same work per frame.
+// calibration and uses N from the first frame to the last, so two runs
+// (Spindle Studio and stock OBS Studio in the comparison) get exactly the same
+// work per frame: the guard is off then (it would lower the load for the app
+// that leaves the GPU less headroom, and the two would no longer be compared
+// under the same load). The report says which ("guard"), and obs_bench.py
+// treats a fixed-loop run whose loop count changed as invalid.
 //
 //   gpuload.exe --target 85 --seconds 14400 --report out.json [--calibrate 60]
 //               [--cap 92] [--parent <pid>] [--stop-file <path>] [--fps 60]
@@ -388,7 +392,8 @@ int wmain(int argc, wchar_t **argv)
 	auto now = [&]() { return std::chrono::duration<double>(std::chrono::steady_clock::now() - clock0).count(); };
 
 	UINT loops = o.loops > 0 ? UINT(o.loops) : 64;
-	bool calibrated = o.loops > 0;
+	const bool fixedLoops = o.loops > 0;
+	bool calibrated = fixedLoops;
 	double integral = 0;
 	int overCap = 0;
 	double heavyMsAvg = 0;
@@ -500,7 +505,8 @@ int wmain(int argc, wchar_t **argv)
 						      loops, heavyMs, util);
 					events.push_back({t, buf});
 				}
-			} else if (util >= 0) {
+			} else if (util >= 0 && !fixedLoops) {
+				// The guard; never with --loops (see the top of this file).
 				overCap = util > o.cap ? overCap + 1 : 0;
 				if (overCap >= 5) {
 					loops = std::max<UINT>(4, UINT(loops * 0.9));
@@ -538,7 +544,7 @@ int wmain(int argc, wchar_t **argv)
 			std::fprintf(f, "{\n \"tool\": \"spindle-qa-gpuload\",\n \"adapter\": \"%s\",\n",
 				     jsonEscape(adesc.Description).c_str());
 			std::fprintf(f, " \"targetPercent\": %.1f,\n \"capPercent\": %.1f,\n \"fps\": %d,\n", o.target, o.cap, o.fps);
-			std::fprintf(f, " \"fixedLoops\": %d,\n", o.loops);
+			std::fprintf(f, " \"fixedLoops\": %d,\n \"guard\": %s,\n", o.loops, fixedLoops ? "false" : "true");
 			std::fprintf(f, " \"ranSeconds\": %.1f,\n \"frames\": %llu,\n \"ended\": \"%s\",\n", ran, frame,
 				     endReason.c_str());
 			std::fprintf(f, " \"counter\": %s,\n \"meanGpu3dPercent\": %.2f,\n \"finalLoops\": %u,\n",

@@ -45,6 +45,7 @@
 #include "chat/ChatModel.hpp"
 #include "core/AppSettings.hpp"
 #include "core/Log.hpp"
+#include "core/TestMedia.hpp"
 #include "engine/BroadcastEngine.hpp"
 #include "engine/ObsEngine.hpp"
 #include "events/EventBus.hpp"
@@ -53,8 +54,14 @@
 #include "overlay/LiquidGlassOverlay.hpp"
 #include "twitch/TwitchBroker.hpp"
 #include "ui/MainWindow.hpp"
+#include "ui/Widgets.hpp"
 
+#include <QCheckBox>
 #include <QCoreApplication>
+#include <QLabel>
+#include <QPointer>
+#include <QPushButton>
+#include <QTimer>
 #include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
@@ -623,6 +630,12 @@ void runF27(Finding &f)
 		{QStringLiteral("unterminated-tag"), page(head, scripts) + QStringLiteral("<div class=\"x"), false},
 		{QStringLiteral("unclosed-script"), page(head, scripts + QStringLiteral("<script src=\"badges.js\">")), false},
 		{QStringLiteral("no-config"), page(head, QStringLiteral("<script src=\"script.js\"></script>")), false},
+		// MUS-5: content before <head> makes the browser ignore that tag, so
+		// the policy would land outside the real head.
+		{QStringLiteral("element-before-head"),
+		 QStringLiteral("<!doctype html><html><div id=\"chat\"></div>%1<body>%2</body></html>").arg(head, scripts), false},
+		{QStringLiteral("text-before-head"),
+		 QStringLiteral("<!doctype html><html>Overlay %1<body>%2</body></html>").arg(head, scripts), false},
 	};
 	QJsonArray results;
 	for (const Case &c : cases) {
@@ -662,6 +675,33 @@ void runF27(Finding &f)
 	f.data = QJsonObject{{QStringLiteral("cases"), results}};
 }
 
+// Coverage review (UIA-1, UIA-3, UIB-1): text from outside never becomes
+// HTML in a label or a tooltip. Nothing is shown and nothing is loaded.
+void runPlainText(Finding &f)
+{
+	const QString payload = QStringLiteral("<img src=\"file://qa.invalid/x.png\" width=3000><h1>spoof</h1>");
+	QWidget host;
+	QLabel *elided = ui::elidedLabel(payload, &host);
+	QLabel *helper = ui::label(payload, nullptr, &host);
+	auto *raw = new QLabel(payload, &host); // any other label in the app
+	host.ensurePolished();
+	raw->ensurePolished();
+	const QString tip = ui::plainToolTip(payload);
+	f.data = QJsonObject{{QStringLiteral("elidedFormat"), int(elided->textFormat())},
+			     {QStringLiteral("labelFormat"), int(helper->textFormat())},
+			     {QStringLiteral("polishedRawFormat"), int(raw->textFormat())},
+			     {QStringLiteral("tooltip"), tip},
+			     {QStringLiteral("plainTooltipUnchanged"), ui::plainToolTip(QStringLiteral("plain text")) ==
+										       QLatin1String("plain text")}};
+	f.expect(elided->textFormat() == Qt::PlainText, QStringLiteral("the elided label is not plain text"));
+	f.expect(helper->textFormat() == Qt::PlainText, QStringLiteral("ui::label is not plain text"));
+	f.expect(raw->textFormat() == Qt::PlainText, QStringLiteral("a polished QLabel is not plain text"));
+	f.expect(!tip.contains(QStringLiteral("<img")) && tip.contains(QStringLiteral("&lt;img")),
+		 QStringLiteral("the tooltip text is not escaped"));
+	f.expect(ui::plainToolTip(QStringLiteral("plain text")) == QLatin1String("plain text"),
+		 QStringLiteral("plain tooltip text was changed"));
+}
+
 // Waits for one reply of a control connection (or reports "timeout").
 void controlReply(music::SpindleControl *c, const QString &id, int timeoutMs,
 		  std::function<void(const music::ControlReply &, qint64 ms)> then)
@@ -693,7 +733,7 @@ void controlReply(music::SpindleControl *c, const QString &id, int timeoutMs,
 
 void QaRunner::stepStage4Findings()
 {
-	m_watchdog.start(420000);
+	m_watchdog.start(480000);
 	const QStringList only = qEnvironmentVariable("SPINDLE_QA_FINDINGS").split(QLatin1Char(','), Qt::SkipEmptyParts);
 	auto want = [only](const char *id) { return only.isEmpty() || only.contains(QString::fromLatin1(id)); };
 	auto report = std::make_shared<QJsonObject>();
@@ -722,7 +762,127 @@ void QaRunner::stepStage4Findings()
 			runF01(f);
 			record("F-01", f);
 		}
+		if (want("UIA-1")) {
+			Finding f;
+			runPlainText(f);
+			record("UIA-1", f);
+		}
 		next();
+	});
+
+	// --- UIA-2: an Alerts event checkbox survives its own toggle --------------------------
+	chain->then([=](std::function<void()> next) {
+		if (!want("UIA-2"))
+			return next();
+		Finding f;
+		QWidget *alertsPage = m_window->page(QStringLiteral("alerts"));
+		QCheckBox *found = nullptr;
+		if (alertsPage)
+			for (QCheckBox *b : alertsPage->findChildren<QCheckBox *>())
+				if (b->accessibleName().startsWith(QLatin1String("Play ")) &&
+				    b->accessibleName().endsWith(QLatin1String(" alerts"))) {
+					found = b;
+					break;
+				}
+		if (!f.expect(found != nullptr, QStringLiteral("no Alerts event checkbox found"))) {
+			record("UIA-2", f);
+			return next();
+		}
+		const QPointer<QCheckBox> box(found);
+		const QString name = found->accessibleName();
+		const bool before = found->isChecked();
+		found->toggle(); // toggled -> setRule -> changed -> refresh, synchronously
+		const bool aliveAfterToggle = !box.isNull();
+		const bool flipped = box && box->isChecked() != before;
+		if (box)
+			box->toggle(); // back to how it was
+		QTimer::singleShot(300, this, [=]() mutable {
+			Finding g = f;
+			g.data = QJsonObject{{QStringLiteral("checkbox"), name},
+					     {QStringLiteral("aliveAfterToggle"), aliveAfterToggle},
+					     {QStringLiteral("flipped"), flipped},
+					     {QStringLiteral("aliveAfterRestore"), !box.isNull()},
+					     {QStringLiteral("restored"), box && box->isChecked() == before}};
+			g.expect(aliveAfterToggle, QStringLiteral("the checkbox was deleted inside its own toggled signal"));
+			g.expect(flipped, QStringLiteral("the toggle did not stick"));
+			g.expect(!box.isNull() && box->isChecked() == before, QStringLiteral("the rule was not restored"));
+			record("UIA-2", g);
+			next();
+		});
+	});
+
+	// --- UIC-4: the Audio page track matrix text follows a route changed elsewhere --------
+	chain->then([=](std::function<void()> next) {
+		if (!want("UIC-4"))
+			return next();
+		auto f = std::make_shared<Finding>();
+		BroadcastEngine *eng = m_studio->engine();
+		QWidget *audioPage = m_window->page(QStringLiteral("audio"));
+		// Its own fixture channel, so the check never depends on the
+		// computer's audio devices (an isolated profile may have none).
+		QString err;
+		const QString scene = eng->currentSceneUuid();
+		const QString tone = testmedia::ensureSteadyTone(QDir(m_out).filePath(QStringLiteral("media")), 330, &err);
+		const QJsonObject toneSettings{{QStringLiteral("local_file"), QDir::toNativeSeparators(tone)},
+					       {QStringLiteral("is_local_file"), true},
+					       {QStringLiteral("looping"), true}};
+		const QString toneName = QStringLiteral("QA track tone");
+		const qint64 item = scene.isEmpty() || tone.isEmpty()
+					    ? 0
+					    : eng->addSource(scene, QStringLiteral("ffmpeg_source"), toneName,
+							     QString::fromUtf8(QJsonDocument(toneSettings).toJson(QJsonDocument::Compact)),
+							     &err);
+		if (!f->expect(item > 0 && audioPage, QStringLiteral("no fixture audio channel or Audio page: %1").arg(err))) {
+			record("UIC-4", *f);
+			return next();
+		}
+		m_window->showPage(QStringLiteral("audio"));
+		auto channel = [eng, toneName]() {
+			for (const AudioChannelInfo &c : eng->audioChannels())
+				if (c.name == toneName)
+					return c;
+			return AudioChannelInfo();
+		};
+		auto cellFor = [audioPage, toneName]() -> QPushButton * {
+			const QString want2 = QStringLiteral("%1 on track 2").arg(toneName);
+			for (QPushButton *b : audioPage->findChildren<QPushButton *>())
+				if (b->accessibleName().startsWith(want2))
+					return b;
+			return nullptr;
+		};
+		auto cleanup = [=]() {
+			eng->removeItem(scene, item);
+			m_window->showPage(QStringLiteral("broadcast"));
+		};
+		waitFor([=]() { return !channel().sourceUuid.isEmpty() && cellFor(); }, 5000, [=](bool found) {
+			if (!f->expect(found, QStringLiteral("no track 2 cell for the fixture tone"))) {
+				cleanup();
+				record("UIC-4", *f);
+				return next();
+			}
+			const AudioChannelInfo c = channel();
+			QPointer<QPushButton> cell = cellFor();
+			const uint32_t original = c.mixers;
+			const bool turnOn = !(original & 2u);
+			eng->setMixers(c.sourceUuid, turnOn ? (original | 2u) : (original & ~2u)); // as the inspector does
+			QTimer::singleShot(800, this, [=]() {
+				const bool checked = cell && cell->isChecked();
+				const QString text = cell ? cell->text() : QString();
+				f->data = QJsonObject{{QStringLiteral("channel"), c.name},
+						      {QStringLiteral("routedOn"), turnOn},
+						      {QStringLiteral("checked"), checked},
+						      {QStringLiteral("text"), text}};
+				f->expect(checked == turnOn, QStringLiteral("the cell's checked state did not follow the route"));
+				f->expect(text == (turnOn ? QStringLiteral("On") : QStringLiteral("—")),
+					  QStringLiteral("the cell reads \"%1\" while the route is %2")
+						  .arg(text, turnOn ? QStringLiteral("on") : QStringLiteral("off")));
+				cleanup();
+				QTimer::singleShot(300, this, [=]() {
+					record("UIC-4", *f);
+					next();
+				});
+			});
+		});
 	});
 
 	// --- F-04: secrets in reports and logs -------------------------------------------------
@@ -1161,8 +1321,26 @@ void QaRunner::stepStage4Findings()
 				f->expect(fx->backlogCalls.size() <= 5 && grows,
 					  QStringLiteral("a failing backlog was read %1 times in 16 s without backing off")
 						  .arg(fx->backlogCalls.size()));
+				// Backing off must not mean giving up: at least three reads, and
+				// once the backlog works again the next retry reads all of it (QA4-14).
+				f->expect(fx->backlogCalls.size() >= 3,
+					  QStringLiteral("a failing backlog was read only %1 times in 16 s (no retries)")
+						  .arg(fx->backlogCalls.size()));
 				fx->backlogFails = false;
-				n();
+				fx->backlogCalls.clear();
+				auto since = std::make_shared<QElapsedTimer>();
+				since->start();
+				// 119, not 120: bl-0-7 was settled during the race above, and a
+				// settled redemption never comes back from the backlog.
+				waitFor(
+					[=]() { return !fx->backlogCalls.isEmpty() && !rs->hydrating() && rs->inbox().size() == 119; },
+					RewardsService::kMaxBackoffMs + 5000, [=](bool recovered) {
+						f->data[QStringLiteral("recoveredAfterMs")] = recovered ? since->elapsed() : -1;
+						f->data[QStringLiteral("inboxAfterRecovery")] = int(rs->inbox().size());
+						f->expect(recovered, QStringLiteral("the backlog worked again but no retry read it within %1 s")
+									     .arg((RewardsService::kMaxBackoffMs + 5000) / 1000));
+						n();
+					});
 			});
 		});
 		sub->done = [=]() {
@@ -1407,6 +1585,29 @@ void QaRunner::stepStage4Findings()
 					n();
 				});
 			});
+			// AUT-1: a lasting hide that finds the source already hidden by a
+			// "for N seconds" run replaces that run: the timer must not show it.
+			sub->then([=](std::function<void()> n) {
+				const QString lasting = hideFor(QStringLiteral("QA hide lasting"), 0);
+				QString w;
+				ae->runTest(r3, &w);
+				after(700, [=]() {
+					QString w2;
+					ae->runTest(lasting, &w2);
+					after(3600, [=]() { // past the 3 s run's end
+						const int stillHidden = visible();
+						const int temporaryLeft = ae->qaTemporaryCount();
+						f11->data[QStringLiteral("lastingOverTemporary")] =
+							QJsonObject{{QStringLiteral("hiddenAfterTemporaryEnd"), stillHidden == 0},
+								    {QStringLiteral("temporaryLeft"), temporaryLeft}};
+						f11->expect(stillHidden == 0 && temporaryLeft == 0,
+							    QStringLiteral("a lasting hide over a temporary one was undone by its timer (AUT-1)"));
+						eng->setItemVisible(scene, badge, true);
+						ae->removeRule(lasting);
+						n();
+					});
+				});
+			});
 		}
 
 		if (want("F-12")) {
@@ -1520,6 +1721,7 @@ void QaRunner::stepStage4Findings()
 						      ae->qaHasUserCooldown(key(QStringLiteral("qapruneb")));
 				ae->cancelAll();
 				ae->qaClearUserCooldowns();
+				ae->qaClearUserCooldowns();
 				ae->removeRule(id);
 				f12->data[QStringLiteral("prune")] =
 					QJsonObject{{QStringLiteral("seededExpiredPlusLive"), seededA},
@@ -1535,6 +1737,48 @@ void QaRunner::stepStage4Findings()
 						    oldestGone && restKept,
 					    QStringLiteral("the full table was not pruned oldest first (%1 left)").arg(afterB));
 				n();
+			});
+			// AUT-6: runs cancelled while queued spend no cooldown; the run
+			// already under way keeps its charge.
+			sub->then([=](std::function<void()> n) {
+				Rule r;
+				r.name = QStringLiteral("QA follow cancel");
+				r.enabled = true;
+				r.trigger.kind = QStringLiteral("follow");
+				r.when.userCooldownSec = 60;
+				Action a;
+				a.type = kActWait;
+				a.durationMs = 3000;
+				r.actions = {a};
+				QString w;
+				ae->saveRule(r, &w);
+				const QString id = ruleId(r.name);
+				auto key = [id](const QString &who) { return QStringLiteral("l:%1:uid-%2").arg(id, who); };
+				ae->qaClearUserCooldowns();
+				ae->qaProcessLive(liveTwitch(twitchEvent(QStringLiteral("channel.follow"), QStringLiteral("qa-aut6-1"),
+									  QStringLiteral("QaCancel1"))));
+				after(400, [=]() { // the first run is under way (its wait), the next two queue
+					for (int i = 2; i <= 3; ++i)
+						ae->qaProcessLive(liveTwitch(twitchEvent(QStringLiteral("channel.follow"),
+											  QStringLiteral("qa-aut6-%1").arg(i),
+											  QStringLiteral("QaCancel%1").arg(i))));
+					const bool chargedBefore = ae->qaHasUserCooldown(key(QStringLiteral("qacancel1"))) &&
+								   ae->qaHasUserCooldown(key(QStringLiteral("qacancel2"))) &&
+								   ae->qaHasUserCooldown(key(QStringLiteral("qacancel3")));
+					ae->cancelAll();
+					const bool currentKept = ae->qaHasUserCooldown(key(QStringLiteral("qacancel1")));
+					const bool cancelledFree = !ae->qaHasUserCooldown(key(QStringLiteral("qacancel2"))) &&
+								   !ae->qaHasUserCooldown(key(QStringLiteral("qacancel3")));
+					f12->data[QStringLiteral("cancelledRefund")] =
+						QJsonObject{{QStringLiteral("allChargedBefore"), chargedBefore},
+							    {QStringLiteral("runningRunKeepsCharge"), currentKept},
+							    {QStringLiteral("cancelledRunsFree"), cancelledFree}};
+					f12->expect(chargedBefore && currentKept && cancelledFree,
+						    QStringLiteral("cancelled queued runs kept their cooldown (AUT-6)"));
+					ae->qaClearUserCooldowns();
+					ae->removeRule(id);
+					n();
+				});
 			});
 		}
 
@@ -1644,6 +1888,12 @@ void QaRunner::stepStage4Findings()
 
 	chain->done = [=]() {
 		QStringList failing;
+		// Every finding asked for must have been checked (QA4-13).
+		for (const QString &id : only)
+			if (!report->contains(id))
+				failing << QStringLiteral("%1 (asked for, not checked)").arg(id);
+		if (report->isEmpty() && failing.isEmpty())
+			failing << QStringLiteral("no finding was checked");
 		for (auto it = report->begin(); it != report->end(); ++it)
 			if (!it.value().toObject().value(QStringLiteral("ok")).toBool())
 				failing << QStringLiteral("%1 (%2)").arg(

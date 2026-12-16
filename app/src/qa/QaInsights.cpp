@@ -470,7 +470,7 @@ void QaRunner::stepInsights()
 		for (int i = 1; i < r.size(); ++i) {
 			const QStringList c = r[i].split(QLatin1Char(','));
 			shape = shape && c.size() == columns;
-			if (c.size() > 6 && c[6].isEmpty() && c[7].isEmpty())
+			if (c.size() > 7 && c[6].isEmpty() && c[7].isEmpty()) // QAX-7
 				blankRow = true; // the unavailable sample: empty cells, not zeros
 		}
 		expect(columns == 25 && shape, QStringLiteral("readings CSV shape wrong (%1 columns, %2 rows for %3 readings)")

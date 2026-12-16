@@ -8,6 +8,7 @@
 #include "migration/ObsImport.hpp"
 #include "music/NowPlayingService.hpp"
 #include "music/SpindleControl.hpp"
+#include "qa/QaTransitionProbe.hpp"
 #include "ui/BroadcastPage.hpp"
 #include "ui/MainWindow.hpp"
 #include "ui/MigrationDialog.hpp"
@@ -218,7 +219,10 @@ QaRunner::QaRunner(Studio *studio, ui::MainWindow *window, const QString &script
 {
 	m_watchdog.setSingleShot(true);
 	connect(&m_watchdog, &QTimer::timeout, this,
-		[this]() { fail(QStringLiteral("Step did not finish within its time limit.")); });
+		[this]() {
+			m_abandoned.insert(m_generation);
+			fail(QStringLiteral("Step did not finish within its time limit."));
+		});
 }
 
 void QaRunner::start()
@@ -245,6 +249,15 @@ void QaRunner::start()
 	// client waits on a test pipe nobody serves, unless a step sets another.
 	if (music::SpindleControl *c = m_window->spindleControl())
 		c->setPipeName(QStringLiteral("Vatari.Spindle.control-test.qa-idle-%1").arg(QCoreApplication::applicationPid()));
+	// Nor does it record into the owner's Videos folder, the default for a new
+	// profile: every step records under the QA output unless it sets its own
+	// folder there (QAX-4).
+	if (m_studio) {
+		ProfileConfig p = m_studio->settings().profile();
+		p.recording.directory = QDir(m_out).filePath(QStringLiteral("recordings"));
+		QDir().mkpath(p.recording.directory);
+		m_studio->updateProfile(p);
+	}
 	for (const QJsonValue &v : m_script.value(QStringLiteral("steps")).toArray())
 		m_steps << v.toString();
 	log::info("[qa] starting %d step(s), tag %s, out %s", int(m_steps.size()), m_tag.toUtf8().constData(),
@@ -262,6 +275,7 @@ void QaRunner::runNext()
 	}
 	m_current = m_steps.at(m_index);
 	m_reported = false;
+	++m_generation;
 	m_stepTimer.start();
 	m_watchdog.start(120000);
 	log::info("[qa] step %s", m_current.toUtf8().constData());
@@ -346,6 +360,11 @@ void QaRunner::runNext()
 
 void QaRunner::report(const QString &status, const QString &detail, const QJsonObject &data)
 {
+	if (m_running != 0 && m_running != m_generation) {
+		log::warn("[qa] a late result of an earlier step ignored (now %s): %s - %s", m_current.toUtf8().constData(),
+			  status.toUtf8().constData(), detail.toUtf8().constData());
+		return;
+	}
 	if (m_reported)
 		return;
 	m_reported = true;
@@ -367,7 +386,15 @@ void QaRunner::report(const QString &status, const QString &detail, const QJsonO
 
 void QaRunner::after(int ms, std::function<void()> fn)
 {
-	QTimer::singleShot(ms, this, std::move(fn));
+	const quint64 gen = m_generation;
+	QTimer::singleShot(ms, this, [this, gen, fn]() {
+		if (m_abandoned.contains(gen))
+			return;
+		const quint64 outer = m_running;
+		m_running = gen;
+		fn();
+		m_running = outer;
+	});
 }
 
 void QaRunner::waitFor(std::function<bool()> condition, int timeoutMs, std::function<void(bool)> then)
@@ -375,13 +402,22 @@ void QaRunner::waitFor(std::function<bool()> condition, int timeoutMs, std::func
 	auto *timer = new QTimer(this);
 	auto clock = std::make_shared<QElapsedTimer>();
 	clock->start();
-	connect(timer, &QTimer::timeout, this, [timer, clock, condition, timeoutMs, then]() {
+	const quint64 gen = m_generation;
+	connect(timer, &QTimer::timeout, this, [this, gen, timer, clock, condition, timeoutMs, then]() {
+		if (m_abandoned.contains(gen)) {
+			timer->stop();
+			timer->deleteLater();
+			return;
+		}
 		const bool ok = condition();
 		if (!ok && clock->elapsed() < timeoutMs)
 			return;
 		timer->stop();
 		timer->deleteLater();
+		const quint64 outer = m_running;
+		m_running = gen;
 		then(ok);
+		m_running = outer;
 	});
 	timer->start(50);
 }
@@ -477,9 +513,13 @@ void QaRunner::stepBaseline()
 		encoders.append(QStringLiteral("%1 (%2%3)").arg(enc.id, enc.codec, enc.hardware ? QStringLiteral(", hw") : QString()));
 	d[QStringLiteral("videoEncoders")] = encoders;
 	d[QStringLiteral("autoEncoder")] = e->resolveVideoEncoder(QString());
-	const bool ok = (e->health() == EngineHealth::Ready || e->health() == EngineHealth::Degraded) && !scenes.isEmpty();
+	// Degraded means a module of the allowlist did not load: a QA run on such a
+	// build tests less than it claims, so it fails here (QAL-9).
+	const bool ok = e->health() == EngineHealth::Ready && !scenes.isEmpty();
 	ok ? pass(QStringLiteral("Engine running with %1 scene(s)").arg(scenes.size()), d)
-	   : fail(QStringLiteral("Engine not ready or no scenes"), d);
+	   : fail(e->health() == EngineHealth::Degraded ? QStringLiteral("Engine degraded: a module did not load")
+							 : QStringLiteral("Engine not ready or no scenes"),
+		  d);
 }
 
 void QaRunner::stepScreens()
@@ -628,25 +668,36 @@ void QaRunner::stepSceneSwitch()
 		fail(QStringLiteral("setCurrentScene refused"));
 		return;
 	}
+	// The switch must use the program transition (it animates), unless that
+	// transition is a cut: the engine's own note would name it after a silent cut.
+	const TransitionProbe probe = probeTransitionTo(to);
+	const bool transitionOk = probe.output && (probe.id == QLatin1String("cut_transition") || probe.animating);
 	waitFor([e, to]() { return e->currentSceneUuid() == to; }, 4000,
-		[this, e, from, to, changes, conn, clock](bool ok) {
+		[this, e, from, to, changes, conn, clock, probe, transitionOk](bool ok) {
 			if (!ok) {
 				disconnect(*conn);
 				fail(QStringLiteral("Program scene did not change"));
 				return;
 			}
 			const qint64 switchMs = clock.elapsed();
-			after(700, [this, e, from, to, changes, conn, switchMs]() {
+			after(700, [this, e, from, to, changes, conn, switchMs, probe, transitionOk]() {
 				QJsonObject stats;
 				const QString file = shot(m_window, QStringLiteral("scene-switched"), &stats);
 				e->setCurrentScene(from);
 				waitFor([e, from]() { return e->currentSceneUuid() == from; }, 4000,
-					[this, changes, conn, switchMs, file, stats](bool back) {
+					[this, changes, conn, switchMs, file, stats, probe, transitionOk](bool back) {
 						disconnect(*conn);
 						QJsonObject d{{QStringLiteral("changeSignals"), *changes},
 							      {QStringLiteral("switchObservedMs"), switchMs},
 							      {QStringLiteral("screenshot"), file},
-							      {QStringLiteral("preview"), stats}};
+							      {QStringLiteral("preview"), stats},
+							      {QStringLiteral("outputTransition"), probe.id},
+							      {QStringLiteral("animated"), probe.animating}};
+						if (!transitionOk)
+							return fail(QStringLiteral("The switch did not run the program transition "
+										   "(\"%1\" did not animate)")
+									    .arg(probe.name),
+								    d);
 						back && *changes >= 2
 							? pass(QStringLiteral("Switched program scene and back"), d)
 							: fail(QStringLiteral("Switch back failed or no change signals"), d);
@@ -779,7 +830,10 @@ void QaRunner::stepAudio()
 			      {QStringLiteral("restoredUnmuted"), !restored.muted},
 			      {QStringLiteral("restoredVolumeDb"), double(restored.volumeDb)},
 			      {QStringLiteral("monitoringRisk"), e->monitoringFeedbackRisk()}};
-		const bool ok = livePeak > -60.0f && muted && std::abs(vol + 12.0f) < 0.2f && mixers == 0x3 &&
+		// The test tone is generated at -20 dBFS (TestMedia ensureTone): the meter
+		// must read it within 1 dB, not merely show something (QAL-9).
+		const bool ok = std::isfinite(livePeak) && std::abs(livePeak + 20.0f) <= 1.0f && muted &&
+				std::abs(vol + 12.0f) < 0.2f && mixers == 0x3 &&
 				!restored.muted && std::abs(restored.volumeDb) < 0.2f;
 		ok ? pass(QStringLiteral("Meter live (peak %1 dBFS); mute, volume and track routing applied")
 				  .arg(double(livePeak), 0, 'f', 1),
@@ -893,7 +947,15 @@ void QaRunner::stepRecord()
 						d[QStringLiteral("notice")] = m_window->lastNotice();
 						writeText(QDir(m_out).filePath(QStringLiteral("last-recording.txt")),
 							  QDir::toNativeSeparators(st.path).toUtf8());
+						// Frames the recording dropped: at most 1 % of those it wrote.
+						const bool framesOk = active.totalFrames > 0 &&
+								      qint64(active.droppedFrames) * 100 <= qint64(active.totalFrames);
 						const bool ok = st.phase == OutputPhase::Inactive && fi.exists() && fi.size() > 0;
+						if (ok && !framesOk)
+							return fail(QStringLiteral("Recording dropped %1 of %2 frames (more than 1 %)")
+									    .arg(active.droppedFrames)
+									    .arg(active.totalFrames),
+								    d);
 						ok ? pass(QStringLiteral("Recorded %1 (%2)")
 								  .arg(fi.fileName(), ui::formatBytes(quint64(fi.size()))),
 							  d)
@@ -1201,6 +1263,11 @@ void QaRunner::stepPerfSample()
 			      {QStringLiteral("laggedFrames"), int(last.renderLagged - first->renderLagged)},
 			      {QStringLiteral("renderedFrames"), int(last.renderTotal - first->renderTotal)},
 			      {QStringLiteral("lowImpact"), m_studio->settings().workspace.lowImpactMode}};
+		// Frames rendered late: at most 1 % of those rendered.
+		const qint64 lagged = qint64(last.renderLagged) - qint64(first->renderLagged);
+		const qint64 rendered = qint64(last.renderTotal) - qint64(first->renderTotal);
+		if (!samples->isEmpty() && fpsMin >= last.targetFps * 0.95 && (rendered <= 0 || lagged * 100 > rendered))
+			return fail(QStringLiteral("%1 of %2 frames rendered late (more than 1 %)").arg(lagged).arg(rendered), d);
 		const bool ok = !samples->isEmpty() && fpsMin >= last.targetFps * 0.95;
 		ok ? pass(QStringLiteral("Idle preview held %1 fps (min %2), render max %3 ms")
 				  .arg(last.targetFps)

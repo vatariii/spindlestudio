@@ -4,6 +4,7 @@
 // (--config-dir) or on copies the runner script made; nothing here opens the
 // owner's own collections, OBS Studio's files or any network service.
 #include "qa/QaRunner.hpp"
+#include "qa/QaTransitionProbe.hpp"
 
 #include "app/Studio.hpp"
 #include "engine/BroadcastEngine.hpp"
@@ -287,6 +288,10 @@ void QaRunner::stepStarMigration()
 			e->setCurrentScene(b);
 			timer->start();
 			const QString used = e->lastSwitchTransition();
+			// libobs, not the engine's note: the star itself is animating to b
+			// (the engine names it even when it cut instead).
+			const TransitionProbe starProbe = probeTransitionTo(b);
+			(*data)[QStringLiteral("starAnimated")] = starProbe.animating && starProbe.name == kStarName;
 			auto sampler = new QTimer(this);
 			connect(sampler, &QTimer::timeout, this,
 				[this, timer, samples, firstRed, lastRed, firstBlue, firstWhite, lastWhite, mixed]() {
@@ -328,7 +333,8 @@ void QaRunner::stepStarMigration()
 				const bool cutNearPoint = *firstBlue >= 700 && *firstBlue <= 1700;
 				const bool alpha = *mixed >= 3;
 				const bool span = *lastWhite > 1800 && *lastWhite < 3000;
-				const bool timingOk = used == kStarName && order && cutNearPoint && alpha && span;
+				const bool timingOk = used == kStarName && (*data)[QStringLiteral("starAnimated")].toBool() && order &&
+						      cutNearPoint && alpha && span;
 				(*data)[QStringLiteral("timingOk")] = timingOk;
 				shot(m_window, QStringLiteral("star-after"));
 				// The scene override picks the second stinger for the way back.
@@ -336,8 +342,11 @@ void QaRunner::stepStarMigration()
 					e->setSceneTransitionOverride(a, kQaStinger, 0);
 				e->setCurrentScene(a);
 				const QString back = e->lastSwitchTransition();
+				const TransitionProbe backProbe = probeTransitionTo(a);
+				const bool backAnimated = backProbe.animating && backProbe.name == kQaStinger;
 				(*data)[QStringLiteral("overrideSwitchUsed")] = back;
-				const bool overrideOk = !secondStinger || back == kQaStinger;
+				(*data)[QStringLiteral("overrideSwitchAnimated")] = backAnimated;
+				const bool overrideOk = !secondStinger || (back == kQaStinger && backAnimated);
 				after(2200, [this, e, data, ok0, timingOk, overrideOk]() {
 					m_studio->stopRecording();
 					waitFor([e]() { return e->recordingStatus().phase == OutputPhase::Inactive ||
@@ -413,8 +422,11 @@ void QaRunner::stepStarPersist()
 	after(1500, [this, e, b, d, persisted]() mutable {
 		e->setCurrentScene(b);
 		d[QStringLiteral("switchUsed")] = e->lastSwitchTransition();
+		const TransitionProbe probe = probeTransitionTo(b);
+		d[QStringLiteral("switchAnimated")] = probe.animating && probe.name == kStarName;
 		after(2800, [this, e, d, persisted]() {
-			const bool ok = persisted && d[QStringLiteral("switchUsed")].toString() == kStarName;
+			const bool ok = persisted && d[QStringLiteral("switchUsed")].toString() == kStarName &&
+					d[QStringLiteral("switchAnimated")].toBool();
 			ok ? pass(QStringLiteral("Star stinger, second stinger and override survived the restart"), d)
 			   : fail(QStringLiteral("Transitions did not persist"), d);
 		});

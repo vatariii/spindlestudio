@@ -163,8 +163,8 @@ if (Test-Path $vodList) {
 	$a = @($pr.streams | Where-Object codec_type -eq 'audio')
 	$v = $pr.streams | Where-Object codec_type -eq 'video' | Select-Object -First 1
 	$checks['vod'] = [ordered]@{ video = "$($v.codec_name) $($v.width)x$($v.height)"; audioStreamsSeenByFFmpeg = $a.Count
-		note = 'The VOD track travels as Enhanced RTMP multitrack audio; ffmpeg may expose only the first track.'
-		ok = ($v.codec_name -eq 'h264' -and $a.Count -ge 1) }
+		note = 'The VOD track travels as Enhanced RTMP multitrack audio; the local listener records both tracks.'
+		ok = ($v.codec_name -eq 'h264' -and $a.Count -eq 2) }
 }
 $av1List = Join-Path $out 'last-av1-recording.txt'
 if (Test-Path $av1List) {

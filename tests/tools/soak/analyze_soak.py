@@ -17,6 +17,18 @@ A gate passes only when the slope and the larger of the two upper bounds are
 within the limit. The output frame counts (render lag, encoder skips, network
 drops) are read from the last sample and the step's summary.
 
+Memory is gated twice: the main process ("privateMB") and the app's process
+family without the QA step's RTMP listener ("familyPrivateNoListenerMB": the
+browser and muxer children are the app's, the listener is the harness's).
+
+Only a soak planned and run for at least 240 minutes, with the protocol's
+30-minute warm-up, qualifies. Anything shorter is printed as TRIAL (not
+qualifying) and the script exits 4, even when every gate is ok. A soak whose
+overlay was off or never reloaded did not run the protocol's workload: its
+"workloadComplete" gate is NOT RUN, which is not ok.
+
+Exit codes: 0 qualifying and every gate ok, 2 a gate not ok, 4 a trial.
+
 Standard library only: the soak machine needs nothing installed.
 """
 
@@ -29,10 +41,16 @@ import sys
 GATES = {
     # series: (slope limit per minute, upper-bound limit per minute)
     "privateMB": (0.05, 0.08),
+    "familyPrivateNoListenerMB": (0.05, 0.08),
     "handles": (0.1, 0.1),
     "gdi": (0.1, 0.1),
     "user": (0.1, 0.1),
 }
+# Series that older harness versions did not sample: missing is a gate not ok
+# (named so), not a gate silently skipped.
+REQUIRED = ["privateMB", "familyPrivateNoListenerMB", "handles", "gdi", "user"]
+QUALIFYING_MINUTES = 240
+QUALIFYING_WARMUP = 30
 REPORTED = ["workingSetMB", "heapMB", "libobsAllocs", "threads", "familyPrivateMB", "family",
             "chatRows", "chatLayouts", "activityRows", "audit", "alertHistory"]
 
@@ -149,6 +167,12 @@ def main():
     for key in list(GATES) + REPORTED:
         pts = [(s["t"] / 60.0, float(s[key])) for s in after if key in s and s[key] is not None]
         if len(pts) < 12:
+            if key in GATES and key in REQUIRED and len(after) >= 12:
+                out["gates"][key + "Slope"] = {
+                    "ok": False,
+                    "why": ("not sampled by this harness version" if not pts
+                            else "only %d samples after the warm-up" % len(pts)),
+                }
             continue
         x = [p[0] for p in pts]
         y = [p[1] for p in pts]
@@ -192,6 +216,16 @@ def main():
     out["gates"]["ranFullLength"] = {"endReason": summary.get("endReason"), "ranMinutes": summary.get("ranMinutes"),
                                      "planned": summary.get("minutes"),
                                      "ok": summary.get("endReason") == "time"}
+    # The protocol's workload includes the overlay, reloaded on its schedule; a soak
+    # without it measured something else.
+    load = summary.get("load") or {}
+    reloads = load.get("overlayReloads")
+    if load.get("overlay") is True and isinstance(reloads, (int, float)) and reloads > 0:
+        out["gates"]["workloadComplete"] = {"status": "ok", "overlay": True, "overlayReloads": reloads, "ok": True}
+    else:
+        out["gates"]["workloadComplete"] = {
+            "status": "NOT RUN", "overlay": load.get("overlay"), "overlayReloads": reloads, "ok": False,
+            "why": "the overlay workload did not run (overlay off or never reloaded)"}
     if args.extra:
         with open(args.extra, encoding="utf-8") as f:
             extra = json.load(f)
@@ -199,17 +233,34 @@ def main():
             if isinstance(v, dict) and "ok" in v:
                 out["gates"][k] = v
     out["ok"] = all(g.get("ok") for g in out["gates"].values())
+    # Qualifying only for the protocol's length and warm-up, planned and run.
+    planned = summary.get("minutes")
+    ran = summary.get("ranMinutes")
+    reasons = []
+    if not isinstance(planned, (int, float)) or planned < QUALIFYING_MINUTES:
+        reasons.append("planned %s min, the protocol needs %d" % (planned, QUALIFYING_MINUTES))
+    if not isinstance(ran, (int, float)) or ran < QUALIFYING_MINUTES:
+        reasons.append("ran %s min, the protocol needs %d" % (ran, QUALIFYING_MINUTES))
+    if warm != QUALIFYING_WARMUP:
+        reasons.append("warm-up %s min, the protocol needs %d" % (warm, QUALIFYING_WARMUP))
+    out["qualifying"] = not reasons
+    out["notQualifyingBecause"] = reasons
+    out["verdict"] = ("TRIAL (not qualifying): " + "; ".join(reasons)) if reasons else (
+        "QUALIFYING: " + ("every gate ok" if out["ok"] else "a gate is not ok"))
     out = rounded(out)
     with open(args.out, "w", encoding="utf-8") as f:
         json.dump(out, f, indent=2)
     for k, g in out["gates"].items():
-        print("%-22s %s" % (k, "ok" if g.get("ok") else "FAIL"))
+        print("%-32s %s" % (k, "ok" if g.get("ok") else (g.get("status") if g.get("status") == "NOT RUN" else "FAIL")))
     for k in GATES:
         st = out["series"].get(k)
         if st:
             print("  %-14s slope %+.5f /min  HAC %s  bootstrap %s" % (
                 k, st["slopePerMin"], st["hac"]["ci95"], st["blockBootstrap"]["ci95"]))
-    return 0 if out["ok"] else 2
+    print(out["verdict"])
+    if not out["ok"]:
+        return 2
+    return 0 if out["qualifying"] else 4
 
 
 if __name__ == "__main__":

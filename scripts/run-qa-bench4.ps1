@@ -40,6 +40,10 @@
 # then incomplete by design. -StopIfRunning takes process name patterns, separated
 # by commas: the comparison refuses to start, and stops before the next run, while one
 # is running (for example a game that would compete for the machine).
+# The protocol needs five valid pairs per workload (-Passes 5, the default); with
+# fewer, every gate of that workload is NOT QUALIFYING. The script exits 0 only when
+# every gate of every workload passed and no owner file changed; the last line
+# names the verdict per workload.
 # Results: <OutRoot>\s4-bench-summary.md / .json, and one folder per run.
 param(
 	[string]$OutRoot = 'C:\SpindleQA\s4-bench',
@@ -49,7 +53,7 @@ param(
 	[string]$FFmpeg = '',
 	[double]$Minutes = 10,
 	[string]$Workloads = '1,2,3',
-	[int]$Passes = 1,
+	[int]$Passes = 5,
 	[int]$PauseSec = 120,
 	[int]$WarmupSec = 120,
 	[int]$ThermalWarmupSec = 300,
@@ -66,6 +70,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'qa-chromium-switches.ps1')
+. (Join-Path $PSScriptRoot 'qa-owner-files.ps1')
 $abs = { param($p) if ([System.IO.Path]::IsPathRooted($p)) { $p } else { Join-Path $root $p } }
 $bin = Join-Path (& $abs $BuildDir) "rundir\$Config\bin\64bit"
 $exe = Join-Path $bin 'spindle-studio.exe'
@@ -119,9 +124,9 @@ function Get-Hashes {
 	$h = [ordered]@{}
 	$files = @()
 	if (Test-Path $obsData) {
-		$files += Get-ChildItem (Join-Path $obsData 'basic') -Recurse -File -Include *.json, *.ini -ErrorAction SilentlyContinue |
-			Where-Object { $_.Name -ne 'service.json' }
-		$files += Get-ChildItem $obsData -File -Filter 'global.ini' -ErrorAction SilentlyContinue
+		# Every file under basic\ and global.ini; service.json (the stream key) and its
+		# copies are skipped by name, never read or hashed (qa-owner-files.ps1).
+		$files += Get-QaObsOwnerFiles $obsData
 	}
 	if (Test-Path $studioData) {
 		$files += Get-ChildItem (Join-Path $studioData 'collections') -File -Filter *.json -ErrorAction SilentlyContinue
@@ -473,11 +478,24 @@ foreach ($step in $plan) {
 }
 
 $after = Get-Hashes
-$changed = @($before.Keys | Where-Object { $after[$_] -ne $before[$_] }) + @($after.Keys | Where-Object { -not $before.Contains($_) })
+# Both ways: a file added, removed or changed.
+$owner = Compare-QaOwnerHashes $before $after
+$changed = @($owner.changed | ForEach-Object { "changed $_" }) + @($owner.removed | ForEach-Object { "removed $_" }) +
+	@($owner.added | ForEach-Object { "added $_" })
 & $python -I $benchPy compare --plan (Join-Path $OutRoot 's4-bench-order.json') --summaries $summaries --out (Join-Path $OutRoot 's4-bench-summary.json') --markdown (Join-Path $OutRoot 's4-bench-summary.md') | Out-Host
 $compareCode = $LASTEXITCODE
+$verdict = ''
+$summaryJson = Join-Path $OutRoot 's4-bench-summary.json'
+if (Test-Path $summaryJson) { $verdict = (Get-Content $summaryJson -Raw | ConvertFrom-Json).verdict }
+if (-not $verdict) { $verdict = 'no verdict written' }
 Write-Host ("ownerFilesUnchanged: {0} ({1} files)" -f $(if ($changed.Count) { 'CHANGED: ' + ($changed -join ', ') } else { 'OK' }), $before.Count)
-if ($compareCode -eq 2) { Write-Host 'comparison: INCOMPLETE (runs left out, listed above)' }
-elseif ($compareCode -ne 0) { Write-Host "comparison: FAILED (compare exit $compareCode)" }
-else { Write-Host 'comparison: complete' }
+# compare exits 3 when a gate is FAIL, n/a or NOT QUALIFYING (fewer than five valid
+# pairs), 2 when every gate passed but a run was left out, 0 only when all passed.
+$state = switch ($compareCode) {
+	0 { 'ALL GATES PASS' }
+	2 { 'INCOMPLETE (runs left out, listed above)' }
+	3 { 'NOT ALL GATES PASS' }
+	default { "FAILED (compare exit $compareCode)" }
+}
+Write-Host "comparison: $state - $verdict"
 if ($changed.Count -or $compareCode -ne 0) { exit 1 }

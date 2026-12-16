@@ -378,6 +378,67 @@ void QaRunner::stepStage4Studio()
 		});
 	});
 
+	// ENG-1: the editor outline is drawn from libobs' per-item selected flag, so
+	// a scene that stops being edited must not keep it.
+	auto uuidOf = [eng](const QString &name) {
+		for (const SceneInfo &sc : eng->scenes())
+			if (sc.name == name)
+				return sc.uuid;
+		return QString();
+	};
+	auto selectedIn = [eng](const QString &scene) {
+		int n = 0;
+		for (const SceneItemInfo &i : eng->sceneItems(scene))
+			if (i.selected)
+				++n;
+		return n;
+	};
+	// Selects the first item of `from`, moves the editor to `to` and back with
+	// `go`, and records how many items are still flagged in either scene.
+	auto staleSelection = [=](const QString &key, std::function<void(const QString &)> go, auto next) {
+		const QString from = uuidOf(kRed);
+		const QString to = uuidOf(kBlue);
+		const QVector<SceneItemInfo> items = eng->sceneItems(from);
+		if (!expect(!from.isEmpty() && !to.isEmpty() && !items.isEmpty(),
+			    QStringLiteral("%1: QA scenes not found").arg(key)))
+			return next();
+		go(from);
+		eng->selectItem(from, items.first().id);
+		const int flagged = selectedIn(from);
+		const int64_t engineSel = eng->selectedItem();
+		after(300, [=]() {
+			go(to);
+			after(1300, [=]() {
+				const int whileAway = selectedIn(from);
+				go(from);
+				after(1300, [=]() {
+					QJsonObject s;
+					s[QStringLiteral("flaggedAfterSelect")] = flagged;
+					s[QStringLiteral("engineSelectedAfterSelect")] = double(engineSel);
+					s[QStringLiteral("flaggedInLeftSceneWhileAway")] = whileAway;
+					s[QStringLiteral("flaggedAfterReturn")] = selectedIn(from);
+					s[QStringLiteral("flaggedInOtherScene")] = selectedIn(to);
+					s[QStringLiteral("engineSelectedAfterReturn")] = double(eng->selectedItem());
+					expect(flagged == 1 && engineSel == items.first().id,
+					       QStringLiteral("%1: the item was not selected (%2 flagged)").arg(key).arg(flagged));
+					expect(whileAway == 0, QStringLiteral("%1: the scene left behind kept %2 selected item(s)")
+								       .arg(key)
+								       .arg(whileAway));
+					expect(selectedIn(from) == 0 && selectedIn(to) == 0 && eng->selectedItem() == 0,
+					       QStringLiteral("%1: a stale selection outline remains after switching back").arg(key));
+					(*d)[key] = s;
+					next();
+				});
+			});
+		});
+	};
+
+	// --- ENG-1 in Studio Mode: staging another scene clears the outline -------------------
+	steps->then([=](auto next) {
+		staleSelection(QStringLiteral("staleSelectionStudio"), [eng](const QString &u) { eng->selectScene(u); },
+			       next);
+	});
+
 	// --- settings keep the choice; leaving never changes Program --------------------------
 	steps->then([=](auto next) {
 		QString e;
@@ -413,6 +474,12 @@ void QaRunner::stepStage4Studio()
 		});
 	});
 
+	// --- ENG-1 without Studio Mode: a scene switch clears the outline ----------------------
+	steps->then([=](auto next) {
+		staleSelection(QStringLiteral("staleSelectionProgram"),
+			       [eng](const QString &u) { eng->setCurrentScene(u); }, next);
+	});
+
 	steps->done = [=]() {
 		if (!previous.isEmpty() && previous != kCollection) {
 			QString e;
@@ -421,7 +488,8 @@ void QaRunner::stepStage4Studio()
 		if (problems->isEmpty())
 			pass(QStringLiteral("Studio Mode: staged scene stays off Program and the recording until Transition; "
 					    "cut, fade, re-target and cut mid-fade end on the right scene; deleted preview "
-					    "falls back; nested staging warns; saved and reopened like OBS; leaving keeps Program"),
+					    "falls back; nested staging warns; saved and reopened like OBS; leaving keeps Program; "
+					    "no selection outline outlives a scene change"),
 			     *d);
 		else
 			fail(problems->join(QStringLiteral("; ")), *d);

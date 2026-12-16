@@ -28,6 +28,7 @@
 #include <QElapsedTimer>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QSet>
 #include <QObject>
 #include <QString>
 #include <QStringList>
@@ -196,6 +197,13 @@ private:
 	int m_index = -1;
 	QString m_current;
 	bool m_reported = true;
+	// Each step run is a generation; after() and waitFor() callbacks carry the
+	// one they were made in. Those of a step the watchdog failed are dropped;
+	// those of an earlier step that still run (its own clean-up) cannot record
+	// a result under the step that runs now (QAL-8).
+	quint64 m_generation = 0;
+	quint64 m_running = 0; // generation of the callback running now; 0: none
+	QSet<quint64> m_abandoned;
 	QElapsedTimer m_stepTimer;
 	QElapsedTimer m_total;
 	QTimer m_watchdog;

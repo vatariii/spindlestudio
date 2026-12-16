@@ -47,6 +47,7 @@ $ErrorActionPreference = 'Stop'
 $soakPartsGiven = $PSBoundParameters.ContainsKey('SoakParts')
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'qa-chromium-switches.ps1')
+. (Join-Path $PSScriptRoot 'qa-owner-files.ps1')
 $buildRoot = if (-not $BuildDir) { Join-Path $root 'build\x64' } elseif ([System.IO.Path]::IsPathRooted($BuildDir)) { $BuildDir } else { Join-Path $root $BuildDir }
 $bin = Join-Path $buildRoot "rundir\$Config\bin\64bit"
 $exe = Join-Path $bin 'spindle-studio.exe'
@@ -75,10 +76,9 @@ function Get-Hashes {
 	$h = [ordered]@{}
 	$files = @()
 	if (Test-Path $obsData) {
-		# service.json holds the stream key: it is left alone, not even hashed.
-		$files += Get-ChildItem (Join-Path $obsData 'basic') -Recurse -File -Include *.json, *.ini -ErrorAction SilentlyContinue |
-			Where-Object { $_.Name -ne 'service.json' }
-		$files += Get-ChildItem $obsData -File -Filter 'global.ini' -ErrorAction SilentlyContinue
+		# Every file under basic\ and global.ini; service.json (the stream key) and its
+		# copies are skipped by name, never read or hashed (qa-owner-files.ps1).
+		$files += Get-QaObsOwnerFiles $obsData
 	}
 	if (Test-Path $studioData) {
 		$files += Get-ChildItem (Join-Path $studioData 'collections') -File -Filter *.json -ErrorAction SilentlyContinue
@@ -197,12 +197,21 @@ foreach ($f in @($collCopy, $obsCopy)) { if (Test-Path $f) { Remove-Item -Litera
 
 # --- evidence ------------------------------------------------------------------
 $checks = [ordered]@{}
-$changed = @($before.Keys | Where-Object { $after[$_] -ne $before[$_] })
-$checks['ownerFilesUnchanged'] = [ordered]@{ files = $before.Count; changed = $changed.Count; ok = ($changed.Count -eq 0 -and $before.Count -gt 0) }
+$checks['ownerFilesUnchanged'] = Compare-QaOwnerHashes $before $after
 
 $recList = Join-Path $out 'last-star-recording.txt'
-if (Test-Path $recList) {
+# Only a list and a recording written by this run count: a file left in the same
+# OutRoot by an earlier run would otherwise be measured as this run's.
+$starExpected = ($Only.Count -eq 0) -or ($Only -contains 'star-migration')
+$starFresh = (Test-Path $recList) -and ((Get-Item $recList).LastWriteTime -gt $runStart)
+if ($starFresh) {
 	$rec = Get-Content $recList | Select-Object -First 1
+	if (-not $rec -or -not (Test-Path -LiteralPath $rec) -or (Get-Item -LiteralPath $rec).LastWriteTime -le $runStart) { $starFresh = $false }
+}
+if (-not $starFresh -and $starExpected) {
+	$checks['starRecording'] = [ordered]@{ ok = $false; why = 'no star recording written by this run (missing, or left by an earlier run)' }
+}
+if ($starFresh) {
 	$ErrorActionPreference = 'Continue'
 	$streams = (& $FFprobe -v error -show_streams -show_format -of json $rec 2>$null | Out-String | ConvertFrom-Json)
 	# Audio level per 100 ms window (RMS dBFS), to see the stinger's audio fade at its cut point.

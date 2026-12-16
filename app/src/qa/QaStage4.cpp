@@ -865,6 +865,7 @@ void QaRunner::stepStage4Insights()
 				m_window->showPage(QStringLiteral("insights"));
 				struct Tally {
 					int samples = 0;
+					int unreadable = 0; // a side showed no number: not compared
 					int mismatches = 0;
 					qint64 longestMs = 0;
 					qint64 runStart = -1;
@@ -882,7 +883,13 @@ void QaRunner::stepStage4Insights()
 						const QString b = number.match(tile->valueText()).captured(1);
 						++t->samples;
 						const qint64 now = t->clock.elapsed();
-						if (a != b) {
+						if (a.isEmpty() || b.isEmpty()) {
+							// Two empty readings are not two equal ones.
+							++t->unreadable;
+							if (t->examples.size() < 5)
+								t->examples.append(QStringLiteral("unreadable: strip '%1' / tile '%2'")
+											   .arg(strip->renderText(), tile->valueText()));
+						} else if (a != b) {
 							++t->mismatches;
 							if (t->runStart < 0)
 								t->runStart = now;
@@ -897,6 +904,7 @@ void QaRunner::stepStage4Insights()
 						timer->stop();
 						timer->deleteLater();
 						QJsonObject d{{QStringLiteral("samples"), t->samples},
+							      {QStringLiteral("unreadable"), t->unreadable},
 							      {QStringLiteral("mismatches"), t->mismatches},
 							      {QStringLiteral("longestMismatchMs"), double(t->longestMs)},
 							      {QStringLiteral("examples"), t->examples},
@@ -908,13 +916,18 @@ void QaRunner::stepStage4Insights()
 									    .arg(t->mismatches)
 									    .arg(t->samples)
 									    .arg(t->longestMs);
+						// At least nine samples in ten must show a number on both sides.
+						if (t->samples == 0 || t->unreadable * 10 > t->samples)
+							problems << QStringLiteral("no number to compare in %1 of %2 samples")
+									    .arg(t->unreadable)
+									    .arg(t->samples);
 						const QJsonObject shown = pdhResult.value(QStringLiteral("shown")).toObject();
 						if (problems.isEmpty())
 							pass(QStringLiteral("GPU counters: 0 collections while Insights was hidden "
 									    "(twice), %1 a minute while shown; the render tile "
-									    "matched the performance strip in all %2 samples over 10 s")
+									    "matched the performance strip in all %2 compared samples over 10 s")
 								     .arg(shown.value(QStringLiteral("gpuQueriesPerMinute")).toDouble())
-								     .arg(t->samples),
+								     .arg(t->samples - t->unreadable),
 							     d);
 						else
 							fail(problems.join(QStringLiteral("; ")), d);

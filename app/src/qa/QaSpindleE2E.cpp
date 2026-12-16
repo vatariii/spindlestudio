@@ -269,7 +269,6 @@ void QaRunner::stepSpindleE2E()
 				return next();
 			}
 			(*d)[QStringLiteral("pipeIsTestName")] = true;
-			(*d)[QStringLiteral("productionPipeUntouched")] = pipe != music::SpindleControl::productionPipeName();
 			c->setPipeName(pipe);
 			c->setWanted(viewer, true);
 			m_window->showPage(QStringLiteral("music"));
@@ -447,7 +446,7 @@ void QaRunner::stepSpindleE2E()
 	// --- mark played, re-check, resolve, remove, cancel: each through the row's menu -----------------
 	steps->then([=](auto next) {
 		viaMenu(QStringLiteral("Paper Satellites"), QStringLiteral("Mark played"), QStringLiteral("request.markPlayed"),
-			false, [=](const music::ControlReply &r) {
+			true, [=](const music::ControlReply &r) {
 				(*d)[QStringLiteral("markPlayed")] = replyJson(r);
 				expect(r.accepted(), QStringLiteral("mark played not accepted: %1").arg(r.reason));
 				waitState(QStringLiteral("Paper Satellites"), QStringLiteral("played"), 4000, [=](bool ok) {
@@ -477,7 +476,7 @@ void QaRunner::stepSpindleE2E()
 				       stateOf(c, QStringLiteral("Slow Orbit")) == QLatin1String("confirming"); },
 			4000, [=](bool) {
 				viaMenu(QStringLiteral("Slow Orbit"), QStringLiteral("It is not in the player"),
-					QStringLiteral("request.resolve"), false, [=](const music::ControlReply &r) {
+					QStringLiteral("request.resolve"), true, [=](const music::ControlReply &r) {
 						(*d)[QStringLiteral("resolve")] = replyJson(r);
 						expect(r.accepted(), QStringLiteral("resolve not accepted: %1").arg(r.reason));
 						waitState(QStringLiteral("Slow Orbit"), QStringLiteral("removed"), 4000, [=](bool ok) {

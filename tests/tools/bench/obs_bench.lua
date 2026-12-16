@@ -17,13 +17,25 @@
 -- No network: the stream goes to the local listener the driver started, and
 -- obs-websocket is not used. Frames skipped by encoding lag are not exposed to
 -- scripts; the driver reads them, like the other end counters, from the log.
+--
+-- Not equal between the two halves, and stated in the comparison output: OBS
+-- runs script timers on libobs's graphics thread, so this driver's own work
+-- (the javascript_event calls, the media restarts, the counter reads) is done
+-- on the thread that renders the frames, where QaBench4.cpp works on Spindle
+-- Studio's UI thread. To keep that cost small, a sample is only formatted and
+-- kept in memory; the samples file is written in one go after both outputs
+-- have stopped (the file itself is created when the outputs start, so the
+-- driver can see that the run began). The done file carries "liveAtUnix", the
+-- wall clock (whole seconds) at which the measured window began, so the
+-- driver can place process samples in the same window as Spindle Studio's.
 
 obs = obslua
 
 local S = {}
 local st = {
 	started = false, live = false, done = false, n = 0, messages = 0, alerts = 0, seq = 0,
-	clock0 = 0, lag0 = 0, total0 = 0, lastBytes = 0, lastT = 0, problems = {}, file = nil,
+	clock0 = 0, wall0 = nil, lag0 = 0, total0 = 0, lastBytes = 0, lastT = 0, problems = {},
+	file = nil, lines = {},
 }
 local COLORS = { "#9B7BFF", "#5FD3A2", "#FF8A65", "#64B5F6", "#F06292", "#FFD54F" }
 
@@ -93,11 +105,17 @@ local function sample()
 	local parts = {}
 	for _, kv in ipairs(s) do table.insert(parts, jstr(kv[1]) .. ":" .. jnum(kv[2])) end
 	local line = "{" .. table.concat(parts, ",") .. "}"
-	if st.file then
-		st.file:write(line, "\n")
-		st.file:flush()
-	end
+	-- Kept in memory; written by write_samples() once the outputs have stopped.
+	table.insert(st.lines, line)
 	return line
+end
+
+local function write_samples()
+	if not st.file then return end
+	for _, line in ipairs(st.lines) do st.file:write(line, "\n") end
+	st.lines = {}
+	st.file:close()
+	st.file = nil
 end
 
 local function send_message()
@@ -134,6 +152,7 @@ local function write_done(last)
 	f:write("{", '"ok":', (#st.problems == 0) and "true" or "false",
 		',"workload":', jnum(S.workload), ',"minutes":', jnum(S.minutes),
 		',"messages":', jnum(st.messages), ',"alerts":', jnum(st.alerts), ',"ticks":', jnum(st.n),
+		',"liveAtUnix":', jnum(st.wall0),
 		',"problems":[', table.concat(probs, ","), '],"last":', last or "null", "}\n")
 	f:close()
 end
@@ -145,7 +164,7 @@ wait_stopped = function()
 	if stopped or now_s() - st.stopAt > 90 then
 		obs.remove_current_callback()
 		if not stopped then problem("the outputs did not stop") end
-		if st.file then st.file:close(); st.file = nil end
+		write_samples()
 		write_done(st.last)
 	end
 end
@@ -181,6 +200,7 @@ end
 local function begin()
 	st.live = true
 	st.clock0 = now_s()
+	st.wall0 = os.time()
 	st.lastT = 0
 	st.lag0 = obs.obs_get_lagged_frames()
 	st.total0 = obs.obs_get_total_frames()
@@ -247,5 +267,5 @@ function script_load(settings)
 end
 
 function script_unload()
-	if st.file then st.file:close(); st.file = nil end
+	write_samples()
 end

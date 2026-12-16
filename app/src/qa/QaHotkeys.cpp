@@ -87,7 +87,9 @@ void QaRunner::stepStage4Hotkeys()
 	const QStringList refused = {QStringLiteral("A"), QStringLiteral("Shift+A"), QStringLiteral("F5"),
 				     QStringLiteral("Ctrl+C"), QStringLiteral("Ctrl+R"), QStringLiteral("Ctrl+3"),
 				     QStringLiteral("Meta+A"), QStringLiteral("Alt+F4"), QStringLiteral("Ctrl+Alt+Del"),
-				     QStringLiteral("Ctrl+Shift+!")};
+				     QStringLiteral("Ctrl+Shift+!"), QStringLiteral("Ctrl+Up"), QStringLiteral("Ctrl+Down"),
+				     QStringLiteral("Ctrl+Left"), QStringLiteral("Ctrl+Shift+Right"), QStringLiteral("Ctrl+Home"),
+				     QStringLiteral("Ctrl+PgDown"), QStringLiteral("Ctrl+Del")};
 	for (const QString &k : refused) {
 		const QString why = GlobalHotkeys::refusal(QKeySequence::fromString(k, QKeySequence::PortableText));
 		refusals[k] = why;
@@ -175,6 +177,13 @@ void QaRunner::stepStage4Hotkeys()
 
 	// --- presses (as Windows posts them) act through the normal paths ------------------------
 	m_window->showPage(QStringLiteral("broadcast"));
+	// The scene hotkeys need somewhere to go: with one scene they would pass
+	// without testing anything (QAX-3).
+	if (eng->scenes().size() < 2) {
+		QString err;
+		eng->createScene(QStringLiteral("QA hotkeys second scene"), &err);
+	}
+	expect(eng->scenes().size() >= 2, QStringLiteral("no second scene for the scene hotkeys"));
 	const QString programBefore = eng->currentSceneUuid();
 	expect(hk->qaPost(QStringLiteral("studio.toggle")), QStringLiteral("toggle message not posted"));
 	after(400, [=]() {
@@ -183,12 +192,12 @@ void QaRunner::stepStage4Hotkeys()
 		expect(hk->qaPost(QStringLiteral("scene.next")), QStringLiteral("next-scene message not posted"));
 		after(300, [=]() {
 			const QString staged = eng->previewSceneUuid();
-			const bool moved = eng->scenes().size() < 2 || staged != previewBefore;
+			const bool moved = !staged.isEmpty() && staged != previewBefore;
 			expect(moved, QStringLiteral("the next-scene hotkey did not change Preview"));
 			expect(eng->currentSceneUuid() == programBefore, QStringLiteral("the next-scene hotkey changed Program"));
 			expect(hk->qaPost(QStringLiteral("studio.transition")), QStringLiteral("transition message not posted"));
 			after(1500, [=]() {
-				const bool committed = eng->scenes().size() < 2 || eng->currentSceneUuid() == staged;
+				const bool committed = eng->currentSceneUuid() == staged;
 				expect(committed, QStringLiteral("the Transition hotkey did not commit Preview"));
 				alerts::AlertEngine *ae = alerts::AlertEngine::instance();
 				const bool pausedBefore = ae && ae->paused();

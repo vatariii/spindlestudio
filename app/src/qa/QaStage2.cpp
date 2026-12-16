@@ -6,6 +6,7 @@
 // random throwaway values stored in the isolated QA credential namespace and
 // removed afterwards.
 #include "qa/QaRunner.hpp"
+#include "qa/QaTransitionProbe.hpp"
 
 #include "app/Diagnostics.hpp"
 #include "app/Studio.hpp"
@@ -274,6 +275,10 @@ void QaRunner::stepStreamLocal()
 					(*d)[QStringLiteral("loopbackTest")] = st.loopbackTest;
 					(*d)[QStringLiteral("server")] = st.serverDisplay;
 					(*d)[QStringLiteral("dropped")] = int(st.droppedFrames);
+					(*d)[QStringLiteral("totalFrames")] = int(st.totalFrames);
+					// Live to a listener on this computer: at most 1 % of the frames dropped.
+					(*d)[QStringLiteral("liveFramesOk")] =
+						st.totalFrames > 0 && qint64(st.droppedFrames) * 100 <= qint64(st.totalFrames);
 					(*d)[QStringLiteral("adjustments")] = QJsonArray::fromStringList(st.adjustments);
 					m_window->showPage(QStringLiteral("broadcast"));
 					(*d)[QStringLiteral("screenshotLive")] = shot(m_window, QStringLiteral("stream-local-live"));
@@ -314,10 +319,16 @@ void QaRunner::stepStreamLocal()
 												(*d)[QStringLiteral("endPhase")] = streamPhaseName(st.phase);
 												(*d)[QStringLiteral("screenshotEnded")] = shot(m_window, QStringLiteral("stream-local-ended"));
 												const bool idle = st.phase == StreamPhase::Idle;
+												const bool framesOk = (*d)[QStringLiteral("liveFramesOk")].toBool();
 												if (!listener2->waitForFinished(10000))
 													listener2->kill();
-												finish(idle, idle ? QStringLiteral("Connecting → live → (listener killed) reconnecting → live → ended; both listener files written")
-														  : QStringLiteral("Stream did not end cleanly: ") + st.lastError);
+												finish(idle && framesOk,
+												       !idle ? QStringLiteral("Stream did not end cleanly: ") + st.lastError
+												       : !framesOk
+													       ? QStringLiteral("Stream dropped %1 of %2 frames while live (more than 1 %)")
+															 .arg((*d)[QStringLiteral("dropped")].toInt())
+															 .arg((*d)[QStringLiteral("totalFrames")].toInt())
+													       : QStringLiteral("Connecting → live → (listener killed) reconnecting → live → ended; both listener files written"));
 											});
 									});
 								});
@@ -588,8 +599,16 @@ void QaRunner::stepRecordAv1()
 							if (out.open(QIODevice::WriteOnly | QIODevice::Truncate))
 								out.write(QDir::toNativeSeparators(st.path).toUtf8());
 							restore();
+							// At most 1 % of the frames dropped.
+							const bool framesOk = active.totalFrames > 0 &&
+									      qint64(active.droppedFrames) * 100 <= qint64(active.totalFrames);
 							const bool ok = st.phase == OutputPhase::Inactive && fi.size() > 0 &&
 									active.encoderName.contains(QLatin1String("AV1"), Qt::CaseInsensitive);
+							if (ok && !framesOk)
+								return fail(QStringLiteral("AV1 recording dropped %1 of %2 frames (more than 1 %)")
+										    .arg(active.droppedFrames)
+										    .arg(active.totalFrames),
+									    d);
 							ok ? pass(QStringLiteral("Recorded %1 with %2").arg(fi.fileName(), active.encoderName), d)
 							   : fail(QStringLiteral("AV1 recording mismatch: ") + st.lastError, d);
 						});
@@ -704,18 +723,33 @@ void QaRunner::stepStreamRecord()
 				after(seconds * 500, [this, d]() {
 					(*d)[QStringLiteral("screenshot")] = shot(m_window, QStringLiteral("stream-record-active"));
 				});
+				// libobs's render and encoder counters run for the whole session:
+				// what this step judges is what happened while both outputs ran.
+				const EngineStats base = e->stats(QString());
 				after(seconds * 1000, [=]() {
 					const StreamStatus st = e->streamingStatus();
 					const OutputStatus rec = e->recordingStatus();
 					const EngineStats es = e->stats(QString());
+					const qint64 lagged = qint64(es.renderLagged) - qint64(base.renderLagged);
+					const qint64 rendered = qint64(es.renderTotal) - qint64(base.renderTotal);
+					const qint64 skipped = qint64(es.encodeSkipped) - qint64(base.encodeSkipped);
+					const qint64 encoded = qint64(es.encodeTotal) - qint64(base.encodeTotal);
 					QJsonArray issues;
 					for (const OverloadIssue &i : m_window->performanceStrip()->overload().active())
 						issues.append(QJsonObject{{QStringLiteral("cause"), OverloadAnalyzer::causeId(i.cause)},
 									  {QStringLiteral("evidence"), i.evidence}});
 					(*d)[QStringLiteral("video")] = QStringLiteral("%1x%2").arg(es.outputWidth).arg(es.outputHeight);
 					(*d)[QStringLiteral("fps")] = es.activeFps;
-					(*d)[QStringLiteral("renderLagged")] = int(es.renderLagged);
-					(*d)[QStringLiteral("encodeSkipped")] = int(es.encodeSkipped);
+					(*d)[QStringLiteral("renderLagged")] = double(lagged); // while both ran
+					(*d)[QStringLiteral("renderTotal")] = double(rendered);
+					(*d)[QStringLiteral("encodeSkipped")] = double(skipped);
+					(*d)[QStringLiteral("encodeTotal")] = double(encoded);
+					// At most 1 % late, skipped or dropped, each against its own total.
+					const bool framesOk = rendered > 0 && lagged * 100 <= rendered && encoded > 0 &&
+							      skipped * 100 <= encoded && st.totalFrames > 0 &&
+							      qint64(st.droppedFrames) * 100 <= qint64(st.totalFrames) &&
+							      rec.totalFrames > 0 && qint64(rec.droppedFrames) * 100 <= qint64(rec.totalFrames);
+					(*d)[QStringLiteral("framesOk")] = framesOk;
 					(*d)[QStringLiteral("streamEncoder")] = st.encoderName;
 					(*d)[QStringLiteral("streamSize")] = QStringLiteral("%1x%2").arg(st.width).arg(st.height);
 					(*d)[QStringLiteral("streamKbps")] = std::round(st.kbps);
@@ -743,10 +777,23 @@ void QaRunner::stepStreamRecord()
 								out.write((QDir::toNativeSeparators(done.path) + QLatin1Char('\n') +
 									   QDir::toNativeSeparators(flv))
 										  .toUtf8());
-							const bool ok = e->streamingStatus().phase == StreamPhase::Idle &&
-									done.phase == OutputPhase::Inactive && fi.size() > 0 &&
-									rec.encoderName.contains(QLatin1String("AV1"), Qt::CaseInsensitive) &&
-									st.encoderName.contains(QLatin1String("264"));
+							const bool outputsOk = e->streamingStatus().phase == StreamPhase::Idle &&
+									       done.phase == OutputPhase::Inactive && fi.size() > 0 &&
+									       rec.encoderName.contains(QLatin1String("AV1"), Qt::CaseInsensitive) &&
+									       st.encoderName.contains(QLatin1String("264"));
+							const bool ok = outputsOk && framesOk;
+							if (outputsOk && !framesOk)
+								return fin(false, QStringLiteral("More than 1 % of frames late, skipped or dropped "
+												 "(lagged %1 of %2, skipped %3 of %4, stream %5 of %6, "
+												 "recording %7 of %8)")
+											  .arg(lagged)
+											  .arg(rendered)
+											  .arg(skipped)
+											  .arg(encoded)
+											  .arg(st.droppedFrames)
+											  .arg(st.totalFrames)
+											  .arg(rec.droppedFrames)
+											  .arg(rec.totalFrames));
 							fin(ok, ok ? QStringLiteral("Streamed (%1, %2 dropped of %3) and recorded (%4, %5 dropped of %6) together; %7 overload finding(s)")
 									     .arg(st.encoderName)
 									     .arg(st.droppedFrames)
@@ -1004,12 +1051,25 @@ void QaRunner::stepTransitions()
 			e->applyTransition(orig);
 			e->setCurrentScene(mainSceneUuid().isEmpty() ? a : mainSceneUuid());
 			bool ok = !results->isEmpty();
-			for (const QJsonValue &v : *results)
-				ok = ok && (v.toObject().value(QStringLiteral("ok")).toBool() ||
-					    v.toObject().value(QStringLiteral("skipped")).toBool());
+			int checked = 0;
+			QStringList skipped;
+			for (const QJsonValue &v : *results) {
+				const QJsonObject o = v.toObject();
+				if (o.value(QStringLiteral("skipped")).toBool()) {
+					skipped << o.value(QStringLiteral("type")).toString();
+					continue;
+				}
+				++checked;
+				ok = ok && o.value(QStringLiteral("ok")).toBool();
+			}
 			const QJsonObject d{{QStringLiteral("transitions"), *results}};
-			ok ? pass(QStringLiteral("%1 transition type(s) switched scenes").arg(results->size()), d)
-			   : fail(QStringLiteral("A transition did not complete"), d);
+			const QString note = skipped.isEmpty()
+						     ? QString()
+						     : QStringLiteral(" (not checked: %1, no stinger file in the script)")
+							       .arg(skipped.join(QStringLiteral(", ")));
+			ok && checked > 0
+				? pass(QStringLiteral("%1 transition type(s) switched scenes as themselves%2").arg(checked).arg(note), d)
+				: fail(QStringLiteral("A transition did not complete, or was replaced by a cut%1").arg(note), d);
 			return;
 		}
 		const QString type = types->at(*index);
@@ -1034,9 +1094,18 @@ void QaRunner::stepTransitions()
 		e->setCurrentScene(a);
 		after(500, [this, e, type, results, next, a, b]() {
 			e->setCurrentScene(b);
-			after(1600, [this, e, type, results, next, b]() {
-				const bool ok = e->currentSceneUuid() == b;
-				QJsonObject r{{QStringLiteral("type"), type}, {QStringLiteral("ok"), ok}};
+			// What libobs is doing now: the requested type is the program output,
+			// and it animates (a cut does not); the engine's own note of the
+			// switch would name the transition even after a silent cut.
+			const TransitionProbe probe = probeTransitionTo(b);
+			const bool isCut = type == QLatin1String("cut_transition");
+			const bool asRequested = probe.output && probe.id == type && (isCut ? !probe.animating : probe.animating);
+			after(1600, [this, e, type, results, next, b, probe, asRequested]() {
+				const bool ok = e->currentSceneUuid() == b && asRequested;
+				QJsonObject r{{QStringLiteral("type"), type},
+					      {QStringLiteral("ok"), ok},
+					      {QStringLiteral("outputTransition"), probe.id},
+					      {QStringLiteral("animated"), probe.animating}};
 				if (type == QLatin1String("obs_stinger_transition"))
 					r[QStringLiteral("screenshot")] = shot(m_window, QStringLiteral("transition-stinger"));
 				results->append(r);

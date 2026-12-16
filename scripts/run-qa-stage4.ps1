@@ -16,6 +16,10 @@
 #   powershell -File scripts/run-qa-stage4.ps1 -OutRoot <earlier run> -Reanalyse -Tag s4-again
 #       (measures the recordings of an earlier alert-stress run again, without
 #        starting the app)
+#
+# Exit codes: 0 every step passed and every file check is ok; 1 a step failed;
+# 2 a file check is not ok (a step that skipped, an owner file added, removed or
+# changed, a recording that did not measure up).
 param(
 	[string]$OutRoot = (Join-Path $env:TEMP 'spindle-studio-qa-stage4'),
 	[string]$Config = 'RelWithDebInfo',
@@ -36,6 +40,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'qa-chromium-switches.ps1')
+. (Join-Path $PSScriptRoot 'qa-owner-files.ps1')
 $buildRoot = if (-not $BuildDir) { Join-Path $root 'build\x64' } elseif ([System.IO.Path]::IsPathRooted($BuildDir)) { $BuildDir } else { Join-Path $root $BuildDir }
 $bin = Join-Path $buildRoot "rundir\$Config\bin\64bit"
 $exe = Join-Path $bin 'spindle-studio.exe'
@@ -66,10 +71,9 @@ function Get-Hashes {
 	$h = [ordered]@{}
 	$files = @()
 	if (Test-Path $obsData) {
-		# service.json holds the stream key: it is left alone, not even hashed.
-		$files += Get-ChildItem (Join-Path $obsData 'basic') -Recurse -File -Include *.json, *.ini -ErrorAction SilentlyContinue |
-			Where-Object { $_.Name -ne 'service.json' }
-		$files += Get-ChildItem $obsData -File -Filter 'global.ini' -ErrorAction SilentlyContinue
+		# Every file under basic\ and global.ini; service.json (the stream key) and its
+		# copies are skipped by name, never read or hashed (qa-owner-files.ps1).
+		$files += Get-QaObsOwnerFiles $obsData
 	}
 	if (Test-Path $studioData) {
 		$files += Get-ChildItem (Join-Path $studioData 'collections') -File -Filter *.json -ErrorAction SilentlyContinue
@@ -112,6 +116,11 @@ if (-not (Test-Path $syncFileB)) {
 # in the program sound shows as a dip in it. The alert's 1 kHz tone is told
 # apart from it by filtering.
 $stressTone = Join-Path $media 'steady-200hz.flac'
+# Its level in the recordings, as every earlier run measured it (5 ms RMS windows
+# after the 350 Hz low-pass: -51.9 to -52.0 dBFS, the app's mix and the source's
+# volume included). A run more than 3 dB from it did not record the tone as set
+# up, and the gap search below would not be calibrated.
+$SteadyToneExpectedDb = -52.0
 if (-not (Test-Path $stressTone)) {
 	Invoke-FF @('-y', '-f', 'lavfi', '-i', 'sine=f=200:sample_rate=48000:d=600', '-af', 'volume=0.0447', '-ac', '2', '-c:a', 'flac', $stressTone)
 }
@@ -204,6 +213,26 @@ function Get-Rms([string]$File, [string]$Filter = '', [int]$Win = 480) {
 	$txt = & $FFmpeg -hide_banner -nostats -i $File -map 0:a:0 -af $chain -f null - 2>&1 | Out-String
 	return @([regex]::Matches($txt, 'RMS_level=(-?[\d.]+|-inf)') | ForEach-Object { if ($_.Groups[1].Value -eq '-inf') { -200.0 } else { [double]$_.Groups[1].Value } })
 }
+# Stretches where every sample of the (filtered) sound stays below $NoiseDb dBFS for
+# at least $MinS seconds, at sample resolution (ffmpeg silencedetect), on the same
+# timeline as Get-Rms. Returns start and end in seconds; a stretch still open at
+# the end of the file ends there.
+function Get-Silences([string]$File, [string]$Filter, [double]$NoiseDb, [double]$MinS) {
+	$inv = [Globalization.CultureInfo]::InvariantCulture
+	$chain = 'aresample=48000:async=1:first_pts=0'
+	if ($Filter) { $chain += ",$Filter" }
+	$chain += ',silencedetect=noise=' + $NoiseDb.ToString('0.00', $inv) + 'dB:duration=' + $MinS.ToString('0.0000', $inv)
+	$txt = & $FFmpeg -hide_banner -nostats -i $File -map 0:a:0 -af $chain -f null - 2>&1 | Out-String
+	$out = @()
+	$start = $null
+	foreach ($m in [regex]::Matches($txt, 'silence_(start|end): (-?[\d.]+)')) {
+		$v = [double]::Parse($m.Groups[2].Value, $inv)
+		if ($m.Groups[1].Value -eq 'start') { $start = $v }
+		elseif ($null -ne $start) { $out += [pscustomobject]@{ start = $start; end = $v }; $start = $null }
+	}
+	if ($null -ne $start) { $out += [pscustomobject]@{ start = $start; end = [double]::PositiveInfinity } }
+	return $out
+}
 function Get-Median([double[]]$Values) {
 	if (-not $Values -or $Values.Count -eq 0) { return $null }
 	$s = $Values | Sort-Object
@@ -274,18 +303,36 @@ function Measure-AlertStress([string]$JsonFile, [string]$LogDir) {
 			boxAfterMarkMs = @($v | ForEach-Object { [Math]::Round($_ - $seg.atMs) }); toneAfterMarkMs = @($a | ForEach-Object { [Math]::Round($_ - $seg.atMs, 1) })
 			toneMinusBoxMs = $off; burstGapMs = $gapMs; burstSpacingMs = $spacing; found = ($v.Count -eq 2 -and $a.Count -eq 2) }
 	}
-	# Gaps in the steady tone, from 2 s in to 1 s before the end.
+	# Gaps in the steady tone, from 2 s in to 1 s before the end. Its level is the
+	# median of the 5 ms RMS windows. A gap is found at sample resolution: every
+	# sample below half the tone's peak (RMS + 3.01 dB - 6.02 dB) for 2 ms or more.
+	# A 200 Hz sine stays below half its peak for 0.83 ms around each zero crossing,
+	# so the tone itself never trips it; a dropout of 2 ms or more always does, and
+	# its length is measured to within about a millisecond (5 ms windows could
+	# hide a dropout that straddled two of them).
 	$steadyGaps = @()
-	if ($steady.Count -gt 1000) {
-		$i0 = 400; $i1 = $steady.Count - 200
-		$med = Get-Median @($steady[$i0..$i1])
-		$run = 0
-		for ($i = $i0; $i -le $i1; $i++) {
-			if ($steady[$i] -lt $med - 6) { $run++ }
-			elseif ($run -gt 0) { $steadyGaps += [ordered]@{ atMs = ($i - $run) * 5; ms = $run * 5 }; $run = 0 }
+	$steadyMedian = $null
+	$steadyProblems = @()
+	if ($sj.tone) {
+		if ($steady.Count -gt 1000) {
+			$i0 = 400; $i1 = $steady.Count - 200
+			$med = Get-Median @($steady[$i0..$i1])
+			$steadyMedian = [Math]::Round($med, 1)
+			if ([Math]::Abs($med - $SteadyToneExpectedDb) -gt 3) {
+				$steadyProblems += ('steady tone at {0} dBFS, expected {1} +/- 3 dB' -f $steadyMedian, $SteadyToneExpectedDb)
+			}
+			$from = 2.0; $to = $steady.Count * 0.005 - 1.0
+			$ErrorActionPreference = 'Continue'
+			$sil = @(Get-Silences $rec 'lowpass=f=350,lowpass=f=350' ($med - 3.0) 0.002)
+			$ErrorActionPreference = 'Stop'
+			foreach ($g in $sil) {
+				$a0 = [Math]::Max($g.start, $from); $a1 = [Math]::Min($g.end, $to)
+				if ($a1 -gt $a0) { $steadyGaps += [ordered]@{ atMs = [Math]::Round($a0 * 1000, 1); ms = [Math]::Round(($a1 - $a0) * 1000, 1) } }
+			}
+		} else {
+			$steadyProblems += 'the steady tone is missing from the recording'
 		}
-		$steadyMedian = [Math]::Round($med, 1)
-	} else { $steadyMedian = $null }
+	}
 	# Audio buffering the log reports after the recording started.
 	$buffering = @()
 	$log = Get-ChildItem $LogDir -Filter 'spindle-*.txt' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1
@@ -323,15 +370,18 @@ function Measure-AlertStress([string]$JsonFile, [string]$LogDir) {
 		byPhase = $byPhase
 		readyMsMedian = (Get-Median $ready); readyMsMax = ($ready | Measure-Object -Maximum).Maximum
 		burstGaps = $burstGaps; burstSpacingSlips = $slips; steadyToneMedianDb = $steadyMedian; steadyToneGaps = $steadyGaps
+		steadyToneProblems = $steadyProblems
 		bufferingAdded = $buffering; faderMoves = @($sj.faderMoves); segments = $segs }
 	# Pre-registered gates (Stage 4 plan): every alert found; median within 25 ms of the
 	# baseline and 95% within 40 ms; no gap over 5 ms in any burst or in the steady tone;
 	# faders unchanged. Added after the first no-load runs (S4-03, S4-04): the two
 	# bursts of every segment 1500 ms apart, within 3 ms. Audio buffering added is
-	# reported, not gated (see STAGE4_FINDINGS.md).
+	# reported, not gated (see STAGE4_FINDINGS.md). With the steady tone: a dropout of
+	# 5 ms or more fails (found at sample resolution, see above), and so does a tone
+	# that is missing or not at its level.
 	$result['ok'] = ($missing.Count -eq 0 -and $perAlert.Count -ge 20 -and $null -ne $medRel -and [Math]::Abs($medRel) -le 25 -and
 		$p95 -le 40 -and @($burstGaps | Where-Object { $_.gapMs -gt 5 }).Count -eq 0 -and $slips.Count -eq 0 -and
-		@($steadyGaps | Where-Object { $_.ms -gt 5 }).Count -eq 0 -and @($sj.faderMoves).Count -eq 0)
+		@($steadyGaps | Where-Object { $_.ms -ge 5 }).Count -eq 0 -and $steadyProblems.Count -eq 0 -and @($sj.faderMoves).Count -eq 0)
 	return $result
 }
 
@@ -442,18 +492,27 @@ $out = Join-Path $OutRoot 'out'
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 $Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 # 'stage4' stands for the Stage 4 checks that need no recording analysis here.
-$Only = @($Only | ForEach-Object { if ($_ -eq 'stage4') { 's4switches', 's4quiet', 's4insights', 's4nowplaying', 's4audioprops', 's4studio', 's4hotkeys', 's4scenes', 's4chat', 's4flow', 's4activity', 's4nativeclip', 's4findings', 's4overlaysync', 's4quit', 's4layout' } else { $_ } })
+$Only = @($Only | ForEach-Object { if ($_ -eq 'stage4') { 's4switches', 's4quiet', 's4insights', 's4nowplaying', 's4audioprops', 's4studio', 's4hotkeys', 's4scenes', 's4chat', 's4flow', 's4activity', 's4nativeclip', 's4findings', 's4overlaysync', 's4quit', 's4layout', 's4chatstall' } else { $_ } })
 $codes = @()
 $checks = [ordered]@{}
 $stress = @()
 $floors = @()
 $studio = @()
+$skipped = @()
 Start-Load
 try {
 	for ($r = 1; $r -le [Math]::Max(1, $Repeat); $r++) {
 		$cfg = Join-Path $OutRoot "config-$r"
 		if (Test-Path $cfg) { Remove-Item -Recurse -Force $cfg }
 		$codes += Invoke-Qa "$Tag-run$r" (@('baseline') + $Only) $cfg $out
+		# A step that skipped did not check anything: no Stage 4 step skips in a
+		# normal run, so a skip is reported, and the run is not ok.
+		$resJson = Join-Path $out "$Tag-run$r-results.json"
+		if (Test-Path $resJson) {
+			foreach ($res in @((Get-Content $resJson -Raw | ConvertFrom-Json).results)) {
+				if ("$($res.status)" -match '^skip') { $skipped += ('run {0}: {1}' -f $r, $res.step) }
+			}
+		} else { $skipped += ('run {0}: no results file' -f $r) }
 		$f = Get-FloorCheck (Join-Path $cfg 'logs')
 		$f['run'] = $r
 		$floors += $f
@@ -495,9 +554,9 @@ if ($quitFiles.Count) {
 	$checks['quitRecording'] = [ordered]@{ file = $q.Name; bytes = $q.Length; durationS = [Math]::Round($d, 2); videoPackets = "$frames".Trim(); ok = ($d -ge 2.5) }
 }
 $after = Get-Hashes
-$changed = @($before.Keys | Where-Object { $after[$_] -ne $before[$_] })
-$checks['ownerFilesUnchanged'] = [ordered]@{ files = $before.Count; changed = $changed.Count; ok = ($changed.Count -eq 0 -and $before.Count -gt 0) }
+$checks['ownerFilesUnchanged'] = Compare-QaOwnerHashes $before $after
 $checks['audioFloor'] = [ordered]@{ runs = $floors; ok = ($floors.Count -gt 0 -and @($floors | Where-Object { -not $_.ok }).Count -eq 0) }
+$checks['stepsSkipped'] = [ordered]@{ steps = $skipped; ok = ($skipped.Count -eq 0) }
 if ($studio.Count) {
 	$checks['studioRecording'] = [ordered]@{ runs = $studio; ok = (@($studio | Where-Object { -not $_.ok }).Count -eq 0) }
 }
@@ -519,5 +578,8 @@ foreach ($m in $studio) {
 }
 
 if ($codes | Where-Object { $_ -ne 0 }) { exit 1 }
+# A file check that is not ok fails the run too (owner files, skipped steps, the
+# recordings measured here).
+if (@($checks.Keys | Where-Object { -not $checks[$_].ok }).Count) { exit 2 }
 foreach ($k in $checks.Keys) { if (-not $checks[$k].ok) { exit 2 } }
 exit 0

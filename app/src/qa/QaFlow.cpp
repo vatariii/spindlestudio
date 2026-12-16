@@ -292,7 +292,8 @@ void QaRunner::stepStage4Flow()
 			QCoreApplication::sendEvent(area, &enter);
 			QDragMoveEvent move(p, Qt::MoveAction, &mime, Qt::LeftButton, Qt::NoModifier);
 			QCoreApplication::sendEvent(area, &move);
-			const bool lineShown = area->findChild<QFrame *>(QStringLiteral("FlowDropLine"))->isVisible();
+			const QFrame *dropLine = area->findChild<QFrame *>(QStringLiteral("FlowDropLine"));
+			const bool lineShown = dropLine && dropLine->isVisible(); // missing: a failed check, not a crash (QAX-9)
 			QDropEvent drop(QPointF(p), Qt::MoveAction, &mime, Qt::LeftButton, Qt::NoModifier);
 			QCoreApplication::sendEvent(area, &drop);
 			s[QStringLiteral("dropAccepted")] = enter.isAccepted() && drop.isAccepted();

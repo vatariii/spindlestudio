@@ -469,6 +469,11 @@ void QaRunner::stepStage4Bench()
 					}
 				}
 				st->clock.start();
+				// The wall clock at which the measured window began, so that
+				// obs_bench.py can place the process samples in the same
+				// window for both apps (the OBS Studio driver writes the same,
+				// in seconds, as "liveAtUnix").
+				(*d)[QStringLiteral("liveAtUnixMs")] = double(QDateTime::currentMSecsSinceEpoch());
 				st->tick.setTimerType(Qt::PreciseTimer);
 				st->tick.start(100);
 			});

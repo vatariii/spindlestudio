@@ -31,6 +31,8 @@
 #include "ui/chat/ChatView.hpp"
 
 #include <QApplication>
+#include <QDialog>
+#include <QTimer>
 #include <QFrame>
 #include <QJsonArray>
 #include <QKeyEvent>
@@ -223,11 +225,31 @@ void QaRunner::stepStage4Chat()
 			sendKey(view, Qt::Key_T, Qt::ShiftModifier, QStringLiteral("T"));
 			const QStringList keys = *emitted;
 			emitted->clear();
+			// A confirmation would be a modal exec() inside click(): watch for
+			// one from inside that loop, close it and count it (QAX-1). The
+			// reply path shows no dialog, so the reply target is checked too.
+			auto modals = std::make_shared<int>(0);
+			auto watch = std::make_shared<QTimer>();
+			watch->setInterval(20);
+			QObject::connect(watch.get(), &QTimer::timeout, [modals]() {
+				if (QWidget *m = QApplication::activeModalWidget()) {
+					++*modals;
+					if (auto *dlg = qobject_cast<QDialog *>(m))
+						dlg->reject();
+					else
+						m->close();
+				}
+			});
+			watch->start();
+			const bool replyingBefore = page->replying();
 			bReply->click();
 			bTimeout->click();
 			bDelete->click();
+			QCoreApplication::processEvents();
+			watch->stop();
 			const QStringList clicks = *emitted;
-			const bool noModal = QApplication::activeModalWidget() == nullptr;
+			const bool noModal = *modals == 0 && QApplication::activeModalWidget() == nullptr &&
+					     page->replying() == replyingBefore;
 			o[QStringLiteral("keysEmitted")] = QJsonArray::fromStringList(keys);
 			o[QStringLiteral("clicksEmitted")] = QJsonArray::fromStringList(clicks);
 			o[QStringLiteral("pageBlockedTestLine")] = noModal;

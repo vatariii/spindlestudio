@@ -36,6 +36,7 @@
 #include <QBoxLayout>
 #include <QLabel>
 #include <QScrollArea>
+#include <QSet>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
@@ -246,6 +247,9 @@ void QaRunner::stepCreatorSoak()
 
 	const QString pack = m_script.value(QStringLiteral("syncPack")).toString();
 	const bool withAlerts = !pack.isEmpty() && QFileInfo(pack).isDir() && parts.contains(QLatin1String("alerts"));
+	// Alerts asked for but impossible is a problem, not a soak without alerts.
+	if (parts.contains(QLatin1String("alerts")) && !withAlerts)
+		expect(false, QStringLiteral("alerts are part of the load, but the script's sync pack is missing or not a folder"));
 	if (withAlerts) {
 		QString why;
 		expect(alertsEng->qaUsePackNow(pack, &why), QStringLiteral("sync pack not used: %1").arg(why));
@@ -303,6 +307,15 @@ void QaRunner::stepCreatorSoak()
 		bool paused = false;
 		quint32 lagged0 = 0;
 		quint32 total0 = 0;
+		// Outcomes over the whole run, counted as they happen: the alert history
+		// keeps the last kMaxHistory and the automation log the last
+		// kAuditCapacity, which a long soak outlives. Ids seen before the load
+		// started are not counted.
+		QSet<quint64> alertsSeen;
+		int alertsPlayed = 0, alertsFailed = 0, alertsOther = 0;
+		QSet<quint64> auditSeen;
+		int dryRuns = 0, armedRuns = 0, stepsDone = 0;
+		QMetaObject::Connection alertsConn, auditConn;
 	};
 	auto st = std::make_shared<State>();
 	const QStringList pages{QStringLiteral("chat"),       QStringLiteral("alerts"),   QStringLiteral("chat"),
@@ -418,6 +431,40 @@ void QaRunner::stepCreatorSoak()
 		st->lagged0 = es.renderLagged;
 		st->total0 = es.renderTotal;
 	}
+	auto tallyAlerts = [st, alertsEng]() {
+		for (const alerts::AlertItem &h : alertsEng->history()) {
+			if (st->alertsSeen.contains(h.id))
+				continue;
+			st->alertsSeen.insert(h.id);
+			if (h.status == alerts::AlertStatus::Played)
+				++st->alertsPlayed;
+			else if (h.status == alerts::AlertStatus::Failed)
+				++st->alertsFailed;
+			else
+				++st->alertsOther;
+		}
+	};
+	auto tallyAudit = [st, autoEng]() {
+		for (const automation::AuditEntry &a : autoEng->audit()) {
+			// Entries are recorded when a run ends; one without an outcome yet is
+			// counted once it has one.
+			if (st->auditSeen.contains(a.id) || a.outcome.isEmpty())
+				continue;
+			st->auditSeen.insert(a.id);
+			if (a.mode == QLatin1String("dry run"))
+				++st->dryRuns;
+			else
+				++st->armedRuns;
+			for (const automation::AuditStep &step : a.steps)
+				st->stepsDone += step.result == QLatin1String("done") || step.result == QLatin1String("uncertain");
+		}
+	};
+	for (const alerts::AlertItem &h : alertsEng->history())
+		st->alertsSeen.insert(h.id);
+	for (const automation::AuditEntry &a : autoEng->audit())
+		st->auditSeen.insert(a.id);
+	st->alertsConn = connect(alertsEng, &alerts::AlertEngine::queueChanged, this, tallyAlerts);
+	st->auditConn = connect(autoEng, &automation::AutomationEngine::auditChanged, this, tallyAudit);
 	st->clock.start();
 	st->tick.setTimerType(Qt::PreciseTimer);
 	st->tick.start(1000 / ticksPerSecond);
@@ -537,35 +584,28 @@ void QaRunner::stepCreatorSoak()
 			       QStringLiteral("chat lines did not arrive (%1)").arg(maxChat));
 			expect(maxActivity > 0, QStringLiteral("no Activity rows arrived"));
 
-			// Alerts: each one queued on the program played to the end.
+			// The last outcomes, then no more counting.
+			tallyAlerts();
+			tallyAudit();
+			disconnect(st->alertsConn);
+			disconnect(st->auditConn);
+			// Alerts: each one queued on the program played to the end (counted over
+			// the whole run, not only what the history still holds).
 			if (withAlerts) {
-				int played = 0, failed = 0;
-				for (const alerts::AlertItem &h : alertsEng->history()) {
-					played += h.status == alerts::AlertStatus::Played;
-					failed += h.status == alerts::AlertStatus::Failed;
-				}
-				const int expected = std::min(st->alertsQueued, alerts::AlertEngine::kMaxHistory);
 				d[QStringLiteral("alerts")] = QJsonObject{{QStringLiteral("queued"), st->alertsQueued},
-									 {QStringLiteral("playedInHistory"), played},
-									 {QStringLiteral("failed"), failed}};
-				expect(failed == 0, QStringLiteral("%1 alert(s) failed").arg(failed));
-				expect(played >= expected - 1, QStringLiteral("only %1 of %2 alerts played").arg(played).arg(expected));
+									 {QStringLiteral("played"), st->alertsPlayed},
+									 {QStringLiteral("failed"), st->alertsFailed},
+									 {QStringLiteral("otherOutcome"), st->alertsOther}};
+				expect(st->alertsFailed == 0, QStringLiteral("%1 alert(s) failed").arg(st->alertsFailed));
+				expect(st->alertsPlayed >= st->alertsQueued - 1,
+				       QStringLiteral("only %1 of %2 alerts played").arg(st->alertsPlayed).arg(st->alertsQueued));
 			}
 			// Dry-run automation traced the soak's rules; TEST never wrote to Twitch.
-			int dry = 0, armed = 0, sent = 0;
-			for (const automation::AuditEntry &a : autoEng->audit()) {
-				if (a.mode == QLatin1String("dry run"))
-					++dry;
-				else
-					++armed;
-				for (const automation::AuditStep &step : a.steps)
-					sent += step.result == QLatin1String("done") || step.result == QLatin1String("uncertain");
-			}
-			d[QStringLiteral("automation")] = QJsonObject{{QStringLiteral("dryRuns"), dry},
-								     {QStringLiteral("armedRuns"), armed},
-								     {QStringLiteral("stepsDone"), sent}};
-			expect(dry > 0, QStringLiteral("dry-run automation traced nothing"));
-			expect(armed == 0, QStringLiteral("automation ran armed during the soak"));
+			d[QStringLiteral("automation")] = QJsonObject{{QStringLiteral("dryRuns"), st->dryRuns},
+								     {QStringLiteral("armedRuns"), st->armedRuns},
+								     {QStringLiteral("stepsDone"), st->stepsDone}};
+			expect(st->dryRuns > 0, QStringLiteral("dry-run automation traced nothing"));
+			expect(st->armedRuns == 0, QStringLiteral("automation ran armed during the soak"));
 
 			// Frame rate and responsiveness.
 			const double target = es.targetFps > 0 ? es.targetFps : 60.0;

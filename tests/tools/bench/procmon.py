@@ -189,7 +189,10 @@ def main():
             if not procs:
                 break
             per_gpu, total3d = gpu.sample()
-            row = {"t": round(now - t0, 2), "processes": len(procs), "cpuPercent": 0.0, "privateMB": 0.0, "wsMB": 0.0,
+            # t is procmon's own clock; wall (s since 1970) lets the comparison cut the
+            # rows to the app's measured window, which starts on the app's clock.
+            row = {"t": round(now - t0, 2), "wall": round(time.time(), 3), "processes": len(procs),
+                   "cpuPercent": 0.0, "privateMB": 0.0, "wsMB": 0.0,
                    "handles": 0, "threads": 0, "gpu3d": 0.0, "gpuEncode": 0.0,
                    "gpu3dMachine": round(total3d, 2) if total3d is not None else None}
             cur = {}

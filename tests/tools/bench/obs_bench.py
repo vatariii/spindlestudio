@@ -342,6 +342,42 @@ def read_gpu_csv(path):
     return rows
 
 
+def _isnum(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def window_counters(app, warm):
+    """Frame counters over the measured window only. Both apps' sample counters are
+    cumulative from the start of their outputs (renderLagged and renderTotal from the
+    driver's own start, streamDropped and streamTotal from the stream output's), so
+    the warm-up drops out as the difference between the first sample at or after the
+    warm-up and the last sample."""
+    base = next((r for r in app if r.get("t", 0) >= warm), None)
+    last = app[-1] if app else None
+    if base is None or last is None or last is base:
+        return None
+    w = {"fromT": base.get("t"), "toT": last.get("t")}
+    for key in ("renderLagged", "renderTotal", "encodeSkipped", "encodeTotal", "streamDropped", "streamTotal",
+                "recordTotal"):
+        a, b = base.get(key), last.get(key)
+        if _isnum(a) and _isnum(b):
+            w[key] = b - a
+    return w
+
+
+def live_at(run):
+    """Wall-clock time (s since 1970) at which the app's outputs were live and its
+    run clock started: Spindle Studio writes it in ms, the OBS Studio driver in s."""
+    res = run.get("result")
+    if not isinstance(res, dict):
+        return None
+    if _isnum(res.get("liveAtUnixMs")):
+        return float(res["liveAtUnixMs"]) / 1000.0
+    if _isnum(res.get("liveAtUnix")):
+        return float(res["liveAtUnix"])
+    return None
+
+
 def summarize(run):
     """One run of one app: its in-app counters, the external telemetry, the libobs
     end counters from its log, the GPU log and the recording."""
@@ -356,20 +392,44 @@ def summarize(run):
     out["fps"] = describe([r.get("fps") for r in steady])
     out["renderMs"] = describe([r.get("renderMs") for r in steady])
     out["streamKbps"] = describe([r.get("streamKbps") for r in steady[1:]])
-    rt = last.get("renderTotal") or 0
-    out["renderLagged"] = last.get("renderLagged")
-    out["renderTotal"] = rt
-    out["renderLagPct"] = round(100.0 * (last.get("renderLagged") or 0) / rt, 4) if rt else None
-    if "encodeTotal" in last:
-        et = last.get("encodeTotal") or 0
-        out["encodeSkipped"] = last.get("encodeSkipped")
-        out["encodeSkipPct"] = round(100.0 * (last.get("encodeSkipped") or 0) / et, 4) if et else None
-    out["streamDropped"] = last.get("streamDropped")
-    out["streamTotal"] = last.get("streamTotal")
-    out["recordTotal"] = last.get("recordTotal")
+    # Lagged, skipped and dropped frames after the warm-up only (protocol section 4).
+    # The whole-run totals are kept for reference.
+    out["wholeRun"] = {k: last.get(k) for k in ("renderLagged", "renderTotal", "encodeSkipped", "encodeTotal",
+                                                 "streamDropped", "streamTotal", "recordTotal") if k in last}
+    w = window_counters(app, warm)
+    out["counterWindow"] = {"fromT": w["fromT"], "toT": w["toT"]} if w else None
+    w = w or {}
+    rt = w.get("renderTotal") or 0
+    out["renderLagged"] = w.get("renderLagged")
+    out["renderTotal"] = w.get("renderTotal")
+    out["renderLagPct"] = round(100.0 * (w.get("renderLagged") or 0) / rt, 4) if rt > 0 else None
+    if "encodeTotal" in w:
+        # Spindle Studio only: obs_bench.lua cannot read libobs's video-io counters
+        # (obslua does not bind media-io/video-io.h).
+        et = w.get("encodeTotal") or 0
+        out["encodeSkipped"] = w.get("encodeSkipped")
+        out["encodeTotal"] = w.get("encodeTotal")
+        out["encodeSkipPct"] = round(100.0 * (w.get("encodeSkipped") or 0) / et, 4) if et > 0 else None
+    out["streamDropped"] = w.get("streamDropped")
+    out["streamTotal"] = w.get("streamTotal")
+    out["recordTotal"] = w.get("recordTotal")
     out["messages"] = last.get("messages")
     out["alerts"] = last.get("alerts")
-    ms = [r for r in mon if r.get("t", 0) >= warm]
+    # The external telemetry on the app's own clock: procmon's t starts when procmon
+    # does (a few seconds after the app, before its outputs) and runs on past the app's
+    # end into its shutdown. With the wall-clock time at which the app's run clock
+    # started, the rows are cut to exactly the measured window.
+    live0 = live_at(run)
+    if live0 is not None and any(_isnum(r.get("wall")) for r in mon):
+        lo = live0 + warm
+        hi = lo + float(run["minutes"]) * 60.0 if _isnum(run.get("minutes")) else math.inf
+        ms = [r for r in mon if _isnum(r.get("wall")) and lo <= r["wall"] <= hi]
+        out["procmonWindow"] = {"clock": "wall clock, from the app's live time", "fromUnix": round(lo, 1),
+                                "toUnix": round(hi, 1) if hi != math.inf else None, "rows": len(ms)}
+    else:
+        ms = [r for r in mon if r.get("t", 0) >= warm]
+        out["procmonWindow"] = {"clock": "procmon's own (no live time or wall clock in this run's files)",
+                                "rows": len(ms)}
     for key, name in (("cpuPercent", "cpuPct"), ("privateMB", "privateMB"), ("wsMB", "workingSetMB"),
                       ("handles", "handles"), ("threads", "threads"), ("gpu3d", "gpu3dPct"),
                       ("gpuEncode", "gpuEncodePct"), ("gpu3dMachine", "gpu3dMachinePct"),
@@ -401,6 +461,26 @@ def run_problems(run, out):
             problems.append("the app reported: %s" % p)
     if not out.get("fps"):
         problems.append("no samples from the app after the warm-up")
+    elif out.get("renderLagPct") is None:
+        problems.append("no frame counters across the measured window")
+    # W3: the GPU load must have done the same fixed work per frame for the whole run.
+    # gpuload.exe never changes --loops (its guard is off then); a report that says
+    # otherwise, or none, means this run's contention load is not the other app's.
+    if int(run.get("workload") or 0) == 3:
+        gl = run.get("gpuload")
+        if not isinstance(gl, dict):
+            problems.append("no report from the GPU load")
+        else:
+            fixed, final = gl.get("fixedLoops"), gl.get("finalLoops")
+            if not _isnum(fixed) or fixed <= 0:
+                problems.append("the GPU load did not run with a fixed loop count")
+            elif final != fixed:
+                problems.append("the GPU load changed its work per frame (loops %s, then %s)" % (fixed, final))
+            events = [e.get("what") if isinstance(e, dict) else str(e) for e in (gl.get("events") or [])]
+            if events:
+                problems.append("the GPU load reported: %s" % "; ".join(str(e) for e in events[:3]))
+            if gl.get("ended") != "stop file":
+                problems.append("the GPU load ended before the run did (%s)" % gl.get("ended"))
     probe = run.get("probe") or {}
     if not probe.get("found"):
         problems.append("no recording")
@@ -435,16 +515,19 @@ def _pct(part, whole):
 
 def derived(s):
     """Rates both apps report the same way: frames lagged and stream frames dropped from
-    the in-app counters, frames skipped from the line libobs logs when its last encoder
-    stops (media-io/video-io.c log_skipped). libobs writes that line only when frames
-    were skipped, so a log whose outputs stopped and logged their counters, with no
-    such line, means none were."""
+    the in-app counters over the measured window (summarize), frames skipped from the
+    lines libobs logs when a video output's last encoder stops (media-io/video-io.c
+    log_skipped). Those lines are the one skip count both apps have (obslua does not
+    bind video-io), so the skip rate covers the whole run, warm-up included, for both.
+    There is one line per video output (the main mix and, with a GPU rescale, the
+    stream's own); the worst one counts. libobs writes a line only when frames were
+    skipped, so a log whose outputs stopped and logged their counters, with no such
+    line, means none were."""
     d = {"lagPct": s.get("renderLagPct"), "dropPct": _pct(s.get("streamDropped"), s.get("streamTotal"))}
     lc = s.get("logCounters") or {}
-    skipped = lc.get("skipped") or []
-    main = max(skipped, key=lambda e: e.get("total") or 0, default=None)
-    if main:
-        d["skipPct"] = _pct(main.get("skipped"), main.get("total"))
+    skipped = [e for e in (lc.get("skipped") or []) if _pct(e.get("skipped"), e.get("total")) is not None]
+    if skipped:
+        d["skipPct"] = max(_pct(e.get("skipped"), e.get("total")) for e in skipped)
     else:
         d["skipPct"] = 0.0 if lc.get("outputs") else None
     dec = s.get("decode")
@@ -491,9 +574,9 @@ METRICS = [
     ("Render time (ms, p95 of 10 s samples)", ("renderMs", "p95"), "{:.3f}", True),
     ("Frames on time (% of frame intervals within 2 % of 16.7 ms, profiler)", ("@pacingPct",), "{:.1f}", False),
     ("Drawing the app's own windows, 99th percentile (ms, profiler render_displays)", ("@displays99",), "{:.3f}", True),
-    ("Frames lagged (%)", ("@lagPct",), "{:.3f}", True),
-    ("Frames skipped by encoding lag (%, log)", ("@skipPct",), "{:.3f}", True),
-    ("Stream frames dropped (%)", ("@dropPct",), "{:.3f}", True),
+    ("Frames lagged (%, after the warm-up)", ("@lagPct",), "{:.3f}", True),
+    ("Frames skipped by encoding lag (%, log, worst output, whole run)", ("@skipPct",), "{:.3f}", True),
+    ("Stream frames dropped (%, after the warm-up)", ("@dropPct",), "{:.3f}", True),
     ("CPU (% of all logical processors, mean)", ("cpuPct", "mean"), "{:.2f}", True),
     ("CPU (p95 of 2 s samples)", ("cpuPct", "p95"), "{:.2f}", True),
     ("Private memory, process tree (MB, mean)", ("privateMB", "mean"), "{:.0f}", True),
@@ -520,9 +603,25 @@ def metric_value(s, path):
     return _num(s, path)
 
 
-def gates(sp, ob, sp_all, ob_all):
-    """The protocol's suggested acceptance, per workload. Each gate: PASS, FAIL or
-    n/a with the numbers it used."""
+# Protocol section 4: five paired runs per app and workload. With fewer valid pairs a
+# gate's PASS or FAIL is still shown, but the gate reads NOT QUALIFYING.
+MIN_PAIRS = 5
+# What is not equal between the two halves by construction, printed with every comparison.
+ASYMMETRIES = [
+    "OBS Studio's half is driven by obs_bench.lua, whose timers libobs runs on its graphics thread "
+    "(obs-scripting timers are tick callbacks): the 10 overlay messages a second, the alert restarts and "
+    "the 10 s counter reads are charged to OBS Studio's frame time and lag. Its sample file is written "
+    "once, after the outputs stop. Spindle Studio's half runs on its UI thread. This favours Spindle "
+    "Studio on render time and frames lagged; the size is not measured.",
+    "Frames skipped by encoding lag come from the log line libobs writes when outputs stop, for both "
+    "apps, so they cover the whole run including the warm-up (obslua cannot read the counter during the "
+    "run). Frames lagged and stream frames dropped are counted after the warm-up only.",
+]
+
+
+def gates(sp, ob, sp_all, ob_all, n_pairs=None):
+    """The protocol's suggested acceptance, per workload. Each gate: (key, label,
+    PASS, FAIL, n/a or NOT QUALIFYING, the numbers it used)."""
     def med(items, path):
         v = [x for x in (metric_value(s, path) for s in items) if x is not None]
         return quantile(v, 0.5) if v else None
@@ -530,9 +629,9 @@ def gates(sp, ob, sp_all, ob_all):
     out = []
     a, b = med(sp, ("renderMs", "mean")), med(ob, ("renderMs", "mean"))
     if a is None or b is None:
-        out.append(("Median render time <= OBS Studio + 0.5 ms", "n/a", "no paired data"))
+        out.append(("render", "Median render time <= OBS Studio + 0.5 ms", "n/a", "no paired data"))
     else:
-        out.append(("Median render time <= OBS Studio + 0.5 ms", "PASS" if a <= b + 0.5 else "FAIL",
+        out.append(("render", "Median render time <= OBS Studio + 0.5 ms", "PASS" if a <= b + 0.5 else "FAIL",
                     "%.3f ms against %.3f + 0.5 ms" % (a, b)))
     for key, name in (("lagPct", "frames lagged"), ("skipPct", "frames skipped"), ("dropPct", "frames dropped")):
         vals = [derived(s).get(key) for s in sp]
@@ -540,30 +639,49 @@ def gates(sp, ob, sp_all, ob_all):
         ovals = [v for v in (derived(s).get(key) for s in ob) if isinstance(v, (int, float))]
         label = "Every run's %s <= 0.1 %%, median <= OBS Studio + 0.05 points" % name
         if not vals or not ovals:
-            out.append((label, "n/a", "not reported"))
+            out.append((key[:-3], label, "n/a", "not reported"))
             continue
         worst, ms, mo = max(vals), quantile(vals, 0.5), quantile(ovals, 0.5)
         ok = worst <= 0.1 and ms <= mo + 0.05
-        out.append((label, "PASS" if ok else "FAIL",
+        out.append((key[:-3], label, "PASS" if ok else "FAIL",
                     "worst %.3f %%, median %.3f %% against %.3f %% + 0.05" % (worst, ms, mo)))
     a, b = med(sp, ("privateMB", "mean")), med(ob, ("privateMB", "mean"))
     if a is None or b is None or b <= 0:
-        out.append(("Median private memory of the process tree <= OBS Studio + 15 %", "n/a", "no paired data"))
+        out.append(("memory", "Median private memory of the process tree <= OBS Studio + 15 %", "n/a", "no paired data"))
     else:
-        out.append(("Median private memory of the process tree <= OBS Studio + 15 %", "PASS" if a <= b * 1.15 else "FAIL",
+        out.append(("memory", "Median private memory of the process tree <= OBS Studio + 15 %",
+                    "PASS" if a <= b * 1.15 else "FAIL",
                     "%.0f MB against %.0f MB + 15 %% = %.0f MB (%+.1f %%)" % (a, b, b * 1.15, 100.0 * (a - b) / b)))
     dec = [derived(s).get("decodeOk") for s in sp_all + ob_all]
     bad = sum(1 for d in dec if d is False)
     unchecked = sum(1 for d in dec if d is None)
     label = "Every recording decodes without an error (both apps)"
     if bad:
-        out.append((label, "FAIL", "%d of %d recordings did not decode cleanly" % (bad, len(dec))))
+        out.append(("decode", label, "FAIL", "%d of %d recordings did not decode cleanly" % (bad, len(dec))))
     elif unchecked:
-        out.append((label, "n/a" if unchecked == len(dec) else "PASS",
+        out.append(("decode", label, "n/a" if unchecked == len(dec) else "PASS",
                     "%d decoded cleanly, %d not decoded by this version of the harness" % (len(dec) - unchecked, unchecked)))
     else:
-        out.append((label, "PASS", "%d recordings decoded cleanly" % len(dec)))
+        out.append(("decode", label, "PASS", "%d recordings decoded cleanly" % len(dec)))
+    if n_pairs is not None and n_pairs < MIN_PAIRS:
+        out = [(k, label, "NOT QUALIFYING", "%s on %d valid pair(s), the protocol needs %d: %s" % (res, n_pairs, MIN_PAIRS, why))
+               for k, label, res, why in out]
     return out
+
+
+def verdict_line(verdict):
+    """One line per comparison: per workload, how many gates gave each result, and
+    which gates did not pass."""
+    parts = []
+    for w in sorted({g["workload"] for g in verdict}):
+        gs = [g for g in verdict if g["workload"] == w]
+        counts = {}
+        for g in gs:
+            counts[g["result"]] = counts.get(g["result"], 0) + 1
+        text = ", ".join("%d %s" % (n, r) for r, n in sorted(counts.items(), key=lambda kv: kv[0] != "PASS"))
+        bad = [g["key"] for g in gs if g["result"] != "PASS"]
+        parts.append("W%s: %s%s" % (w, text, " [%s]" % ", ".join(bad) if bad else ""))
+    return "; ".join(parts) if parts else "no gates evaluated"
 
 
 def compare(summaries, plan=None):
@@ -591,7 +709,12 @@ def compare(summaries, plan=None):
         md.append("")
     md.append("Differences are Spindle Studio minus OBS Studio, paired by pass. Spread is the lowest and highest run. "
               "The interval is the sign test's for the median difference, with the coverage the number of pairs allows. "
-              "d_z is the mean paired difference over its standard deviation; with five pairs it is a rough guide only.")
+              "d_z is the mean paired difference over its standard deviation; with five pairs it is a rough guide only. "
+              "A workload with fewer than %d valid pairs is NOT QUALIFYING in every gate." % MIN_PAIRS)
+    md.append("")
+    md.append("Not equal between the two halves:\n")
+    for a_text in ASYMMETRIES:
+        md.append("- " + a_text)
     md.append("")
     verdict = []
     workloads = sorted({w for (w, _) in by})
@@ -658,13 +781,14 @@ def compare(summaries, plan=None):
             md.append("| %s | %s | %s | %s | %s | %s | %s |" % (label, cell(va), cell(vb), dcell, icell, rcell, zcell))
             rows.append(row)
         md.append("")
-        g = gates(sp, ob, every.get((w, "spindle"), []), every.get((w, "obs"), []))
+        g = gates(sp, ob, every.get((w, "spindle"), []), every.get((w, "obs"), []), len(pairs))
         md.append("Suggested acceptance (05_QUALIFICATION_PROTOCOL.md):\n")
         md.append("| Gate | Result | Numbers |")
         md.append("|---|---|---|")
-        for label, res, why in g:
+        for key, label, res, why in g:
             md.append("| %s | %s | %s |" % (label, res, why))
-            verdict.append({"workload": w, "gate": label, "result": res, "numbers": why})
+            verdict.append({"workload": w, "key": key, "gate": label, "result": res, "numbers": why,
+                            "pairs": len(pairs)})
         md.append("")
         for s in left_out.get(w, []):
             app = "Spindle Studio" if s["app"] == "spindle" else "OBS Studio"
@@ -673,7 +797,11 @@ def compare(summaries, plan=None):
             md.append("")
     invalid = [{"workload": s["workload"], "app": s["app"], "pass": s.get("pass", 1), "problems": s["problems"]}
                for w in left_out for s in left_out[w]]
-    return {"rows": rows, "gates": verdict, "invalid": invalid, "plan": plan, "markdown": "\n".join(md)}
+    line = verdict_line(verdict)
+    md.append("Verdict: %s" % line)
+    all_pass = bool(verdict) and all(g["result"] == "PASS" for g in verdict)
+    return {"rows": rows, "gates": verdict, "invalid": invalid, "plan": plan, "asymmetries": ASYMMETRIES,
+            "allGatesPass": all_pass, "verdict": line, "markdown": "\n".join(md)}
 
 
 def main():
@@ -709,8 +837,14 @@ def main():
     if a.out:
         write(a.out, text)
     print(text if a.cmd != "compare" else res["markdown"])
-    # A comparison with a run left out is reported, but not as a success.
-    return 2 if a.cmd == "compare" and res["invalid"] else 0
+    if a.cmd != "compare":
+        return 0
+    # Only a comparison whose every gate passed, on enough pairs, with no run left out,
+    # is a success: 3 when a gate is FAIL, n/a or NOT QUALIFYING, 2 when only a run was
+    # left out.
+    if not res["allGatesPass"]:
+        return 3
+    return 2 if res["invalid"] else 0
 
 
 if __name__ == "__main__":

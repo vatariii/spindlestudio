@@ -47,6 +47,8 @@
 #include <functional>
 #include <memory>
 
+#include <Windows.h>
+
 namespace spindle::qa {
 
 using namespace engine;
@@ -98,6 +100,7 @@ public:
 	bool validateAll401 = false; // token revoked on twitch.tv
 	bool validate503 = false;    // Twitch unreachable
 	bool refreshRefused = false; // refresh token invalid
+	int refreshDelayMs = 0;      // a slow answer to a refresh
 	QStringList deadTokens;      // access tokens that have expired
 	QStringList refreshClients;  // client_id of each refresh request
 	QStringList revokeClients;   // client_id of each revocation
@@ -139,8 +142,12 @@ public:
 					QByteArray resp = "HTTP/1.1 " + QByteArray::number(status) + " X\r\nContent-Type: application/json\r\n"
 							  "Connection: close\r\nContent-Length: " +
 							  QByteArray::number(out.size()) + "\r\n\r\n" + out;
-					sock->write(resp);
-					sock->disconnectFromHost();
+					buf->clear();
+					const int delay = body.contains("grant_type=refresh_token") ? refreshDelayMs : 0;
+					QTimer::singleShot(delay, sock, [sock, resp]() {
+						sock->write(resp);
+						sock->disconnectFromHost();
+					});
 				});
 			}
 		});
@@ -272,14 +279,14 @@ double checkerShare(const QImage &img, qreal dpr, QSize source)
 	const QRectF r((img.width() - source.width() * scale) / 2.0, (img.height() - source.height() * scale) / 2.0,
 		       source.width() * scale, source.height() * scale);
 	const QRect in = r.toAlignedRect().adjusted(2, 2, -2, -2).intersected(img.rect());
-	auto near = [](QRgb c, int r, int g, int b) {
+	auto isNear = [](QRgb c, int r, int g, int b) {
 		return std::abs(qRed(c) - r) <= 3 && std::abs(qGreen(c) - g) <= 3 && std::abs(qBlue(c) - b) <= 3;
 	};
 	qint64 hits = 0, total = 0;
 	for (int y = in.top(); y <= in.bottom(); y += 2)
 		for (int x = in.left(); x <= in.right(); x += 2) {
 			const QRgb c = img.pixel(x, y);
-			hits += (near(c, 0x19, 0x1B, 0x23) || near(c, 0x20, 0x22, 0x2A)) ? 1 : 0;
+			hits += (isNear(c, 0x19, 0x1B, 0x23) || isNear(c, 0x20, 0x22, 0x2A)) ? 1 : 0;
 			++total;
 		}
 	return total ? double(hits) / double(total) : -1.0;
@@ -474,8 +481,21 @@ void QaRunner::stepSpindleControl()
 	const QString keySilent = QUuid::createUuid().toString(QUuid::WithoutBraces);
 
 	auto &st = chain->stages;
-	// 0. Production pipe: nothing is offered (or the step stops untouched).
+	// 0. Production pipe: nothing is offered. Whether a real Spindle serves
+	// it is asked without connecting (WaitNamedPipe opens no instance), so a
+	// running Spindle never receives a session.open from QA (QAX-5).
 	st << [=](std::function<void()> next) {
+		const QString prodPath = QStringLiteral("\\\\.\\pipe\\") + music::SpindleControl::productionPipeName();
+		const bool served = WaitNamedPipeW(reinterpret_cast<const wchar_t *>(prodPath.utf16()), 1) ||
+				    GetLastError() != ERROR_FILE_NOT_FOUND;
+		if (served) {
+			check(QStringLiteral("production pipe left alone (a real Spindle offers control; fallback not checked)"),
+			      true,
+			      QJsonObject{{QStringLiteral("note"),
+					   QStringLiteral("A real Spindle offers control; QA did not connect to it.")}});
+			next();
+			return;
+		}
 		c->setPipeName(music::SpindleControl::productionPipeName());
 		c->setWanted(viewer, true);
 		waitFor([c]() { return c->state() != State::Connecting && c->state() != State::Off; }, 5000,
@@ -483,7 +503,7 @@ void QaRunner::stepSpindleControl()
 				if (c->state() == State::Connected || c->state() == State::ReadOnly) {
 					check(QStringLiteral("production pipe not offered"), false,
 					      QJsonObject{{QStringLiteral("note"),
-							   QStringLiteral("A real Spindle offers control; QA sent nothing and stopped.")}});
+							   QStringLiteral("A Spindle started offering control during the check; QA stopped.")}});
 					return;
 				}
 				check(QStringLiteral("production pipe: read-only fallback"), c->state() == State::Unavailable,
@@ -676,7 +696,9 @@ void QaRunner::stepSpindleControl()
 		const QString id = c->send(QStringLiteral("request.add"),
 					   add(QStringLiteral("Slow Reply"), QStringLiteral("Test Artist"), QStringLiteral("viewer_eight")),
 					   keySilent);
-		awaitReply(c, id, 9000, [=](const ControlReply &r) {
+		// request.add waits 15 s for the owner before it reports uncertain
+		// (kAddReplyTimeoutMs in SpindleControl.cpp), so wait longer than that.
+		awaitReply(c, id, 20000, [=](const ControlReply &r) {
 			owner->setSilent(false);
 			if (!check(QStringLiteral("no answer reported uncertain"), r.result == QLatin1String("uncertain"),
 				   replyJson(r)))
@@ -1416,6 +1438,20 @@ void QaRunner::stepOverload()
 			      s.severityOf(OverloadCause::DiskSpace) == OverloadSeverity::Critical,
 		      s.active());
 	}
+	{ // COR-1: an output-bound issue closes quietly when its output stops; stopping is not a recovery.
+		Sim s;
+		Rates r = healthy;
+		r.recording = true;
+		s.run(10, r);
+		r.recordDropped = 20;
+		s.run(6, r);
+		const bool raised = s.active() == QStringList{QStringLiteral("disk")};
+		s.run(1, healthy); // recording stopped
+		check(QStringLiteral("stopped recording closes the disk issue without a recovery notice"),
+		      raised && s.active().isEmpty() && s.count(OverloadEvent::Kind::Recovered, true) == 0 &&
+			      s.count(OverloadEvent::Kind::Recovered, false) == 1,
+		      s.active());
+	}
 	{ // Capture stall explains low fps; Unknown stays quiet.
 		Sim s;
 		s.run(10, healthy);
@@ -1544,7 +1580,7 @@ void QaRunner::stepTwitchAuth()
 {
 	using twitch::ConnectionState;
 	using twitch::TwitchAuth;
-	m_watchdog.start(90000);
+	m_watchdog.start(120000);
 	struct Ctx {
 		MockTwitch mock;
 		TwitchAuth *auth = nullptr;
@@ -1570,8 +1606,13 @@ void QaRunner::stepTwitchAuth()
 	}
 	c->auth = new TwitchAuth(this);
 	connect(c->auth, &TwitchAuth::stateChanged, this, [c](ConnectionState st, const QString &) {
+		// Only a change into Connected reports a connection. A repeat while
+		// already connected only refreshes the detail (the profile arrived)
+		// and can land after the mock has answered a later validation.
+		const bool enteredConnected = st == ConnectionState::Connected &&
+					      (c->states.isEmpty() || c->states.last() != QLatin1String("connected"));
 		c->states << twitch::connectionStateName(st);
-		if (st == ConnectionState::Connected && !c->mock.lastValidateOk)
+		if (enteredConnected && !c->mock.lastValidateOk)
 			++c->connectedUnvalidated;
 	});
 	connect(c->auth, &TwitchAuth::tokenRefreshed, this, [c]() { ++c->refreshed; });
@@ -1658,6 +1699,41 @@ void QaRunner::stepTwitchAuth()
 					 c->since(mark).join(QStringLiteral(" > ")));
 				next();
 			});
+		});
+	};
+	chain->stages << [=](std::function<void()> next) {
+		// TWI-2: a new sign-in ("add permissions") completes while a renewal
+		// is still on its way. The stale renewal must be settled, or every
+		// later renewal waits for good.
+		const int mark = c->states.size();
+		c->mock.refreshDelayMs = 4000;
+		c->mock.pendingPolls = 0;
+		c->mock.deadTokens << c->auth->accessToken();
+		c->auth->validateNow(); // 401: a renewal starts and hangs for 4 s
+		after(300, [=]() {
+			const QString beforeSignIn = c->auth->accessToken();
+			c->auth->startDeviceFlow({QStringLiteral("user:read:chat")});
+			waitFor([=]() { return state() == ConnectionState::Connected && c->auth->accessToken() != beforeSignIn; },
+				8000, [=](bool signedIn) {
+					after(4500, [=]() { // the stale renewal has answered by now
+						c->mock.refreshDelayMs = 0;
+						const int refreshedBefore = c->refreshed;
+						c->mock.deadTokens << c->auth->accessToken();
+						c->auth->validateNow();
+						waitFor([=]() { return c->refreshed > refreshedBefore && state() == ConnectionState::Connected; },
+							8000, [=](bool renewed) {
+								c->check(QStringLiteral("a renewal overtaken by a new sign-in does not block later "
+											"renewals"),
+									 signedIn && renewed && c->connectedUnvalidated == 0,
+									 QStringLiteral("%1; signed in %2, renewed %3, connected unvalidated %4")
+										 .arg(c->since(mark).join(QStringLiteral(" > ")))
+										 .arg(signedIn)
+										 .arg(renewed)
+										 .arg(c->connectedUnvalidated));
+								next();
+							});
+					});
+				});
 		});
 	};
 	chain->stages << [=](std::function<void()> next) {

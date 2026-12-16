@@ -614,6 +614,14 @@ void QaRunner::stepStage4Soak()
 		const procstats::Totals tot = st->family.sample();
 		s[QStringLiteral("familyPrivateMB")] = std::round(tot.privateBytes / 1048576.0 * 10) / 10;
 		s[QStringLiteral("family")] = tot.processCount;
+		// The same, without the QA step's own RTMP listener (an ffmpeg.exe
+		// child that buffers what it receives): the soak gates the app's
+		// family on this one, so the harness cannot pass or fail it.
+		quint64 familyNoListener = 0;
+		for (const procstats::ProcessInfo &p : tot.processes)
+			if (p.name.compare(QStringLiteral("ffmpeg.exe"), Qt::CaseInsensitive) != 0)
+				familyNoListener += p.privateBytes;
+		s[QStringLiteral("familyPrivateNoListenerMB")] = std::round(familyNoListener / 1048576.0 * 10) / 10;
 		DWORD h = 0;
 		GetProcessHandleCount(GetCurrentProcess(), &h);
 		s[QStringLiteral("handles")] = double(h);

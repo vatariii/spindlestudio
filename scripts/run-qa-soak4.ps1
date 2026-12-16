@@ -21,6 +21,12 @@
 #
 # Afterwards: ffprobe of the recording, a demux of the whole file, sampled decodes,
 # and tests/tools/soak/analyze_soak.py for the slopes and gates.
+#
+# Only -Minutes 240 or more, run to the end with the 30-minute warm-up, qualifies;
+# a shorter run is a TRIAL (not qualifying) and the script exits 4 even when every
+# gate is ok. Without nvidia-smi.exe there is no temperature reading, so the heat
+# guard cannot work: the gpu check is then not ok. Exit codes: 0 qualifying and
+# every gate ok, 2 a gate not ok, 3 no samples or summary, 4 a trial.
 param(
 	[string]$OutRoot = 'C:\SpindleQA\s4-soak',
 	[string]$Config = 'RelWithDebInfo',
@@ -48,6 +54,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'qa-chromium-switches.ps1')
+. (Join-Path $PSScriptRoot 'qa-owner-files.ps1')
 $buildRoot = if ([System.IO.Path]::IsPathRooted($BuildDir)) { $BuildDir } else { Join-Path $root $BuildDir }
 $bin = Join-Path $buildRoot "rundir\$Config\bin\64bit"
 $exe = Join-Path $bin 'spindle-studio.exe'
@@ -64,6 +71,8 @@ if (-not $FFmpeg) {
 if (-not $FFmpeg -or -not (Test-Path $FFmpeg)) { throw 'ffmpeg.exe not found; pass -FFmpeg.' }
 $FFprobe = Join-Path (Split-Path $FFmpeg) 'ffprobe.exe'
 $smi = (Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue).Source
+if (-not $smi) { Write-Warning 'nvidia-smi.exe not found: no GPU temperature readings, so the heat guard cannot end the soak; the gpu check will not be ok.' }
+if ($Minutes -lt 240) { Write-Host "TRIAL: $Minutes min is shorter than the protocol's 240; the result will not qualify." }
 $python = (Get-Command python.exe -ErrorAction SilentlyContinue).Source
 if (-not $python) { throw 'python.exe not found (needed for the analysis).' }
 
@@ -89,9 +98,9 @@ function Get-Hashes {
 	$h = [ordered]@{}
 	$files = @()
 	if (Test-Path $obsData) {
-		$files += Get-ChildItem (Join-Path $obsData 'basic') -Recurse -File -Include *.json, *.ini -ErrorAction SilentlyContinue |
-			Where-Object { $_.Name -ne 'service.json' }
-		$files += Get-ChildItem $obsData -File -Filter 'global.ini' -ErrorAction SilentlyContinue
+		# Every file under basic\ and global.ini; service.json (the stream key) and its
+		# copies are skipped by name, never read or hashed (qa-owner-files.ps1).
+		$files += Get-QaObsOwnerFiles $obsData
 	}
 	if (Test-Path $studioData) {
 		$files += Get-ChildItem (Join-Path $studioData 'collections') -File -Filter *.json -ErrorAction SilentlyContinue
@@ -290,12 +299,20 @@ if (Test-Path $smiLog) {
 		powerMeanW = [Math]::Round(($power | Measure-Object -Average).Average, 1)
 		gpuUtilMeanPct = [Math]::Round(($util | Measure-Object -Average).Average, 1) }
 }
+# The heat guard works only on temperature readings: none means it was never armed.
+$readings = if ($gpu.Contains('telemetry')) { [int]$gpu['telemetry'].readings } else { 0 }
+if (-not $smi) {
+	$gpu['ok'] = $false
+	$gpu['why'] = 'nvidia-smi.exe not found: no temperature readings, the heat guard never ran'
+} elseif ($readings -eq 0) {
+	$gpu['ok'] = $false
+	$gpu['why'] = 'no temperature readings from nvidia-smi.exe, the heat guard never ran'
+}
 $checks['gpu'] = $gpu
 
 $after = Get-Hashes
-$changed = @($before.Keys | Where-Object { $after[$_] -ne $before[$_] })
-$checks['ownerFilesUnchanged'] = [ordered]@{ files = $before.Count; changed = $changed.Count; hookFolderIncluded = (Test-Path $hookDir)
-	ok = ($changed.Count -eq 0 -and $before.Count -gt 0) }
+$checks['ownerFilesUnchanged'] = Compare-QaOwnerHashes $before $after
+$checks['ownerFilesUnchanged']['hookFolderIncluded'] = (Test-Path $hookDir)
 $checks['appExit'] = [ordered]@{ code = $app.ExitCode; ok = ($app.ExitCode -eq 0) }
 
 $checksFile = Join-Path $out "$Tag-file-checks.json"

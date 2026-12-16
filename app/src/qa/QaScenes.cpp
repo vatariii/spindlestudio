@@ -400,6 +400,19 @@ void QaRunner::stepStage4Scenes()
 	steps->then([=](auto next) {
 		QString e;
 		expect(m_studio->saveCollectionNow(&e), QStringLiteral("collection not saved: %1").arg(e));
+		{
+			// The LUT filter must point at the moved file, not at the decoy
+			// with the same name (QAX-2). Filter settings are read from the
+			// saved collection, the only place the engine API exposes them.
+			QFile f(m_studio->collectionPath(kCollection));
+			QString saved = f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()) : QString();
+			const QString text = QDir::fromNativeSeparators(saved.replace(QStringLiteral("\\\\"), QStringLiteral("/")));
+			const bool toNew = text.contains(QDir::fromNativeSeparators(newLut), Qt::CaseInsensitive);
+			const bool toDecoy = text.contains(QDir::fromNativeSeparators(decoyLut), Qt::CaseInsensitive);
+			(*d)[QStringLiteral("lutRelink")] =
+				QJsonObject{{QStringLiteral("pointsAtMovedFile"), toNew}, {QStringLiteral("pointsAtDecoy"), toDecoy}};
+			expect(toNew && !toDecoy, QStringLiteral("the LUT filter does not point at the moved file"));
+		}
 		const QString other = previous.isEmpty() || previous == kCollection ? QString() : previous;
 		if (!other.isEmpty())
 			m_studio->openCollection(other, &e);

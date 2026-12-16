@@ -10,8 +10,6 @@
 //   clipped                 must look like the page with the audition hidden;
 //   region removed (spill)  must differ from it, which proves the capture can
 //                           see a spill at all (a negative control).
-// The window's geometry is checked too: no surface may show outside its
-// ancestors and none may cover a control.
 #include "qa/QaRunner.hpp"
 
 #include "qa/QaChain.hpp"
