@@ -1779,11 +1779,25 @@ bool ObsEngine::saveCollection(const QString &file, const QString &name, QString
 	OBSDataAutoRelease meta = obs_data_create();
 	obs_data_set_string(meta, "app", "Spindle Studio");
 	obs_data_set_string(meta, "contract", QStringLiteral("%1.%2").arg(kContractMajor).arg(kContractMinor).toUtf8());
-	obs_data_set_string(meta, "saved_utc", QDateTime::currentDateTimeUtc().toString(Qt::ISODate).toUtf8());
 	obs_data_set_obj(save, "spindle", meta);
 
 	QDir().mkpath(QFileInfo(file).absolutePath());
 	const QByteArray path = QDir::toNativeSeparators(file).toUtf8();
+
+	// Device and source signals that arrive after a load (an audio device
+	// retrying, for one) mark the collection dirty without changing it. If
+	// everything but the save time matches the file, leave the file and its
+	// .bak alone.
+	if (OBSDataAutoRelease onDisk = obs_data_create_from_json_file(path.constData())) {
+		OBSDataAutoRelease diskMeta = obs_data_get_obj(onDisk, "spindle");
+		obs_data_set_string(meta, "saved_utc", diskMeta ? obs_data_get_string(diskMeta, "saved_utc") : "");
+		const char *a = obs_data_get_json(save);
+		const char *b = obs_data_get_json(onDisk);
+		if (a && b && strcmp(a, b) == 0)
+			return true;
+	}
+	obs_data_set_string(meta, "saved_utc", QDateTime::currentDateTimeUtc().toString(Qt::ISODate).toUtf8());
+
 	// A virus scanner or indexer can briefly hold a file that was just
 	// written; retry a few times before reporting a failure.
 	for (int attempt = 1;; ++attempt) {
