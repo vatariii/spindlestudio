@@ -60,6 +60,7 @@ struct Steps : std::enable_shared_from_this<Steps> {
 
 bool contains(const QString &path, const QString &needle)
 {
+	log::flush(); // the log is written by a background thread
 	QFile f(path);
 	return f.open(QIODevice::ReadOnly) && f.readAll().contains(needle.toUtf8());
 }

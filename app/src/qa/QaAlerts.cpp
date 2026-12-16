@@ -24,6 +24,7 @@
 
 #include <QCheckBox>
 #include <QDir>
+#include <QDateTime>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
@@ -239,42 +240,50 @@ void QaRunner::stepAlerts()
 		(*d)[QStringLiteral("enableRefusedWhileTwitchAlerts")] = !on;
 		expect(!on, QStringLiteral("Studio alerts turned on while Twitch Alerts was still in charge"));
 
-		QElapsedTimer probe;
-		probe.start();
-		const bool used = ae->usePack(pack, &why);
-		(*d)[QStringLiteral("packScanMs")] = double(probe.elapsed());
-		expect(used, QStringLiteral("pack not used: %1").arg(why));
-		const alerts::PackSummary sum = ae->packSummary();
-		(*d)[QStringLiteral("packName")] = sum.name;
-		(*d)[QStringLiteral("packMapped")] = sum.mapped;
-		(*d)[QStringLiteral("packTransparent")] = sum.transparent;
-		(*d)[QStringLiteral("packProblems")] = QJsonArray::fromStringList(sum.problems);
-		expect(sum.mapped == 5 && sum.transparent == 5 && sum.problems.isEmpty(),
-		       QStringLiteral("pack: %1 mapped, %2 transparent, problems: %3")
-			       .arg(sum.mapped)
-			       .arg(sum.transparent)
-			       .arg(sum.problems.join(QStringLiteral(" | "))));
-		QJsonObject kinds;
-		for (const alerts::KindRule &r : ae->rules()) {
-			const alerts::MediaInfo vi = ae->media(r.video);
-			const alerts::MediaInfo ai = ae->media(r.audio);
-			kinds[r.key] = QJsonObject{
-				{QStringLiteral("video"), QFileInfo(r.video).fileName()},
-				{QStringLiteral("codec"), vi.codec},
-				{QStringLiteral("size"), QStringLiteral("%1x%2").arg(vi.width).arg(vi.height)},
-				{QStringLiteral("seconds"), vi.seconds},
-				{QStringLiteral("alpha"), vi.alpha},
-				{QStringLiteral("audio"), QFileInfo(r.audio).fileName()},
-				{QStringLiteral("audioSeconds"), ai.seconds},
-				{QStringLiteral("alignment"), r.video.isEmpty() ? QString() : alerts::alignmentNote(vi, ai)},
-				{QStringLiteral("enabled"), r.enabled},
-			};
-		}
-		(*d)[QStringLiteral("kinds")] = kinds;
-		after(600, [=]() {
-			(*d)[QStringLiteral("shotTwitchInCharge")] = shot(m_window, QStringLiteral("alerts-twitch-in-charge"));
-			next();
+		// The pack is read off the UI thread: the call itself must return at
+		// once, and the result arrives later.
+		auto probe = std::make_shared<QElapsedTimer>();
+		probe->start();
+		ae->usePack(pack, this, [=](bool used, const QString &packWhy) {
+			(*d)[QStringLiteral("packScanMs")] = double(probe->elapsed());
+			expect(used, QStringLiteral("pack not used: %1").arg(packWhy));
+			const alerts::PackSummary sum = ae->packSummary();
+			(*d)[QStringLiteral("packName")] = sum.name;
+			(*d)[QStringLiteral("packMapped")] = sum.mapped;
+			(*d)[QStringLiteral("packTransparent")] = sum.transparent;
+			(*d)[QStringLiteral("packProblems")] = QJsonArray::fromStringList(sum.problems);
+			expect(sum.mapped == 5 && sum.transparent == 5 && sum.problems.isEmpty(),
+			       QStringLiteral("pack: %1 mapped, %2 transparent, problems: %3")
+				       .arg(sum.mapped)
+				       .arg(sum.transparent)
+				       .arg(sum.problems.join(QStringLiteral(" | "))));
+			QJsonObject kinds;
+			for (const alerts::KindRule &r : ae->rules()) {
+				const alerts::MediaInfo vi = ae->media(r.video);
+				const alerts::MediaInfo ai = ae->media(r.audio);
+				kinds[r.key] = QJsonObject{
+					{QStringLiteral("video"), QFileInfo(r.video).fileName()},
+					{QStringLiteral("codec"), vi.codec},
+					{QStringLiteral("size"), QStringLiteral("%1x%2").arg(vi.width).arg(vi.height)},
+					{QStringLiteral("seconds"), vi.seconds},
+					{QStringLiteral("alpha"), vi.alpha},
+					{QStringLiteral("audio"), QFileInfo(r.audio).fileName()},
+					{QStringLiteral("audioSeconds"), ai.seconds},
+					{QStringLiteral("alignment"), r.video.isEmpty() ? QString() : alerts::alignmentNote(vi, ai)},
+					{QStringLiteral("enabled"), r.enabled},
+				};
+			}
+			(*d)[QStringLiteral("kinds")] = kinds;
+			after(600, [=]() {
+				(*d)[QStringLiteral("shotTwitchInCharge")] = shot(m_window, QStringLiteral("alerts-twitch-in-charge"));
+				next();
+			});
 		});
+		const double callMs = double(probe->nsecsElapsed()) / 1e6;
+		(*d)[QStringLiteral("packCallMs")] = callMs;
+		(*d)[QStringLiteral("packBusyDuringRead")] = ae->packBusy();
+		expect(callMs < 20, QStringLiteral("choosing a pack held the UI thread for %1 ms").arg(callMs, 0, 'f', 1));
+		expect(ae->packBusy(), QStringLiteral("the pack was not reported as being read"));
 	});
 
 	// --- switching to Studio alerts on the collection's own scenes ----------------------
@@ -839,7 +848,7 @@ void QaRunner::stepAlertSync()
 		return fail(QStringLiteral("QA sync clip not added: %1").arg(err));
 
 	QString why;
-	expect(ae->usePack(pack, &why), QStringLiteral("sync pack not used: %1").arg(why));
+	expect(ae->qaUsePackNow(pack, &why), QStringLiteral("sync pack not used: %1").arg(why));
 	expect(ae->rule(QStringLiteral("follow")).video.endsWith(QStringLiteral(".webm")),
 	       QStringLiteral("sync pack's follow clip not mapped"));
 	alerts::AlertLayout layout = ae->layout();
@@ -948,6 +957,259 @@ void QaRunner::stepAlertSync()
 		if (problems->isEmpty())
 			pass(QStringLiteral("Sync calibration recorded: one-file clip and alert, each started long after and "
 					    "right after loading"),
+			     *d);
+		else
+			fail(problems->join(QStringLiteral("; ")), *d);
+	};
+	steps->run();
+}
+
+void QaRunner::stepAlertStress()
+{
+	runAlertStress(false);
+}
+
+void QaRunner::stepAlertStressTone()
+{
+	runAlertStress(true);
+}
+
+// Twenty alerts on the program while recording: eight spaced out (each sound
+// starts from a source idle for seconds) and three bursts of four queued at
+// once (each starts 0.8 s after the one before, the case where a sound's
+// timing used to be kept from the alert before). A plain one-file clip in the
+// same recording is the baseline. The QA script measures every alert's
+// picture/sound offset against that baseline, looks for gaps inside each tone
+// (and, with the steady tone, anywhere) and reads the log for audio
+// buffering added during the run. The mixer faders are sampled throughout and
+// must not move.
+void QaRunner::runAlertStress(bool withTone)
+{
+	m_watchdog.start(600000);
+	alerts::AlertEngine *ae = alerts::AlertEngine::instance();
+	BroadcastEngine *eng = m_studio->engine();
+	if (!ae || !eng)
+		return fail(QStringLiteral("alert engine or broadcast engine missing"));
+	const QString pack = m_script.value(QStringLiteral("syncPack")).toString();
+	const QString fileA = m_script.value(QStringLiteral("syncFileA")).toString();
+	const QString tone = m_script.value(QStringLiteral("stressTone")).toString();
+	if (pack.isEmpty() || !QFileInfo(pack).isDir() || !QFileInfo::exists(fileA))
+		return skip(QStringLiteral("Sync calibration media was not generated for this QA run."));
+	if (withTone && !QFileInfo::exists(tone))
+		return skip(QStringLiteral("The steady test tone was not generated for this QA run."));
+	if (eng->outputsActive()) {
+		waitFor([eng]() { return !eng->outputsActive(); }, 20000, [this, withTone](bool stopped) {
+			if (!stopped)
+				return fail(QStringLiteral("an output is still active; the QA collection cannot be opened"));
+			runAlertStress(withTone);
+		});
+		return;
+	}
+
+	auto d = std::make_shared<QJsonObject>();
+	auto problems = std::make_shared<QStringList>();
+	auto expect = [problems](bool ok, const QString &what) {
+		if (!ok)
+			problems->append(what);
+		return ok;
+	};
+	const QString name = withTone ? QStringLiteral("QA Alert Stress Tone") : QStringLiteral("QA Alert Stress");
+	QString err, err2;
+	if (!m_studio->createCollection(name, false, &err) && !m_studio->openCollection(name, &err2))
+		return fail(QStringLiteral("QA collection not opened: %1 / %2").arg(err, err2));
+
+	const VideoConfig &v = m_studio->settings().profile().video;
+	const QString backdrop = eng->createScene(QStringLiteral("QA stress backdrop"), &err);
+	if (backdrop.isEmpty())
+		return fail(QStringLiteral("QA scene not created: %1").arg(err));
+	eng->addSource(backdrop, QStringLiteral("color_source"), QStringLiteral("QA backdrop"),
+		       compactJson({{QStringLiteral("color"), double(0xFF3A2A22u)},
+				    {QStringLiteral("width"), int(v.baseWidth)},
+				    {QStringLiteral("height"), int(v.baseHeight)}}),
+		       &err);
+	auto mediaSettings = [](const QString &file) {
+		return compactJson({{QStringLiteral("is_local_file"), true},
+				    {QStringLiteral("local_file"), QDir::fromNativeSeparators(file)},
+				    {QStringLiteral("looping"), false},
+				    {QStringLiteral("restart_on_activate"), true},
+				    {QStringLiteral("close_when_inactive"), false}});
+	};
+	// The baseline clip is a layer of the same scene, shown and hidden, so the
+	// steady tone (another layer) never stops.
+	const int64_t clipItem =
+		eng->addSource(backdrop, QStringLiteral("ffmpeg_source"), QStringLiteral("QA stress clip"), mediaSettings(fileA), &err);
+	if (clipItem <= 0)
+		return fail(QStringLiteral("QA baseline clip not added: %1").arg(err));
+	eng->setItemVisible(backdrop, clipItem, false);
+	if (withTone &&
+	    eng->addSource(backdrop, QStringLiteral("ffmpeg_source"), QStringLiteral("QA steady tone"), mediaSettings(tone), &err) <= 0)
+		return fail(QStringLiteral("QA steady tone not added: %1").arg(err));
+
+	QString why;
+	expect(ae->qaUsePackNow(pack, &why), QStringLiteral("sync pack not used: %1").arg(why));
+	alerts::AlertLayout layout = ae->layout();
+	layout.caption = false;
+	ae->setLayout(layout);
+	expect(ae->createAlertScene(&why), QStringLiteral("alerts scene not created: %1").arg(why));
+	expect(ae->addAlertsToScene(backdrop, &why), QStringLiteral("alerts not added to the backdrop: %1").arg(why));
+	expect(ae->setEnabled(true, &why), QStringLiteral("alerts not turned on: %1").arg(why));
+	eng->setCurrentScene(backdrop);
+	{
+		ProfileConfig p = m_studio->settings().profile();
+		p.recording.directory = QDir(m_out).filePath(QStringLiteral("recordings"));
+		p.recording.format = QStringLiteral("mkv");
+		QDir().mkpath(p.recording.directory);
+		m_studio->updateProfile(p);
+	}
+
+	// Faders: every audio channel of the program, alert layers included.
+	auto faders = [eng]() {
+		QHash<QString, float> out;
+		for (const AudioChannelInfo &c : eng->audioChannels())
+			out.insert(c.sourceUuid, c.volumeDb);
+		return out;
+	};
+	auto fadersBefore = std::make_shared<QHash<QString, float>>(faders());
+	auto faderMoves = std::make_shared<QStringList>();
+
+	auto steps = std::make_shared<Steps>();
+	auto recClock = std::make_shared<QElapsedTimer>();
+	auto segments = std::make_shared<QJsonArray>();
+	auto readyMs = std::make_shared<QJsonArray>();
+	auto lastId = std::make_shared<quint64>(0);
+	auto alertCount = std::make_shared<int>(0);
+	auto phase = std::make_shared<QString>(QStringLiteral("spaced"));
+	auto tick = std::make_shared<int>(0);
+	auto mark = [=](const QString &label, const QString &how) {
+		segments->append(QJsonObject{{QStringLiteral("label"), label},
+					     {QStringLiteral("how"), how},
+					     {QStringLiteral("atMs"), double(recClock->elapsed())}});
+	};
+	// Each alert is marked when it becomes the current one; its readiness time
+	// is read once it plays.
+	auto watcher = new QTimer(this);
+	watcher->setInterval(10);
+	connect(watcher, &QTimer::timeout, this, [=]() {
+		const alerts::AlertItem cur = ae->current();
+		if (cur.id != 0 && quint64(cur.id) != *lastId) {
+			*lastId = quint64(cur.id);
+			++*alertCount;
+			mark(QStringLiteral("alert %1").arg(*alertCount), QStringLiteral("alert-") + *phase);
+			after(1200, [=]() { readyMs->append(double(ae->lastReadyMs())); });
+		}
+		if (++*tick % 10 == 0) {
+			const QHash<QString, float> now = faders();
+			for (auto it = fadersBefore->constBegin(); it != fadersBefore->constEnd(); ++it)
+				if (now.contains(it.key()) && std::fabs(now.value(it.key()) - it.value()) > 0.01f &&
+				    faderMoves->size() < 20)
+					faderMoves->append(QStringLiteral("%1: %2 dB -> %3 dB")
+								   .arg(it.key().left(8))
+								   .arg(double(it.value()), 0, 'f', 2)
+								   .arg(double(now.value(it.key())), 0, 'f', 2));
+		}
+	});
+
+	steps->then([=](auto next) {
+		m_window->showMaximized();
+		m_window->showPage(QStringLiteral("broadcast"));
+		QString why;
+		if (!m_studio->startRecording(&why)) {
+			expect(false, QStringLiteral("recording did not start: %1").arg(why));
+			return next();
+		}
+		waitFor([eng]() { return eng->recordingStatus().phase == OutputPhase::Active; }, 15000, [=](bool ok) {
+			recClock->start();
+			(*d)[QStringLiteral("recordingActiveAt")] =
+				QDateTime::currentDateTime().toString(QStringLiteral("HH:mm:ss.zzz"));
+			watcher->start();
+			expect(ok, QStringLiteral("recording did not become active"));
+			after(3500, next);
+		});
+	});
+	auto showFile = [=](const QString &label) {
+		return [=](auto next) {
+			mark(label, QStringLiteral("file"));
+			eng->setItemVisible(backdrop, clipItem, true);
+			after(4300, [=]() {
+				eng->setItemVisible(backdrop, clipItem, false);
+				after(1500, next);
+			});
+		};
+	};
+	auto waitQuiet = [=](const QString &label, int count, std::function<void()> next) {
+		waitFor([ae]() { return ae->hasCurrent(); }, 6000, [=](bool started) {
+			expect(started, QStringLiteral("%1 did not start").arg(label));
+			waitFor([ae]() { return !ae->hasCurrent() && ae->pending().isEmpty(); }, 20000 * count, [=](bool ended) {
+				const QVector<alerts::AlertItem> h = ae->history();
+				int played = 0;
+				for (int i = 0; i < std::min(count, int(h.size())); ++i)
+					played += h.at(i).status == alerts::AlertStatus::Played ? 1 : 0;
+				expect(ended && played == count,
+				       QStringLiteral("%1: %2 of %3 played to the end").arg(label).arg(played).arg(count));
+				after(3000, next);
+			});
+		});
+	};
+	steps->then(showFile(QStringLiteral("file 1")));
+	steps->then(showFile(QStringLiteral("file 2")));
+	for (int i = 1; i <= 8; ++i)
+		steps->then([=](auto next) {
+			*phase = QStringLiteral("spaced");
+			QString why;
+			expect(ae->playTestOnProgram(QStringLiteral("follow"), &why), QStringLiteral("test alert not queued: %1").arg(why));
+			waitQuiet(QStringLiteral("spaced alert %1").arg(i), 1, next);
+		});
+	for (int b = 1; b <= 3; ++b)
+		steps->then([=](auto next) {
+			*phase = QStringLiteral("queued");
+			for (int k = 0; k < 4; ++k) {
+				QString why;
+				expect(ae->playTestOnProgram(QStringLiteral("follow"), &why),
+				       QStringLiteral("test alert not queued: %1").arg(why));
+			}
+			waitQuiet(QStringLiteral("burst %1").arg(b), 4, next);
+		});
+	steps->then(showFile(QStringLiteral("file 3")));
+	steps->then([=](auto next) {
+		watcher->stop();
+		m_studio->stopRecording();
+		waitFor([eng]() { return eng->recordingStatus().phase == OutputPhase::Inactive ||
+					 eng->recordingStatus().phase == OutputPhase::Failed; },
+			30000, [=](bool) {
+				const OutputStatus st = eng->recordingStatus();
+				const QHash<QString, float> faderAfter = faders();
+				for (auto it = fadersBefore->constBegin(); it != fadersBefore->constEnd(); ++it)
+					if (faderAfter.contains(it.key()) && std::fabs(faderAfter.value(it.key()) - it.value()) > 0.01f)
+						faderMoves->append(QStringLiteral("%1 after the run").arg(it.key().left(8)));
+				const QJsonObject rec{{QStringLiteral("recording"), QDir::toNativeSeparators(st.path)},
+						      {QStringLiteral("tone"), withTone},
+						      {QStringLiteral("recordingActiveAt"), d->value(QStringLiteral("recordingActiveAt"))},
+						      {QStringLiteral("readyMs"), *readyMs},
+						      {QStringLiteral("faderMoves"), QJsonArray::fromStringList(*faderMoves)},
+						      {QStringLiteral("segments"), *segments}};
+				QFile f(QDir(m_out).filePath(withTone ? QStringLiteral("alert-stress-tone.json")
+								      : QStringLiteral("alert-stress.json")));
+				if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+					f.write(QJsonDocument(rec).toJson());
+				(*d)[QStringLiteral("recording")] = QFileInfo(st.path).fileName();
+				(*d)[QStringLiteral("alerts")] = *alertCount;
+				(*d)[QStringLiteral("readyMs")] = *readyMs;
+				(*d)[QStringLiteral("faderMoves")] = QJsonArray::fromStringList(*faderMoves);
+				expect(QFileInfo::exists(st.path), QStringLiteral("no recording file"));
+				expect(*alertCount == 20, QStringLiteral("%1 alerts seen, 20 expected").arg(*alertCount));
+				expect(faderMoves->isEmpty(), QStringLiteral("a mixer fader moved: %1").arg(faderMoves->join(QStringLiteral("; "))));
+				next();
+			});
+	});
+	steps->done = [=]() {
+		watcher->deleteLater();
+		QString why;
+		ae->setEnabled(false, &why);
+		m_studio->saveCollectionNow();
+		if (problems->isEmpty())
+			pass(QStringLiteral("Alert stress recorded: 20 alerts (8 spaced, 12 queued back to back) with a one-file "
+					    "baseline%1; faders unchanged")
+				     .arg(withTone ? QStringLiteral(" and a steady tone") : QString()),
 			     *d);
 		else
 			fail(problems->join(QStringLiteral("; ")), *d);

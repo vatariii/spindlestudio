@@ -82,6 +82,9 @@ private:
 	QImage previewGrab();
 	// A native child window (preview, audition) as captured on screen.
 	QImage nativeGrab(QWidget *widget);
+	// The whole window as composited (DirectX content included); origin is the
+	// image's top left on the screen, in physical pixels.
+	QImage windowGrab(QPoint *origin);
 	// ffmpeg listening on a loopback RTMP URL, writing what it receives.
 	QProcess *startRtmpListener(const QString &url, const QString &outFile);
 	void finishAll();
@@ -133,6 +136,43 @@ private:
 	void stepOverlay();
 	void stepAlerts();
 	void stepAlertSync();
+	// Stage 4: many alerts, spaced and queued back to back, recorded under load
+	// (QaAlerts.cpp); the -tone variant also plays a steady tone to find gaps.
+	void stepAlertStress();
+	void stepAlertStressTone();
+	void runAlertStress(bool withTone);
+	void stepStage4Layout();
+	void stepStage4Quit();
+	void stepStage4NowPlaying();
+	void stepStage4Insights();
+	void stepStage4AudioProps();
+	// Studio Mode: Preview/Program, Transition, recording isolation (QaStudioMode.cpp).
+	void stepStage4Studio();
+	// Global hotkeys (QaHotkeys.cpp).
+	void stepStage4Hotkeys();
+	void stepStage4Scenes();
+	void stepStage4Chat();
+	// The automation Flow editor (QaFlow.cpp).
+	void stepStage4Flow();
+	// The Activity page: filters, search, details, replay, Show in Chat (QaActivity.cpp).
+	void stepStage4Activity();
+	void stepStage4NativeClip();
+	void stepStage4Findings();
+	// The 4-hour active soak: both outputs, GPU load, capture, events, alerts (QaSoak4.cpp).
+	void stepStage4Soak();
+	// Spindle Studio's half of the W1-W3 comparison with stock OBS (QaBench4.cpp).
+	void stepStage4Bench();
+	// S4-22 / F-18: chat line changes (deletes, clears, pictures) do not hold the UI.
+	void stepStage4ChatStall();
+	// F-06 / F-07: overlay pages after a reload or a new source, and moderation that
+	// never waits behind a message held for its picture (QaOverlaySync.cpp).
+	void stepStage4OverlaySync();
+	// Writes the QA probe overlay (index.html, styles.css, config.js, script.js) into
+	// folder, for steps that need a set-up overlay (QaOverlaySync.cpp).
+	static bool writeOverlayProbe(const QString &folder);
+	// S4-23: Chromium switches and no Google traffic from the browser source (QaSwitches4.cpp).
+	void stepStage4Switches();
+	void stepStage4Quiet();
 	// Stage 3 automation, commands and channel points (QaAutomation.cpp).
 	void stepAutomation();
 	void stepInsights();

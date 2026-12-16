@@ -39,6 +39,7 @@
 #include <QPainter>
 #include <QRandomGenerator>
 #include <QTimer>
+#include <QUrlQuery>
 #include <QUuid>
 
 #include <algorithm>
@@ -98,6 +99,8 @@ public:
 	bool validate503 = false;    // Twitch unreachable
 	bool refreshRefused = false; // refresh token invalid
 	QStringList deadTokens;      // access tokens that have expired
+	QStringList refreshClients;  // client_id of each refresh request
+	QStringList revokeClients;   // client_id of each revocation
 	int issued = 0;
 	int validateOk = 0;
 	bool lastValidateOk = false;
@@ -168,7 +171,11 @@ private:
 				 {QStringLiteral("verification_uri"), QStringLiteral("https://www.twitch.tv/activate?device-code=FAKECODE")},
 				 {QStringLiteral("expires_in"), deviceExpiresIn},
 				 {QStringLiteral("interval"), pollInterval}}};
+		const QString formClient =
+			QUrlQuery(QString::fromLatin1(body)).queryItemValue(QStringLiteral("client_id"));
 		if (path == "/oauth2/token") {
+			if (body.contains("grant_type=refresh_token"))
+				refreshClients << formClient;
 			if (body.contains("grant_type=refresh_token"))
 				return refreshRefused ? std::pair{400, err(400, QStringLiteral("Invalid refresh token"))}
 						      : std::pair{200, tokens()};
@@ -195,6 +202,7 @@ private:
 				 {QStringLiteral("expires_in"), 14400}}};
 		}
 		if (path == "/oauth2/revoke") {
+			revokeClients << formClient;
 			++revokes;
 			return {200, {}};
 		}
@@ -810,6 +818,7 @@ void QaRunner::stepTonearm()
 		const music::NowPlaying fixture = fixtureTrack();
 		m_window->nowPlaying()->setFixture(&fixture);
 		m_window->showPage(QStringLiteral("music"));
+		mp->showTab(QStringLiteral("tonearm"));
 		panel->setDeterministicAudition(true);
 		waitFor([panel]() { return panel->audition() && panel->auditionWidget(); }, 6000, [=](bool ok) {
 			if (!ok) {
@@ -822,9 +831,38 @@ void QaRunner::stepTonearm()
 			after(1500, next);
 		});
 	};
-	// 1. Ten presets x four layouts.
-	const QStringList presets = TonearmPanel::presetIds();
-	const QStringList layouts = TonearmPanel::layoutIds();
+	// 1. Every preset x every layout the loaded Tonearm offers (ten x four in 0.4.2).
+	const QStringList presets = panel->presetIds();
+	const QStringList layouts = panel->layoutIds();
+	{
+		// The panel's lists come from the plugin; how they compare with 0.4.2's.
+		QJsonObject inv;
+		inv[QStringLiteral("fromPlugin")] = panel->inventoryFromPlugin();
+		inv[QStringLiteral("presets")] = QJsonArray::fromStringList(presets);
+		inv[QStringLiteral("layouts")] = QJsonArray::fromStringList(layouts);
+		QStringList labels;
+		for (const engine::PropertyChoice &c : panel->presets())
+			labels << c.label;
+		inv[QStringLiteral("presetLabels")] = QJsonArray::fromStringList(labels);
+		QStringList added, missing;
+		for (const QString &p : presets)
+			if (!TonearmPanel::knownPresetIds().contains(p))
+				added << p;
+		for (const QString &p : TonearmPanel::knownPresetIds())
+			if (!presets.contains(p))
+				missing << p;
+		for (const QString &l : layouts)
+			if (!TonearmPanel::knownLayoutIds().contains(l))
+				added << QStringLiteral("layout:") + l;
+		for (const QString &l : TonearmPanel::knownLayoutIds())
+			if (!layouts.contains(l))
+				missing << QStringLiteral("layout:") + l;
+		inv[QStringLiteral("newSince042")] = QJsonArray::fromStringList(added);
+		inv[QStringLiteral("goneSince042")] = QJsonArray::fromStringList(missing);
+		(*results)[QStringLiteral("inventory")] = inv;
+		if (!panel->inventoryFromPlugin())
+			failed->append(QStringLiteral("preset/layout lists not read from the plugin"));
+	}
 	auto started = std::make_shared<QElapsedTimer>();
 	started->start();
 	for (const QString &preset : presets)
@@ -834,12 +872,15 @@ void QaRunner::stepTonearm()
 				after(1300, [=]() {
 					reveal();
 					const QSize size = panel->audition() ? panel->audition()->sourceSize() : QSize();
-					const QSize want = TonearmPanel::defaultSize(preset, layout);
+					// 0.4.2's table; a preset or layout it did not have is sized by
+					// Tonearm alone, and any size it gives is taken.
+					const QSize known = TonearmPanel::defaultSize(preset, layout);
+					const QSize want = known.isValid() ? known : size;
 					const QImage img = grab();
 					const QString name = QStringLiteral("matrix-%1-%2.png").arg(preset, layout);
 					img.save(QDir(dir).filePath(name));
 					const double share = checkerShare(img, panel->auditionWidget()->devicePixelRatioF(), size);
-					const bool sizeOk = size == want;
+					const bool sizeOk = size.isValid() && size == want;
 					if (!sizeOk)
 						failed->append(QStringLiteral("%1/%2 size %3x%4, expected %5x%6")
 								       .arg(preset, layout)
@@ -850,7 +891,8 @@ void QaRunner::stepTonearm()
 					matrix->append(QJsonObject{{QStringLiteral("preset"), preset},
 								   {QStringLiteral("layout"), layout},
 								   {QStringLiteral("size"), QStringLiteral("%1x%2").arg(size.width()).arg(size.height())},
-								   {QStringLiteral("expected"), QStringLiteral("%1x%2").arg(want.width()).arg(want.height())},
+								   {QStringLiteral("expected"), known.isValid() ? QStringLiteral("%1x%2").arg(want.width()).arg(want.height())
+															: QStringLiteral("set by Tonearm (new since 0.4.2)")},
 								   {QStringLiteral("sizeOk"), sizeOk},
 								   {QStringLiteral("transparentShare"), share},
 								   {QStringLiteral("seconds"), started->elapsed() / 1000.0},
@@ -1619,10 +1661,33 @@ void QaRunner::stepTwitchAuth()
 		});
 	};
 	chain->stages << [=](std::function<void()> next) {
+		// The Client ID in Settings changes after sign-in: renewal still uses
+		// the Client ID the token was issued to (Stage 4, F-14).
+		c->auth->setClientId(QStringLiteral("fakeqaother0000"));
+		const int refreshedBefore = c->refreshed;
+		const QString old = c->auth->accessToken();
+		c->mock.deadTokens << old;
+		c->auth->validateNow();
+		waitFor([=]() { return c->refreshed > refreshedBefore && state() == ConnectionState::Connected; }, 10000,
+			[=](bool) {
+				c->check(QStringLiteral("renewal uses the Client ID the token was issued to"),
+					 !c->mock.refreshClients.isEmpty() &&
+						 c->mock.refreshClients.last() == QLatin1String("fakeqaclient0000") &&
+						 c->auth->apiClientId() == QLatin1String("fakeqaclient0000") &&
+						 state() == ConnectionState::Connected,
+					 c->mock.refreshClients.join(QLatin1Char(',')));
+				next();
+			});
+	};
+	chain->stages << [=](std::function<void()> next) {
 		c->auth->signOut(true);
 		waitFor([=]() { return c->mock.revokes > 0; }, 5000, [=](bool) {
 			c->check(QStringLiteral("sign-out revokes the token and forgets it"),
 				 c->mock.revokes == 1 && state() == ConnectionState::SignedOut && !c->auth->hasToken());
+			c->check(QStringLiteral("revocation uses the Client ID the token was issued to"),
+				 c->mock.revokeClients.value(0) == QLatin1String("fakeqaclient0000"),
+				 c->mock.revokeClients.join(QLatin1Char(',')));
+			c->auth->setClientId(QStringLiteral("fakeqaclient0000"));
 			next();
 		});
 	};

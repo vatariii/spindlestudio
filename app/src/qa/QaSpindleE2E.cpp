@@ -31,6 +31,7 @@
 #include <QSpinBox>
 #include <QToolButton>
 #include <QUuid>
+#include <QScrollArea>
 
 #include <deque>
 #include <functional>
@@ -39,6 +40,16 @@
 namespace spindle::qa {
 
 namespace {
+
+// Scrolls the nearest scroll area holding the widget (the Music page's tabs scroll, not the page).
+void reveal(QWidget *widget, int yMargin)
+{
+	for (QWidget *p = widget ? widget->parentWidget() : nullptr; p; p = p->parentWidget())
+		if (auto *scroll = qobject_cast<QScrollArea *>(p)) {
+			scroll->ensureWidgetVisible(widget, 0, yMargin);
+			return;
+		}
+}
 
 struct Steps : std::enable_shared_from_this<Steps> {
 	QVector<std::function<void(std::function<void()>)>> list;
@@ -418,7 +429,7 @@ void QaRunner::stepSpindleE2E()
 								       QStringLiteral("row menus offer actions Spindle would refuse"));
 								for (QFrame *row : page->findChildren<QFrame *>(QStringLiteral("SpindleControlRow")))
 									if (row->property("requestId").toString() == id2) {
-										page->ensureWidgetVisible(row, 0, 260);
+										reveal(row, 260);
 										break;
 									}
 								QTimer::singleShot(150, this, [=]() {
@@ -613,7 +624,7 @@ void QaRunner::stepSpindleE2E()
 			other->setWanted(viewer, false);
 			other->deleteLater();
 			after(300, [=]() {
-				m_window->musicPage()->ensureWidgetVisible(page->findChild<QPushButton *>(QStringLiteral("SpindleAdd")), 0, 200);
+				reveal(page->findChild<QPushButton *>(QStringLiteral("SpindleAdd")), 200);
 				after(150, [=]() {
 					(*d)[QStringLiteral("shotConnected")] = shot(m_window, QStringLiteral("spindle-e2e-connected"));
 					next();

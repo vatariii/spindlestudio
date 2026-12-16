@@ -309,6 +309,27 @@ void QaRunner::runNext()
 		{QStringLiteral("overlay"), &QaRunner::stepOverlay},
 		{QStringLiteral("alerts"), &QaRunner::stepAlerts},
 		{QStringLiteral("alertsync"), &QaRunner::stepAlertSync},
+		{QStringLiteral("alertstress"), &QaRunner::stepAlertStress},
+		{QStringLiteral("alertstress-tone"), &QaRunner::stepAlertStressTone},
+		{QStringLiteral("s4layout"), &QaRunner::stepStage4Layout},
+		{QStringLiteral("s4quit"), &QaRunner::stepStage4Quit},
+		{QStringLiteral("s4nowplaying"), &QaRunner::stepStage4NowPlaying},
+		{QStringLiteral("s4insights"), &QaRunner::stepStage4Insights},
+		{QStringLiteral("s4audioprops"), &QaRunner::stepStage4AudioProps},
+		{QStringLiteral("s4studio"), &QaRunner::stepStage4Studio},
+		{QStringLiteral("s4hotkeys"), &QaRunner::stepStage4Hotkeys},
+		{QStringLiteral("s4scenes"), &QaRunner::stepStage4Scenes},
+		{QStringLiteral("s4chat"), &QaRunner::stepStage4Chat},
+		{QStringLiteral("s4flow"), &QaRunner::stepStage4Flow},
+		{QStringLiteral("s4activity"), &QaRunner::stepStage4Activity},
+		{QStringLiteral("s4nativeclip"), &QaRunner::stepStage4NativeClip},
+		{QStringLiteral("s4findings"), &QaRunner::stepStage4Findings},
+		{QStringLiteral("s4soak"), &QaRunner::stepStage4Soak},
+		{QStringLiteral("s4bench"), &QaRunner::stepStage4Bench},
+		{QStringLiteral("s4chatstall"), &QaRunner::stepStage4ChatStall},
+		{QStringLiteral("s4overlaysync"), &QaRunner::stepStage4OverlaySync},
+		{QStringLiteral("s4switches"), &QaRunner::stepStage4Switches},
+		{QStringLiteral("s4quiet"), &QaRunner::stepStage4Quiet},
 		{QStringLiteral("automation"), &QaRunner::stepAutomation},
 		{QStringLiteral("insights"), &QaRunner::stepInsights},
 		{QStringLiteral("spindle-e2e"), &QaRunner::stepSpindleE2E},
@@ -400,6 +421,12 @@ QImage QaRunner::previewGrab()
 	    !GetWindowRect(reinterpret_cast<HWND>(preview->winId()), &pr))
 		return {};
 	return image.copy(QRect(pr.left - origin.x(), pr.top - origin.y(), pr.right - pr.left, pr.bottom - pr.top));
+}
+
+QImage QaRunner::windowGrab(QPoint *origin)
+{
+	QApplication::processEvents();
+	return captureWindow(m_window, origin);
 }
 
 QImage QaRunner::nativeGrab(QWidget *widget)
@@ -1123,6 +1150,7 @@ void QaRunner::stepMigration()
 	const bool fixtureUnchanged = hashTree(fixture) == before;
 	d[QStringLiteral("fixtureUnchanged")] = fixtureUnchanged;
 
+	log::flush();
 	const bool secretInLog = QFile::exists(log::currentLogFile()) && [&]() {
 		QFile f(log::currentLogFile());
 		return f.open(QIODevice::ReadOnly) && f.readAll().contains(kFixtureSecretMarker);

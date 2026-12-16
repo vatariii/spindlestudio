@@ -248,7 +248,7 @@ void QaRunner::stepCreatorSoak()
 	const bool withAlerts = !pack.isEmpty() && QFileInfo(pack).isDir() && parts.contains(QLatin1String("alerts"));
 	if (withAlerts) {
 		QString why;
-		expect(alertsEng->usePack(pack, &why), QStringLiteral("sync pack not used: %1").arg(why));
+		expect(alertsEng->qaUsePackNow(pack, &why), QStringLiteral("sync pack not used: %1").arg(why));
 		expect(alertsEng->createAlertScene(&why), QStringLiteral("alerts scene not created: %1").arg(why));
 		expect(alertsEng->addAlertsToScene(backdrop, &why), QStringLiteral("alerts not added: %1").arg(why));
 		expect(alertsEng->setEnabled(true, &why), QStringLiteral("alerts not turned on: %1").arg(why));
@@ -784,8 +784,10 @@ void QaRunner::stepLeakProbe()
 		layoutProbe(QStringLiteral("rows in a layout, own container"), own, [&](int) { return sample; });
 		delete own;
 	}
+	// The page container probe applies to a widget-per-row list. Since Stage 4 the Activity page is a
+	// model and view (no row widgets), so it finds no "ActivityRows" area and the probe is skipped.
 	if (activityPage) {
-		if (auto *scroll = activityPage->findChild<QScrollArea *>())
+		if (auto *scroll = activityPage->findChild<QScrollArea *>(QStringLiteral("ActivityRows")))
 			if (scroll->widget())
 			{
 				layoutProbe(QStringLiteral("page container, same event"), scroll->widget(), [&](int) { return sample; });

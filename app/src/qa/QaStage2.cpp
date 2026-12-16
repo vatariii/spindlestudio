@@ -92,6 +92,7 @@ QString throwawayKey(const QString &prefix)
 
 bool fileContains(const QString &path, const QString &needle)
 {
+	log::flush(); // the log is written by a background thread
 	QFile f(path);
 	if (!f.open(QIODevice::ReadOnly))
 		return false;
