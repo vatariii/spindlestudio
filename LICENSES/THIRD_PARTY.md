@@ -53,6 +53,8 @@ Shared libraries in the build output:
 | LuaJIT | MIT (used by `obs-scripting`, which Spindle Studio does not load) |
 | w32-pthreads (built from OBS Studio's `deps/`) | LGPL-2.1-or-later |
 | nv-codec-headers (`ffnvcodec`, headers only; used by `obs-nvenc`) | MIT |
+| Chromium Embedded Framework 7871 (used by `obs-browser` for browser sources) | BSD-3-Clause (`LICENSE.txt` in the CEF package). Chromium and the libraries it bundles are listed with their licences in the package's `CREDITS.html` |
+| `dxil.dll`, which obs-browser copies from the CEF package next to `libcef.dll` (Chromium uses it with `dxcompiler.dll` for WebGPU on Direct3D) | A Microsoft binary from the DirectX Shader Compiler releases, redistributed by CEF under Microsoft's own terms, not BSD. `dxcompiler.dll` itself is DirectX-Shader-Compiler, listed in `CREDITS.html`. Confirm the redistribution terms before a binary release |
 
 FFmpeg in obs-deps is linked with further codec libraries (for example aom, SVT-AV1, libvpx,
 Opus, LAME and mbedTLS). Each one's licence file is in the package's `licenses/` folder
@@ -65,9 +67,9 @@ Opus, LAME and mbedTLS). Each one's licence file is in the package's `licenses/`
   needs them on disk. Spindle Studio loads only its allowlist. A release should be configured
   without the unused plugins (see [DEPENDENCIES.md](../docs/DEPENDENCIES.md)), so it does not ship
   their code or libraries.
-- The Chromium Embedded Framework (CEF) is downloaded by the upstream configure step for
-  `obs-browser`. Spindle Studio does not load `obs-browser` in Stage 1, so a release should not
-  ship CEF until browser sources are supported.
+- Spindle Studio loads `obs-browser` for browser sources (since Stage 2), so a release ships the
+  CEF runtime. It must ship CEF's `LICENSE.txt` and `CREDITS.html` with it
+  (`upstream/obs-studio/.deps/cef_binary_7871_windows_x64/` after a configure).
 
 ## Spindle Studio's own assets
 

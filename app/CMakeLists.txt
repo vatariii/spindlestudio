@@ -7,12 +7,14 @@
 cmake_minimum_required(VERSION 3.28...3.30)
 
 set(SPINDLE_STUDIO_VERSION_MAJOR 0)
-set(SPINDLE_STUDIO_VERSION_MINOR 3)
+set(SPINDLE_STUDIO_VERSION_MINOR 4)
 set(SPINDLE_STUDIO_VERSION_PATCH 0)
 set(SPINDLE_STUDIO_VERSION
     "${SPINDLE_STUDIO_VERSION_MAJOR}.${SPINDLE_STUDIO_VERSION_MINOR}.${SPINDLE_STUDIO_VERSION_PATCH}"
 )
-set(SPINDLE_STUDIO_STAGE "Stage 2 preview")
+# One place for the version and stage: BuildInfo.hpp, the .rc version
+# resource and the application manifest are all generated from these.
+set(SPINDLE_STUDIO_STAGE "Stage 4 release candidate")
 
 find_package(Qt6 REQUIRED Core Gui Widgets Svg Network)
 # The Assets workspace probes local media and makes thumbnails with FFmpeg.
@@ -45,6 +47,7 @@ configure_file(src/BuildInfo.hpp.in "${CMAKE_CURRENT_BINARY_DIR}/generated/Build
 
 set(SPINDLE_ICON_PATH "${CMAKE_CURRENT_SOURCE_DIR}/resources/spindle-studio.ico")
 configure_file(cmake/spindle-studio.rc.in "${CMAKE_CURRENT_BINARY_DIR}/generated/spindle-studio.rc" @ONLY)
+configure_file(cmake/spindle-studio.manifest.in "${CMAKE_CURRENT_BINARY_DIR}/generated/spindle-studio.manifest" @ONLY)
 
 file(GLOB_RECURSE spindle_sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
      "${CMAKE_CURRENT_SOURCE_DIR}/src/*.hpp"
@@ -58,7 +61,7 @@ target_sources(
   PRIVATE
     ${spindle_sources}
     resources/spindle.qrc
-    cmake/spindle-studio.manifest
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/spindle-studio.manifest"
     "${CMAKE_CURRENT_BINARY_DIR}/generated/spindle-studio.rc"
 )
 

@@ -18,7 +18,9 @@
 # next to this repository.
 param(
 	[string]$TonearmSource = '',
-	[string]$Config = 'RelWithDebInfo'
+	[string]$Config = 'RelWithDebInfo',
+	# The Spindle Studio build folder (scripts/build.ps1 -BuildDir); build\x64 when empty.
+	[string]$BuildDir = $env:SPINDLE_BUILD_DIR
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -29,7 +31,7 @@ if (-not (Test-Path (Join-Path $TonearmSource 'CMakeLists.txt'))) {
 }
 $TonearmSource = (Resolve-Path $TonearmSource).Path
 
-$obsBuild = Join-Path $root 'build\x64'
+$obsBuild = if (-not $BuildDir) { Join-Path $root 'build\x64' } elseif ([System.IO.Path]::IsPathRooted($BuildDir)) { $BuildDir } else { Join-Path $root $BuildDir }
 $libobsDir = Join-Path $obsBuild 'libobs'
 $pthreadsDir = Join-Path $obsBuild 'deps\w32-pthreads'
 if (-not (Test-Path (Join-Path $libobsDir 'libobsConfig.cmake'))) { throw 'Build Spindle Studio first (scripts/build.ps1).' }
@@ -51,7 +53,8 @@ function Get-TreeState([string]$Dir) {
 }
 $before = Get-TreeState $TonearmSource
 
-$buildDir = Join-Path $root 'build\tonearm'
+# Each Spindle Studio build folder links its own Tonearm build tree.
+$buildDir = if (-not $BuildDir) { Join-Path $root 'build\tonearm' } else { "$obsBuild-tonearm" }
 $cacheFile = Join-Path $buildDir 'CMakeCache.txt'
 if ($toolset -and (Test-Path $cacheFile) -and -not (Select-String -Path $cacheFile -SimpleMatch "CMAKE_GENERATOR_TOOLSET:INTERNAL=$toolset" -Quiet)) {
 	Remove-Item -Recurse -Force $buildDir   # toolset changed: start a fresh build tree
@@ -75,7 +78,7 @@ if ($after.status -ne $before.status -or $after.head -ne $before.head) {
 
 $dll = Join-Path $buildDir "$Config\tonearm.dll"
 if (-not (Test-Path $dll)) { throw "tonearm.dll not produced at $dll" }
-$rundir = Join-Path $root "build\x64\rundir\$Config"
+$rundir = Join-Path $obsBuild "rundir\$Config"
 $binOut = Join-Path $rundir 'spindle-plugins\64bit'
 $dataOut = Join-Path $rundir 'spindle-plugins\data\tonearm'
 New-Item -ItemType Directory -Force -Path $binOut, $dataOut | Out-Null

@@ -34,8 +34,8 @@ and stops if a checksum does not match.
 | Qt 6.11.1 (obs-deps-qt6) | 2026-10-23 | same | `78cd7a138464bb6edcdd3b85fcd63a5a7c69e369629963f3bc395bab74fb3f47` |
 | Chromium Embedded Framework | 7871, revision 2 | `cdn-fastly.obsproject.com/downloads` | `3f120367db3f2314041fef20e67904e5c2c2adf550addbd0e1d2cbbac20a8b9a` |
 
-About 680 MB is downloaded and about 3.2 GB extracted. CEF is needed only because the upstream
-preset builds `obs-browser`. Spindle Studio does not load it.
+About 680 MB is downloaded and about 3.2 GB extracted. CEF is the runtime of `obs-browser`, which
+Spindle Studio loads for browser sources (since Stage 2).
 
 Versions found inside obs-deps 2026-10-23 (read from its headers):
 

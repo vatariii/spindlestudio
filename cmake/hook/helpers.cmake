@@ -19,6 +19,15 @@ if(COMMAND message_configuration AND NOT COMMAND _spindle_studio_upstream_messag
     if(TARGET OBS::libobs AND TARGET obs-studio)
       message(STATUS "Spindle Studio: adding frontend from ${SPINDLE_STUDIO_APP_DIR}")
       add_subdirectory("${SPINDLE_STUDIO_APP_DIR}" "${CMAKE_BINARY_DIR}/spindle-studio")
+      # Each win-capture helper builds its 32-bit twin in a POST_BUILD step
+      # (`cmake --build build_x86 -t <helper>`). In a parallel build two of
+      # those steps can run at once, and both build build_x86's ZERO_CHECK
+      # project, so one fails on its locked .tlog file. Ordering the three
+      # 64-bit helpers makes their POST_BUILD steps run one after another.
+      if(TARGET graphics-hook AND TARGET inject-helper AND TARGET get-graphics-offsets)
+        add_dependencies(inject-helper graphics-hook)
+        add_dependencies(get-graphics-offsets inject-helper)
+      endif()
     else()
       message(STATUS "Spindle Studio: upstream frontend targets unavailable in this configuration; skipping")
     endif()
