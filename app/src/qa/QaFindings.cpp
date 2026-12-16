@@ -56,6 +56,7 @@
 #include "ui/MainWindow.hpp"
 #include "ui/Widgets.hpp"
 
+#include <QApplication>
 #include <QCheckBox>
 #include <QCoreApplication>
 #include <QLabel>
@@ -73,6 +74,7 @@
 #include <QSettings>
 #include <QSysInfo>
 #include <QThread>
+#include <QToolTip>
 #include <QUuid>
 
 #include <util/base.h>
@@ -636,6 +638,15 @@ void runF27(Finding &f)
 		 QStringLiteral("<!doctype html><html><div id=\"chat\"></div>%1<body>%2</body></html>").arg(head, scripts), false},
 		{QStringLiteral("text-before-head"),
 		 QStringLiteral("<!doctype html><html>Overlay %1<body>%2</body></html>").arg(head, scripts), false},
+		// An end tag or a non-HTML space before <head> does the same; HTML
+		// white space and a leading byte order mark do not.
+		{QStringLiteral("end-tag-before-head"),
+		 QStringLiteral("<!doctype html><html></br>%1<body>%2</body></html>").arg(head, scripts), false},
+		{QStringLiteral("nbsp-before-head"),
+		 QStringLiteral("<!doctype html><html>%1%2<body>%3</body></html>").arg(QString(QChar(0x00A0)), head, scripts), false},
+		{QStringLiteral("html-space-before-head"),
+		 QStringLiteral("<!doctype html>\r\n<html>\t\f %1<body>%2</body></html>").arg(head, scripts), true},
+		{QStringLiteral("bom-start"), QString(QChar(0xFEFF)) + page(head, scripts), true},
 	};
 	QJsonArray results;
 	for (const Case &c : cases) {
@@ -700,6 +711,20 @@ void runPlainText(Finding &f)
 		 QStringLiteral("the tooltip text is not escaped"));
 	f.expect(ui::plainToolTip(QStringLiteral("plain text")) == QLatin1String("plain text"),
 		 QStringLiteral("plain tooltip text was changed"));
+	// Qt's tooltip label must still read the escaped text as rich text, or it
+	// shows "&lt;img" instead of "<img" (review of UIA-1).
+	QToolTip::showText(QPoint(0, 0), tip);
+	int tipFormat = -1;
+	for (QWidget *top : QApplication::topLevelWidgets())
+		if (auto *l = qobject_cast<QLabel *>(top); l && l->inherits("QTipLabel") && l->isVisible())
+			tipFormat = int(l->textFormat());
+	QToolTip::hideText();
+	QJsonObject d = f.data;
+	d[QStringLiteral("tipLabelFormat")] = tipFormat;
+	f.data = d;
+	f.expect(tipFormat >= 0, QStringLiteral("no tooltip label was shown"));
+	f.expect(tipFormat >= 0 && tipFormat != int(Qt::PlainText),
+		 QStringLiteral("the tooltip label is plain text, so escaped tooltips show their escaping"));
 }
 
 // Waits for one reply of a control connection (or reports "timeout").

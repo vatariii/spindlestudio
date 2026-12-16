@@ -7,14 +7,17 @@
 #   cmake -DSOURCE_DIR=<repo> -DOUT=<GitStamp.hpp> -P GitStamp.cmake
 
 execute_process(
-  COMMAND git rev-parse HEAD
+  COMMAND git --no-optional-locks rev-parse HEAD
   WORKING_DIRECTORY "${SOURCE_DIR}"
   OUTPUT_VARIABLE commit
   OUTPUT_STRIP_TRAILING_WHITESPACE
   ERROR_QUIET
 )
+# New files not yet added count as changes too (the source glob builds them).
+# --no-optional-locks: the stamp never takes the index lock from the user's
+# own git commands.
 execute_process(
-  COMMAND git status --porcelain --untracked-files=no
+  COMMAND git --no-optional-locks status --porcelain --untracked-files=normal
   WORKING_DIRECTORY "${SOURCE_DIR}"
   OUTPUT_VARIABLE changes
   OUTPUT_STRIP_TRAILING_WHITESPACE

@@ -4,6 +4,7 @@
 // the QA output folder; nothing here touches a real device, account, service
 // or another application.
 #include "qa/QaRunner.hpp"
+#include "qa/QaGeneration.hpp"
 
 #include "app/OverloadAnalyzer.hpp"
 #include "app/Studio.hpp"
@@ -74,18 +75,23 @@ struct Chain : std::enable_shared_from_this<Chain> {
 	std::function<void()> finished;
 	int index = 0;
 	bool stopped = false;
+	// The step this chain belongs to; it stops once that step timed out
+	// (QaGeneration.hpp).
+	const quint64 generation = currentGeneration();
 	void run()
 	{
-		if (stopped)
+		if (stopped || generationAbandoned(generation))
 			return;
-		if (index >= stages.size()) {
-			if (finished)
-				finished();
-			return;
-		}
-		auto stage = stages.at(index++);
 		auto self = shared_from_this();
-		stage([self]() { QTimer::singleShot(0, [self]() { self->run(); }); });
+		runAsGeneration(generation, [self]() {
+			if (self->index >= self->stages.size()) {
+				if (self->finished)
+					self->finished();
+				return;
+			}
+			auto stage = self->stages.at(self->index++);
+			stage([self]() { QTimer::singleShot(0, [self]() { self->run(); }); });
+		});
 	}
 };
 
@@ -422,6 +428,8 @@ void QaRunner::stepSpindleControl()
 				       .arg(QUuid::createUuid().toString(QUuid::Id128).left(12));
 	const void *viewer = this;
 	const QString originalPipe = c->pipeName();
+	// Set when the production-pipe fallback could not be checked.
+	auto fallbackNote = std::make_shared<QString>();
 
 	auto cleanup = [c, owner, viewer, originalPipe]() {
 		c->setWanted(viewer, false);
@@ -486,13 +494,17 @@ void QaRunner::stepSpindleControl()
 	// running Spindle never receives a session.open from QA (QAX-5).
 	st << [=](std::function<void()> next) {
 		const QString prodPath = QStringLiteral("\\\\.\\pipe\\") + music::SpindleControl::productionPipeName();
-		const bool served = WaitNamedPipeW(reinterpret_cast<const wchar_t *>(prodPath.utf16()), 1) ||
-				    GetLastError() != ERROR_FILE_NOT_FOUND;
-		if (served) {
-			check(QStringLiteral("production pipe left alone (a real Spindle offers control; fallback not checked)"),
-			      true,
-			      QJsonObject{{QStringLiteral("note"),
-					   QStringLiteral("A real Spindle offers control; QA did not connect to it.")}});
+		const bool waited = WaitNamedPipeW(reinterpret_cast<const wchar_t *>(prodPath.utf16()), 1);
+		const DWORD waitError = waited ? 0 : GetLastError();
+		// Only "no such pipe" proves nothing serves it. A real Spindle (or an
+		// answer QA cannot read) leaves the fallback unchecked: the step then
+		// reports a skip, never a pass (review of QAX-5).
+		if (waited || waitError != ERROR_FILE_NOT_FOUND) {
+			*fallbackNote = waited || waitError == ERROR_SEM_TIMEOUT
+						? QStringLiteral("A real Spindle offers control; QA did not connect to it.")
+						: QStringLiteral("Whether a Spindle offers control could not be told (Windows error %1); "
+								 "QA did not connect.")
+							  .arg(waitError);
 			next();
 			return;
 		}
@@ -719,6 +731,28 @@ void QaRunner::stepSpindleControl()
 				  next();
 			  });
 	};
+	// 11b. "unavailable" is asked again less and less often, and the client
+	// connects once the owner takes requests again (MUS-3). Asked every 2 s
+	// (the bug), 10 s holds five or six opens; with the back-off (2, 4, 8 s)
+	// at most three.
+	st << [=](std::function<void()> next) {
+		const QString epoch = c->sessionEpoch();
+		owner->setOpenUnavailable(true);
+		const int opensBefore = owner->opensAnswered();
+		owner->dropClients();
+		after(10000, [=]() {
+			const int opens = owner->opensAnswered() - opensBefore;
+			const bool unavailable = c->state() == State::Unavailable || c->state() == State::Connecting;
+			check(QStringLiteral("unavailable is retried with back-off"), opens >= 1 && opens <= 3 && unavailable,
+			      QJsonObject{{QStringLiteral("opensIn10s"), opens},
+					  {QStringLiteral("state"), c->stateText()}});
+			owner->setOpenUnavailable(false);
+			c->reconnectNow();
+			waitState(QStringLiteral("connected once the owner takes requests"),
+				  [c, epoch]() { return c->state() == State::Connected && c->sessionEpoch() == epoch; }, 8000,
+				  [=]() { next(); });
+		});
+	};
 	// 12. A change in flight when the owner restarts is uncertain; after the
 	// restart the queue is read again under the new epoch.
 	st << [=](std::function<void()> next) {
@@ -774,6 +808,15 @@ void QaRunner::stepSpindleControl()
 			passed += v.toObject().value(QStringLiteral("ok")).toBool() ? 1 : 0;
 		m_window->showPage(QStringLiteral("broadcast"));
 		cleanup();
+		if (!fallbackNote->isEmpty()) {
+			d[QStringLiteral("productionFallback")] = *fallbackNote;
+			report(QStringLiteral("skip"),
+			       QStringLiteral("Spindle control v1: %1 checks passed against the test owner, but the "
+					      "production-pipe fallback was not checked: %2")
+				       .arg(QString::number(passed), *fallbackNote),
+			       d);
+			return;
+		}
 		pass(QStringLiteral("Spindle control v1: %1 checks passed against the test owner").arg(passed), d);
 	};
 	chain->run();

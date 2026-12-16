@@ -299,14 +299,26 @@ if (Test-Path $smiLog) {
 		powerMeanW = [Math]::Round(($power | Measure-Object -Average).Average, 1)
 		gpuUtilMeanPct = [Math]::Round(($util | Measure-Object -Average).Average, 1) }
 }
-# The heat guard works only on temperature readings: none means it was never armed.
+# The heat guard works only on temperature readings: none means it was never
+# armed, and a guard that lost its readings part way ("[N/A]" parses to 0, or
+# rows stop coming) watched only part of the soak. One reading is taken about
+# every 15 s; nine in ten of those the soak's length calls for must be real.
 $readings = if ($gpu.Contains('telemetry')) { [int]$gpu['telemetry'].readings } else { 0 }
+$validTemps = if ($gpu.Contains('telemetry')) { @($temps | Where-Object { $_ -gt 0 }).Count } else { 0 }
+$neededTemps = [int][Math]::Floor(0.9 * $Minutes * 60 / 15)
+if ($gpu.Contains('telemetry')) {
+	$gpu['telemetry']['validTempReadings'] = $validTemps
+	$gpu['telemetry']['neededTempReadings'] = $neededTemps
+}
 if (-not $smi) {
 	$gpu['ok'] = $false
 	$gpu['why'] = 'nvidia-smi.exe not found: no temperature readings, the heat guard never ran'
-} elseif ($readings -eq 0) {
+} elseif ($readings -eq 0 -or $validTemps -eq 0) {
 	$gpu['ok'] = $false
 	$gpu['why'] = 'no temperature readings from nvidia-smi.exe, the heat guard never ran'
+} elseif ($validTemps -lt $neededTemps) {
+	$gpu['ok'] = $false
+	$gpu['why'] = "only $validTemps temperature readings of the $neededTemps the soak needs: the heat guard watched part of it"
 }
 $checks['gpu'] = $gpu
 

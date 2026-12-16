@@ -193,6 +193,9 @@ QJsonObject SpindleFakeOwner::handle(QLocalSocket *socket, const QJsonObject &ms
 		// A client refused the lease stays read-only and still sees
 		// snapshots (protocol), so its subscription counts either way (MUS-4).
 		client.subscribed = p.value(QStringLiteral("subscribe")).toBool();
+		if (m_openUnavailable)
+			return reply(msg, QStringLiteral("unavailable"), QStringLiteral("QA: no lease to give right now."),
+				     QJsonObject{{QStringLiteral("sessionEpoch"), m_epoch}});
 		if (!m_leaseHolder.isEmpty() && m_leaseHolder != client.leaseId)
 			return reply(msg, QStringLiteral("conflict"),
 				     QStringLiteral("Another app holds the control lease. Showing the queue read-only."),

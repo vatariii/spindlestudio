@@ -4,6 +4,8 @@
 // "next" callback to call when it is done (after timers, waits or signals).
 #pragma once
 
+#include "qa/QaGeneration.hpp"
+
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QTimer>
@@ -18,17 +20,23 @@ struct Chain : std::enable_shared_from_this<Chain> {
 	QVector<std::function<void(std::function<void()>)>> list;
 	std::function<void()> done;
 	int index = 0;
+	// The step this chain belongs to; it stops once that step timed out.
+	const quint64 generation = currentGeneration();
 	void then(std::function<void(std::function<void()>)> s) { list.append(std::move(s)); }
 	void run()
 	{
-		if (index >= list.size()) {
-			if (done)
-				done();
+		if (generationAbandoned(generation))
 			return;
-		}
-		auto s = list.at(index++);
 		auto self = shared_from_this();
-		s([self]() { QTimer::singleShot(0, [self]() { self->run(); }); });
+		runAsGeneration(generation, [self]() {
+			if (self->index >= self->list.size()) {
+				if (self->done)
+					self->done();
+				return;
+			}
+			auto s = self->list.at(self->index++);
+			s([self]() { QTimer::singleShot(0, [self]() { self->run(); }); });
+		});
 	}
 };
 

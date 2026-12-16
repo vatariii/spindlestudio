@@ -49,6 +49,8 @@ public:
 	void setSilentOpen(bool silent) { m_silentOpen = silent; }
 	void setSilentRenew(bool silent) { m_silentRenew = silent; }
 	void setLeaseSeconds(int seconds) { m_leaseSeconds = seconds; }
+	// Answers every session.open with "unavailable" (no lease to give now).
+	void setOpenUnavailable(bool unavailable) { m_openUnavailable = unavailable; }
 	void revokeLease() { m_leaseHolder.clear(); }
 	void sendRaw(const QByteArray &bytes);
 	int renewConflicts() const { return m_renewConflicts; }
@@ -104,6 +106,7 @@ private:
 	QString m_policy = QStringLiteral("allow");
 	bool m_silent = false;
 	bool m_silentOpen = false;
+	bool m_openUnavailable = false;
 	bool m_silentRenew = false;
 	int m_leaseSeconds = 30;
 	int m_renewConflicts = 0;

@@ -232,8 +232,21 @@ function Get-Rms([string]$File) {
 	$txt = & $FFmpeg -hide_banner -nostats -i $File -map 0:a:0 -af 'aresample=48000:async=1:first_pts=0,asetnsamples=n=480:p=0,astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.RMS_level' -f null - 2>&1 | Out-String
 	return @([regex]::Matches($txt, 'RMS_level=(-?[\d.]+|-inf)') | ForEach-Object { if ($_.Groups[1].Value -eq '-inf') { -200.0 } else { [double]$_.Groups[1].Value } })
 }
+# Steps this run passed: each of those that writes evidence must have written
+# it in this run, or its file check is not ok (a missing or stale file is not
+# a skipped check).
+$passedSteps = @()
+foreach ($rj in @(Get-ChildItem -LiteralPath $out -Filter '*-results.json' -ErrorAction SilentlyContinue |
+		Where-Object { $_.LastWriteTime -gt $runStart })) {
+	$passedSteps += @((Get-Content -LiteralPath $rj.FullName -Raw | ConvertFrom-Json).results |
+		Where-Object { $_.status -eq 'pass' } | ForEach-Object { $_.step })
+}
 $alertJson = Join-Path $out 'alert-recording.json'
-if ((Test-Path $alertJson) -and ((Get-Item $alertJson).LastWriteTime -gt $runStart)) {
+$alertFresh = (Test-Path $alertJson) -and ((Get-Item $alertJson).LastWriteTime -gt $runStart)
+if (-not $alertFresh -and $passedSteps -contains 'alerts') {
+	$checks['alertRecording'] = [ordered]@{ ok = $false; why = 'the alerts step passed but wrote no alert-recording.json in this run' }
+}
+if ($alertFresh) {
 	$a = Get-Content $alertJson -Raw | ConvertFrom-Json
 	$rec = $a.recording
 	$ErrorActionPreference = 'Continue'
@@ -304,7 +317,11 @@ if ((Test-Path $alertJson) -and ((Get-Item $alertJson).LastWriteTime -gt $runSta
 		ok = ($found -and $auditionMaxPx -le 2 -and $auditionMaxDb -lt -60 -and $aCorr -ge 0.9 -and [Math]::Abs($syncErr) -le 70) }
 }
 $syncJson = Join-Path $out 'alert-sync.json'
-if ((Test-Path $syncJson) -and ((Get-Item $syncJson).LastWriteTime -gt $runStart)) {
+$syncFresh = (Test-Path $syncJson) -and ((Get-Item $syncJson).LastWriteTime -gt $runStart)
+if (-not $syncFresh -and $passedSteps -contains 'alertsync') {
+	$checks['alertSync'] = [ordered]@{ ok = $false; why = 'the alertsync step passed but wrote no alert-sync.json in this run' }
+}
+if ($syncFresh) {
 	$sj = Get-Content $syncJson -Raw | ConvertFrom-Json
 	$rec = $sj.recording
 	$ErrorActionPreference = 'Continue'

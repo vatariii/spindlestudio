@@ -179,9 +179,10 @@ void QaRunner::stepStage4Hotkeys()
 	m_window->showPage(QStringLiteral("broadcast"));
 	// The scene hotkeys need somewhere to go: with one scene they would pass
 	// without testing anything (QAX-3).
+	QString qaScene; // made here, removed again at the end
 	if (eng->scenes().size() < 2) {
 		QString err;
-		eng->createScene(QStringLiteral("QA hotkeys second scene"), &err);
+		qaScene = eng->createScene(QStringLiteral("QA hotkeys second scene"), &err);
 	}
 	expect(eng->scenes().size() >= 2, QStringLiteral("no second scene for the scene hotkeys"));
 	const QString programBefore = eng->currentSceneUuid();
@@ -234,6 +235,13 @@ void QaRunner::stepStage4Hotkeys()
 							edit->clear();
 					expect(hk->registeredCount() == 0, QStringLiteral("hotkeys still registered after turning off"));
 					m_window->broadcastPage()->setStudioMode(false);
+					if (!qaScene.isEmpty()) {
+						if (eng->currentSceneUuid() == qaScene)
+							eng->setCurrentScene(programBefore);
+						QString err;
+						expect(eng->removeScene(qaScene, &err),
+						       QStringLiteral("the QA scene was not removed: %1").arg(err));
+					}
 					m_studio->saveSettings();
 					if (problems->isEmpty())
 						pass(QStringLiteral("Global hotkeys: refused keys, off by default, duplicates held back, a "

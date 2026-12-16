@@ -498,4 +498,5 @@ $state = switch ($compareCode) {
 	default { "FAILED (compare exit $compareCode)" }
 }
 Write-Host "comparison: $state - $verdict"
-if ($changed.Count -or $compareCode -ne 0) { exit 1 }
+# The same rule as every other runner: no owner file seen at all is not ok either.
+if (-not $owner.ok -or $compareCode -ne 0) { exit 1 }

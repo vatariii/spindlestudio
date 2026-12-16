@@ -307,9 +307,11 @@ function Measure-AlertStress([string]$JsonFile, [string]$LogDir) {
 	# median of the 5 ms RMS windows. A gap is found at sample resolution: every
 	# sample below half the tone's peak (RMS + 3.01 dB - 6.02 dB) for 2 ms or more.
 	# A 200 Hz sine stays below half its peak for 0.83 ms around each zero crossing,
-	# so the tone itself never trips it; a dropout of 2 ms or more always does, and
-	# its length is measured to within about a millisecond (5 ms windows could
-	# hide a dropout that straddled two of them).
+	# so the tone itself never trips it; a dropout of 2 ms or more always does (5 ms
+	# windows could hide a dropout that straddled two of them). The measured length
+	# includes the below-half stretch of the wave on each side, up to 0.83 ms each,
+	# so it can read up to about 1.7 ms long: the 5 ms gate is conservative and can
+	# flag a dropout from about 3.3 ms.
 	$steadyGaps = @()
 	$steadyMedian = $null
 	$steadyProblems = @()

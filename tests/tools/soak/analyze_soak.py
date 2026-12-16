@@ -201,7 +201,8 @@ def main():
     if after and samples:
         base = next((s for s in samples if s["t"] / 60.0 >= warm), None)
         last = samples[-1]
-        if base:
+        counters = ("renderTotal", "renderLagged", "encodeTotal", "encodeSkipped")
+        if base and all(k in base and k in last for k in counters):
             rt = last["renderTotal"] - base["renderTotal"]
             et = last["encodeTotal"] - base["encodeTotal"]
             out["afterWarmup"] = {

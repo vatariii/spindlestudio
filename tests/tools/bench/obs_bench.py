@@ -438,6 +438,16 @@ def summarize(run):
     out["gpuSmi"] = {k: describe([r.get(k) for r in gpu]) for k in ("gpuPct", "encPct", "powerW", "tempC", "clockMHz")}
     if run.get("log") and os.path.isfile(run["log"]):
         out["logCounters"] = logstats(run["log"])
+    # W3: the GPU load does fixed work per frame, capped at its frame rate, so the frames
+    # it managed show how much of the GPU the app left to it. Reported and compared, not
+    # a validity problem: an app that leaves more room lets the load do more work.
+    # The load looks for its stop file every 60th frame, so the count is a multiple of
+    # 60: within about a second's frames of the true end.
+    gl = run.get("gpuload") if int(run.get("workload") or 0) == 3 else None
+    if isinstance(gl, dict) and _isnum(gl.get("frames")) and _isnum(gl.get("ranSeconds")) and gl["ranSeconds"] > 0:
+        out["gpuLoad"] = {"fps": round(gl["frames"] / gl["ranSeconds"], 2), "targetFps": gl.get("fps"),
+                          "frames": gl["frames"], "ranSeconds": gl["ranSeconds"],
+                          "meanGpu3dPercent": gl.get("meanGpu3dPercent")}
     for k in ("probe", "decode", "result", "notes", "seq", "slot"):
         if run.get(k) is not None:
             out[k] = run[k]
@@ -593,6 +603,8 @@ METRICS = [
     ("GPU utilisation, nvidia-smi (%, mean)", ("gpuSmi", "gpuPct", "mean"), "{:.1f}", None),
     ("GPU board power (W, mean)", ("gpuSmi", "powerW", "mean"), "{:.0f}", True),
     ("GPU temperature (C, max)", ("gpuSmi", "tempC", "max"), "{:.0f}", None),
+    # W3 only: frames the GPU load drew per second over its whole run (its cap is 60).
+    ("GPU load's own frame rate (W3, fps, whole run)", ("gpuLoad", "fps"), "{:.2f}", False),
 ]
 
 

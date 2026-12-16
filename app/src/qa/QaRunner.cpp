@@ -8,6 +8,7 @@
 #include "migration/ObsImport.hpp"
 #include "music/NowPlayingService.hpp"
 #include "music/SpindleControl.hpp"
+#include "qa/QaGeneration.hpp"
 #include "qa/QaTransitionProbe.hpp"
 #include "ui/BroadcastPage.hpp"
 #include "ui/MainWindow.hpp"
@@ -218,6 +219,17 @@ QaRunner::QaRunner(Studio *studio, ui::MainWindow *window, const QString &script
 	  m_out(outDir)
 {
 	m_watchdog.setSingleShot(true);
+	// Chains take the generation they were made in and run as it (QAL-8).
+	auto &hooks = generationHooks();
+	hooks.current = [this]() { return m_running != 0 ? m_running : m_generation; };
+	hooks.abandoned = [this](quint64 gen) { return m_abandoned.contains(gen); };
+	hooks.runAs = [this](quint64 gen, const std::function<void()> &fn) {
+		const quint64 outer = m_running;
+		m_running = gen;
+		fn();
+		m_running = outer;
+	};
+	connect(this, &QObject::destroyed, []() { generationHooks() = GenerationHooks(); });
 	connect(&m_watchdog, &QTimer::timeout, this,
 		[this]() {
 			m_abandoned.insert(m_generation);
@@ -386,7 +398,8 @@ void QaRunner::report(const QString &status, const QString &detail, const QJsonO
 
 void QaRunner::after(int ms, std::function<void()> fn)
 {
-	const quint64 gen = m_generation;
+	// The generation of the code that asked, not of whatever step runs now.
+	const quint64 gen = m_running != 0 ? m_running : m_generation;
 	QTimer::singleShot(ms, this, [this, gen, fn]() {
 		if (m_abandoned.contains(gen))
 			return;
@@ -402,7 +415,8 @@ void QaRunner::waitFor(std::function<bool()> condition, int timeoutMs, std::func
 	auto *timer = new QTimer(this);
 	auto clock = std::make_shared<QElapsedTimer>();
 	clock->start();
-	const quint64 gen = m_generation;
+	// The generation of the code that asked, not of whatever step runs now.
+	const quint64 gen = m_running != 0 ? m_running : m_generation;
 	connect(timer, &QTimer::timeout, this, [this, gen, timer, clock, condition, timeoutMs, then]() {
 		if (m_abandoned.contains(gen)) {
 			timer->stop();

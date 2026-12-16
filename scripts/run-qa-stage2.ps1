@@ -12,6 +12,8 @@
 # stinger), runs the app, then checks the produced files with ffprobe:
 # stream files (H.264, size), the Twitch VOD track file, and the AV1
 # recording (codec, 2560x1440, 60 fps, colour, one distinct tone per track).
+# The owner's OBS Studio and Spindle Studio files are hashed before and after
+# (service.json skipped by name); a change, or no owner file at all, exits 2.
 param(
 	[string]$OutRoot = (Join-Path $env:TEMP 'spindle-studio-qa-stage2'),
 	[string]$Config = 'RelWithDebInfo',
@@ -28,6 +30,22 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'qa-chromium-switches.ps1')
+. (Join-Path $PSScriptRoot 'qa-owner-files.ps1')
+# The owner's OBS Studio and Spindle Studio files are hashed before and after
+# the runs (read only; service.json is skipped by name, never read).
+$ownerObs = Join-Path $env:APPDATA 'obs-studio'
+$ownerStudio = Join-Path $env:APPDATA 'Vatari\Spindle Studio'
+function Get-OwnerHashes {
+	$h = [ordered]@{}
+	$files = @()
+	if (Test-Path $ownerObs) { $files += Get-QaObsOwnerFiles $ownerObs }
+	if (Test-Path $ownerStudio) {
+		$files += Get-ChildItem (Join-Path $ownerStudio 'collections') -File -Filter *.json -ErrorAction SilentlyContinue
+		$files += Get-ChildItem $ownerStudio -File -Filter 'settings.json' -ErrorAction SilentlyContinue
+	}
+	foreach ($f in $files) { $h[$f.FullName] = (Get-FileHash -Algorithm SHA256 $f.FullName).Hash }
+	return $h
+}
 $buildRoot = if (-not $BuildDir) { Join-Path $root 'build\x64' } elseif ([System.IO.Path]::IsPathRooted($BuildDir)) { $BuildDir } else { Join-Path $root $BuildDir }
 $bin = Join-Path $buildRoot "rundir\$Config\bin\64bit"
 $exe = Join-Path $bin 'spindle-studio.exe'
@@ -113,9 +131,14 @@ if ($Only.Count -gt 0) {
 	$focusCfg = Join-Path $OutRoot 'config-focus'
 	if (Test-Path $focusCfg) { Remove-Item -Recurse -Force $focusCfg }
 	$focusTag = if ($Scale -gt 0) { 's2-focus-dpi' + [int]($Scale * 100) } else { 's2-focus' }
+	$ownerBefore = Get-OwnerHashes
 	$code = Invoke-Qa $focusTag (@('baseline') + $Only) $focusCfg $out
+	$owner = Compare-QaOwnerHashes $ownerBefore (Get-OwnerHashes)
+	Write-Host ("  ownerFilesUnchanged: {0} ({1} files)" -f $(if ($owner.ok) { 'OK' } else { 'NOT OK' }), $owner.files)
+	if ($code -eq 0 -and -not $owner.ok) { exit 2 }
 	exit $code
 }
+$ownerBefore = Get-OwnerHashes
 if (-not $ChecksOnly) {
 $steps = @('baseline', 'secrets', 'redaction', 'twitch', 'music', 'assets', 'filters', 'test-pattern', 'transitions', 'media', 'browser-source',
 	'golive-sheet', 'stream-fail', 'stream-local', 'stream-vod', 'record-av1',
@@ -126,6 +149,7 @@ $codes += Invoke-Qa 's2-run2' @('baseline', 'persist-verify') $cfg $out
 
 # --- file checks with ffprobe ---------------------------------------------------
 $checks = [ordered]@{}
+$checks['ownerFilesUnchanged'] = Compare-QaOwnerHashes $ownerBefore (Get-OwnerHashes)
 function Probe([string]$File) {
 	$ErrorActionPreference = 'Continue'
 	$json = & $FFprobe -v error -show_streams -show_format -of json $File 2>$null
