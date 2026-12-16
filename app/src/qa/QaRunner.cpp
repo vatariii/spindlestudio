@@ -313,6 +313,7 @@ void QaRunner::runNext()
 		{QStringLiteral("insights"), &QaRunner::stepInsights},
 		{QStringLiteral("spindle-e2e"), &QaRunner::stepSpindleE2E},
 		{QStringLiteral("creator-soak"), &QaRunner::stepCreatorSoak},
+		{QStringLiteral("leak-probe"), &QaRunner::stepLeakProbe},
 	};
 	const auto fn = steps.value(m_current);
 	if (!fn) {

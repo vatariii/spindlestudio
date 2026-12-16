@@ -12,20 +12,30 @@
 
 #include "alerts/AlertEngine.hpp"
 #include "app/Studio.hpp"
+#include "core/Log.hpp"
 #include "automation/Automation.hpp"
 #include "automation/AutomationEngine.hpp"
+#include "automation/Rewards.hpp"
 #include "chat/ChatModel.hpp"
 #include "chat/ChatService.hpp"
 #include "core/ProcessStats.hpp"
 #include "engine/BroadcastEngine.hpp"
 #include "events/EventBus.hpp"
 #include "events/TestEvents.hpp"
+#include "overlay/LiquidGlassOverlay.hpp"
 #include "twitch/TwitchBroker.hpp"
 #include "ui/MainWindow.hpp"
 #include "ui/chat/ChatView.hpp"
 #include "ui/twitch/ActivityPage.hpp"
+#include "ui/twitch/ActivityFormat.hpp"
+#include "ui/Icons.hpp"
+#include "ui/Widgets.hpp"
 
+#include <QCoreApplication>
 #include <QDir>
+#include <QBoxLayout>
+#include <QLabel>
+#include <QScrollArea>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
@@ -37,8 +47,11 @@
 #include <psapi.h>
 #include <tlhelp32.h>
 
+#include <util/bmem.h>
+
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -52,6 +65,8 @@ struct Sample {
 	double t = 0;             // seconds since the soak started
 	quint64 privateBytes = 0; // this process
 	quint64 workingSet = 0;
+	quint64 heapAllocated = 0; // bytes allocated in this process's heaps (C runtime, Qt, libobs)
+	long libobsAllocs = 0;     // libobs allocations not yet freed (bmalloc)
 	quint64 familyPrivate = 0; // this process and its helpers (browser pages)
 	int family = 0;
 	quint32 handles = 0;
@@ -71,6 +86,20 @@ struct Sample {
 	int autoQueue = 0;
 	quint64 injected = 0;
 };
+
+quint64 heapAllocatedBytes()
+{
+	HANDLE heaps[256];
+	const DWORD n = GetProcessHeaps(256, heaps);
+	quint64 total = 0;
+	for (DWORD i = 0; i < n && i < 256; ++i) {
+		HEAP_SUMMARY hs{};
+		hs.cb = sizeof(hs);
+		if (HeapSummary(heaps[i], 0, &hs))
+			total += hs.cbAllocated;
+	}
+	return total;
+}
 
 int threadCount()
 {
@@ -97,6 +126,8 @@ QJsonObject toJson(const Sample &s)
 	return {{QStringLiteral("t"), r1(s.t)},
 		{QStringLiteral("privateMB"), r1(s.privateBytes / mb)},
 		{QStringLiteral("workingSetMB"), r1(s.workingSet / mb)},
+		{QStringLiteral("heapMB"), r1(s.heapAllocated / mb)},
+		{QStringLiteral("libobsAllocs"), double(s.libobsAllocs)},
 		{QStringLiteral("familyPrivateMB"), r1(s.familyPrivate / mb)},
 		{QStringLiteral("family"), s.family},
 		{QStringLiteral("handles"), double(s.handles)},
@@ -155,6 +186,17 @@ QString compactJson(const QJsonObject &o)
 void QaRunner::stepCreatorSoak()
 {
 	const int seconds = std::clamp(m_script.value(QStringLiteral("soakSeconds")).toInt(600), 30, 7200);
+	// Load parts, for finding which part of the load a trend comes from. Default: all.
+	QStringList parts;
+	for (const QString &p : m_script.value(QStringLiteral("soakParts")).toString().split(QLatin1Char(','), Qt::SkipEmptyParts))
+		parts << p.trimmed();
+	if (parts.isEmpty() && !m_script.contains(QStringLiteral("soakParts")))
+		parts = {QStringLiteral("chat"), QStringLiteral("other"), QStringLiteral("alerts"), QStringLiteral("pages"),
+			 QStringLiteral("pause")};
+	const bool doChat = parts.contains(QLatin1String("chat"));
+	const bool doOther = parts.contains(QLatin1String("other"));
+	const bool doPages = parts.contains(QLatin1String("pages"));
+	const bool doPause = parts.contains(QLatin1String("pause"));
 	m_watchdog.start((seconds + 180) * 1000);
 
 	chat::ChatService *chatSvc = chat::ChatService::instance();
@@ -203,7 +245,7 @@ void QaRunner::stepCreatorSoak()
 	eng->setCurrentScene(backdrop);
 
 	const QString pack = m_script.value(QStringLiteral("syncPack")).toString();
-	const bool withAlerts = !pack.isEmpty() && QFileInfo(pack).isDir();
+	const bool withAlerts = !pack.isEmpty() && QFileInfo(pack).isDir() && parts.contains(QLatin1String("alerts"));
 	if (withAlerts) {
 		QString why;
 		expect(alertsEng->usePack(pack, &why), QStringLiteral("sync pack not used: %1").arg(why));
@@ -283,6 +325,8 @@ void QaRunner::stepCreatorSoak()
 			s.privateBytes = mc.PrivateUsage;
 			s.workingSet = mc.WorkingSetSize;
 		}
+		s.heapAllocated = heapAllocatedBytes();
+		s.libobsAllocs = bnum_allocs();
 		const procstats::Totals tot = st->family.sample();
 		s.familyPrivate = tot.privateBytes;
 		s.family = tot.processCount;
@@ -317,19 +361,21 @@ void QaRunner::stepCreatorSoak()
 		const quint64 i = st->n++;
 
 		// About ten chat lines a second, with an occasional command for automation.
-		twitch::ActivityEvent c = events::makeTestEvent(chatKinds.at(int(i % chatKinds.size())));
-		if (i % 50 == 25) {
-			c.text = QStringLiteral("!soak hello");
-			twitch::ChatFragment f;
-			f.kind = twitch::ChatFragment::Kind::Text;
-			f.text = c.text;
-			c.fragments = {f};
+		if (doChat) {
+			twitch::ActivityEvent c = events::makeTestEvent(chatKinds.at(int(i % chatKinds.size())));
+			if (i % 50 == 25) {
+				c.text = QStringLiteral("!soak hello");
+				twitch::ChatFragment f;
+				f.kind = twitch::ChatFragment::Kind::Text;
+				f.text = c.text;
+				c.fragments = {f};
+			}
+			broker->injectFakeEvent(c);
+			++st->injected;
 		}
-		broker->injectFakeEvent(c);
-		++st->injected;
 		// Twice a second, one of the other kinds (Activity, the bus, automation), so
 		// Activity reaches its size early in the run.
-		if (i % 5 == 2) {
+		if (doOther && i % 5 == 2) {
 			broker->injectFakeEvent(events::makeTestEvent(otherKinds.at(int((i / 5) % otherKinds.size()))));
 			++st->injected;
 		}
@@ -348,12 +394,12 @@ void QaRunner::stepCreatorSoak()
 			++st->alertsQueued;
 		}
 		// Every 20 s, the next page.
-		if (i % 200 == 199) {
+		if (doPages && i % 200 == 199) {
 			st->pageIndex = (st->pageIndex + 1) % pages.size();
 			m_window->showPage(pages.at(st->pageIndex));
 		}
 		// Chat held for a while in the middle (pending lines bounded by the history size).
-		if (i == totalTicks * 4 / 10) {
+		if (doPause && i == totalTicks * 4 / 10) {
 			chatSvc->model()->setPaused(true);
 			st->paused = true;
 		}
@@ -389,12 +435,20 @@ void QaRunner::stepCreatorSoak()
 			const std::vector<Sample> &ss = st->samples;
 			// Warm-up covers filling the chat history and Activity (about 100 s) and the
 			// first visit of every page (one cycle is 240 s); 40 % of the run, at most 480 s.
-			const double warmup = std::clamp(seconds * 0.4, 20.0, 480.0);
-			std::vector<double> xs, priv, handles, gdi, user, threads, fps;
+			// Over a long run the process heaps and the graphics driver keep settling for
+			// a while after the app's own stores are full (a one-time fill of their pools,
+			// about 30 MB here, flat after roughly 40 minutes), so a run of 30 minutes or
+			// more is judged on its second half, with tighter limits.
+			const bool longRun = seconds >= 1800;
+			const double warmup = longRun ? seconds * 0.5 : std::clamp(seconds * 0.4, 20.0, 480.0);
+			const double growthLimit = longRun ? 12.0 : 24.0;
+			const double slopeLimit = longRun ? 0.5 : 2.0;
+			std::vector<double> xs, priv, heap, handles, gdi, user, threads, fps;
 			for (const Sample &s : ss)
 				if (s.t >= warmup) {
 					xs.push_back(s.t / 60.0);
 					priv.push_back(s.privateBytes / mb);
+					heap.push_back(s.heapAllocated / mb);
 					handles.push_back(s.handles);
 					gdi.push_back(s.gdi);
 					user.push_back(s.user);
@@ -413,6 +467,7 @@ void QaRunner::stepCreatorSoak()
 			};
 			QJsonObject d;
 			d[QStringLiteral("seconds")] = seconds;
+			d[QStringLiteral("parts")] = parts.join(QLatin1Char(','));
 			d[QStringLiteral("injected")] = double(st->injected);
 			d[QStringLiteral("warmupSeconds")] = warmup;
 			const bool enough = xs.size() >= 4;
@@ -426,12 +481,17 @@ void QaRunner::stepCreatorSoak()
 				const double privSlope = slope(xs, priv);
 				d[QStringLiteral("steadyPrivateMB")] = QJsonArray{std::round(p0 * 10) / 10, std::round(p1 * 10) / 10};
 				d[QStringLiteral("steadyPrivateSlopeMBPerMin")] = std::round(privSlope * 100) / 100;
+				const auto [hp0, hp1] = firstLast(heap);
+				d[QStringLiteral("steadyHeapMB")] = QJsonArray{std::round(hp0 * 10) / 10, std::round(hp1 * 10) / 10};
+				d[QStringLiteral("steadyHeapSlopeMBPerMin")] = std::round(slope(xs, heap) * 100) / 100;
+				d[QStringLiteral("limits")] = QJsonObject{{QStringLiteral("privateGrowthMB"), growthLimit},
+									 {QStringLiteral("privateSlopeMBPerMin"), slopeLimit}};
 				d[QStringLiteral("steadyHandles")] = QJsonArray{h0, h1};
 				d[QStringLiteral("steadyGdi")] = QJsonArray{g0, g1};
 				d[QStringLiteral("steadyUser")] = QJsonArray{u0, u1};
 				d[QStringLiteral("steadyThreads")] = QJsonArray{t0, t1};
-				expect(p1 - p0 <= 24.0, QStringLiteral("private memory grew %1 MB after warm-up").arg(p1 - p0, 0, 'f', 1));
-				expect(privSlope <= 2.0, QStringLiteral("private memory trend %1 MB/min after warm-up").arg(privSlope, 0, 'f', 2));
+				expect(p1 - p0 <= growthLimit, QStringLiteral("private memory grew %1 MB after warm-up").arg(p1 - p0, 0, 'f', 1));
+				expect(privSlope <= slopeLimit, QStringLiteral("private memory trend %1 MB/min after warm-up").arg(privSlope, 0, 'f', 2));
 				expect(h1 - h0 <= 100, QStringLiteral("handles grew by %1").arg(h1 - h0));
 				expect(g1 - g0 <= 25, QStringLiteral("GDI objects grew by %1").arg(g1 - g0));
 				expect(u1 - u0 <= 25, QStringLiteral("USER objects grew by %1").arg(u1 - u0));
@@ -560,6 +620,234 @@ void QaRunner::stepCreatorSoak()
 				fail(problems->join(QStringLiteral("; ")), d);
 		});
 	});
+}
+
+// Diagnostic: which consumer of channel events keeps memory per event. Events are injected
+// in bursts; after the bounded lists are full, the heap should not grow with more events.
+// Consumers are cut off one at a time (cumulative), so the step where growth stops names
+// the consumer that keeps memory.
+void QaRunner::stepLeakProbe()
+{
+	m_watchdog.start(900000);
+	twitch::TwitchBroker *broker = twitch::TwitchBroker::instance();
+	events::EventBus *bus = events::EventBus::instance();
+	if (!broker || !bus)
+		return fail(QStringLiteral("the broker or the bus is missing"));
+	const QStringList kinds{QStringLiteral("follow"), QStringLiteral("sub"),   QStringLiteral("resub"),
+				QStringLiteral("gift"),   QStringLiteral("cheer"), QStringLiteral("raid"),
+				QStringLiteral("redemption"), QStringLiteral("notice")};
+	const QString only = m_script.value(QStringLiteral("probeKinds")).toString();
+	const QStringList use = only.isEmpty() ? kinds : only.split(QLatin1Char(','), Qt::SkipEmptyParts);
+	QWidget *activityPage = m_window->page(QStringLiteral("activity"));
+	quint64 n = 0;
+	auto inject = [&](int count) {
+		for (int i = 0; i < count; ++i) {
+			broker->injectFakeEvent(events::makeTestEvent(use.at(int(n++ % use.size()))));
+			if (i % 50 == 49) {
+				QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+				QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+			}
+		}
+		for (int k = 0; k < 20; ++k) {
+			QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+			QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+		}
+	};
+	struct Cut {
+		QString name;
+		std::function<void()> apply;
+	};
+	auto cutFrom = [](QObject *sender, QObject *receiver) {
+		if (sender && receiver)
+			QObject::disconnect(sender, nullptr, receiver, nullptr);
+	};
+	const QList<QObject *> docks = [this]() {
+		QList<QObject *> out;
+		for (QObject *o : m_window->findChildren<QFrame *>())
+			if (QString::fromLatin1(o->metaObject()->className()).endsWith(QLatin1String("ActivityDock")))
+				out << o;
+		return out;
+	}();
+	const std::vector<Cut> cuts{
+		{QStringLiteral("all connected, round 1"), [] {}},
+		{QStringLiteral("all connected, round 2"), [] {}},
+		{QStringLiteral("all connected, round 3"), [] {}},
+		{QStringLiteral("all connected, round 4"), [] {}},
+		{QStringLiteral("without the Activity page"), [=] { cutFrom(broker, activityPage); }},
+		{QStringLiteral("without the Activity dock"), [=] { for (QObject *d : docks) cutFrom(broker, d); }},
+		{QStringLiteral("without alerts"), [=] { cutFrom(bus, alerts::AlertEngine::instance()); }},
+		{QStringLiteral("without automation"), [=] { cutFrom(bus, automation::AutomationEngine::instance()); }},
+		{QStringLiteral("without rewards"), [=] { cutFrom(bus, automation::RewardsService::instance()); }},
+		{QStringLiteral("without chat"), [=] { cutFrom(bus, chat::ChatService::instance()); }},
+		{QStringLiteral("without the overlay"), [=] { cutFrom(bus, overlay::LiquidGlassOverlay::instance()); }},
+		{QStringLiteral("without the bus"), [=] { cutFrom(broker, bus); }},
+	};
+	const int warm = m_script.value(QStringLiteral("probeWarm")).toInt(3000);
+	const int measured = m_script.value(QStringLiteral("probeEvents")).toInt(10000);
+	QJsonArray rows;
+
+	// Widgets alone: made and deleted, nothing else running.
+	auto widgetProbe = [&](const QString &name, QWidget *parent, const std::function<QWidget *(QWidget *)> &make) {
+		auto cycle = [&](int count) {
+			for (int i = 0; i < count; ++i) {
+				QWidget *w = make(parent);
+				if (parent && parent->isVisible())
+					w->show();
+				delete w;
+				if (i % 100 == 99) {
+					QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+					QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+				}
+			}
+			QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+			QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+		};
+		cycle(1000);
+		const quint64 before = heapAllocatedBytes();
+		cycle(measured);
+		const quint64 after = heapAllocatedBytes();
+		const double per = (double(after) - double(before)) / measured;
+		rows.append(QJsonObject{{QStringLiteral("config"), name}, {QStringLiteral("bytesPerEvent"), per},
+					{QStringLiteral("heapDeltaKB"), (double(after) - double(before)) / 1024.0},
+					{QStringLiteral("libobsAllocsDelta"), 0}});
+		log::info("[qa] leak probe, %s: %.0f bytes per widget", qUtf8Printable(name), per);
+	};
+	auto *hidden = new QWidget;
+	auto *shown = new QWidget(m_window);
+	shown->setGeometry(0, 0, 400, 300);
+	shown->show();
+	const twitch::ActivityEvent sample = events::makeTestEvent(QStringLiteral("cheer"));
+	widgetProbe(QStringLiteral("row, hidden parent"), hidden, [&](QWidget *p) { return ui::activityfmt::makeRow(sample, p); });
+	widgetProbe(QStringLiteral("row, shown parent"), shown, [&](QWidget *p) { return ui::activityfmt::makeRow(sample, p); });
+	widgetProbe(QStringLiteral("plain label, shown"), shown, [](QWidget *p) { return new QLabel(QStringLiteral("x"), p); });
+	widgetProbe(QStringLiteral("label with accessible name"), shown, [](QWidget *p) {
+		auto *l = new QLabel(QStringLiteral("x"), p);
+		l->setAccessibleName(QStringLiteral("Test event. Cheer: someone cheered 100 bits"));
+		return l;
+	});
+	widgetProbe(QStringLiteral("label with tooltip"), shown, [](QWidget *p) {
+		auto *l = new QLabel(QStringLiteral("x"), p);
+		l->setToolTip(QStringLiteral("A test event added in Spindle Studio."));
+		return l;
+	});
+	widgetProbe(QStringLiteral("label with icon pixmap"), shown, [](QWidget *p) {
+		auto *l = new QLabel(p);
+		l->setPixmap(ui::icon(QStringLiteral("activity"), QColor(0xf0, 0xc0, 0xa0)).pixmap(QSize(18, 18)));
+		return l;
+	});
+	widgetProbe(QStringLiteral("chip"), shown, [](QWidget *p) { return ui::chip(QStringLiteral("TEST"), QStringLiteral("planned"), p); });
+	widgetProbe(QStringLiteral("selectable label"), shown, [](QWidget *p) {
+		auto *l = new QLabel(QStringLiteral("x"), p);
+		l->setTextInteractionFlags(Qt::TextSelectableByMouse);
+		return l;
+	});
+	// The Activity page's pattern: newest row inserted at the top of a box layout, oldest
+	// trimmed beyond 200, first in a container of our own, then in the page's real one.
+	auto layoutProbe = [&](const QString &name, QWidget *container,
+			       const std::function<twitch::ActivityEvent(int)> &eventFor) {
+		auto *lay = qobject_cast<QBoxLayout *>(container->layout());
+		if (!lay)
+			return;
+		const int base = lay->count();
+		auto cycle = [&](int count) {
+			for (int i = 0; i < count; ++i) {
+				lay->insertWidget(0, ui::activityfmt::makeRow(eventFor(i), container));
+				while (lay->count() > base + 200) {
+					QLayoutItem *item = lay->itemAt(lay->count() - base - 1);
+					QWidget *w = item ? item->widget() : nullptr;
+					if (!w)
+						break;
+					lay->removeWidget(w);
+					delete w;
+				}
+				if (i % 50 == 49) {
+					QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+					QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+				}
+			}
+			QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+		};
+		cycle(1000);
+		const quint64 before = heapAllocatedBytes();
+		cycle(measured);
+		const quint64 after = heapAllocatedBytes();
+		const double per = (double(after) - double(before)) / measured;
+		rows.append(QJsonObject{{QStringLiteral("config"), name}, {QStringLiteral("bytesPerEvent"), per},
+					{QStringLiteral("heapDeltaKB"), (double(after) - double(before)) / 1024.0},
+					{QStringLiteral("libobsAllocsDelta"), 0}});
+		log::info("[qa] leak probe, %s: %.0f bytes per row", qUtf8Printable(name), per);
+	};
+	{
+		auto *own = new QWidget;
+		auto *lay = new QVBoxLayout(own);
+		lay->addStretch(1);
+		layoutProbe(QStringLiteral("rows in a layout, own container"), own, [&](int) { return sample; });
+		delete own;
+	}
+	if (activityPage) {
+		if (auto *scroll = activityPage->findChild<QScrollArea *>())
+			if (scroll->widget())
+			{
+				layoutProbe(QStringLiteral("page container, same event"), scroll->widget(), [&](int) { return sample; });
+				layoutProbe(QStringLiteral("page container, new event each"), scroll->widget(), [&](int i) {
+					return events::makeTestEvent(kinds.at(i % kinds.size()));
+				});
+				layoutProbe(QStringLiteral("page container, new timestamp each"), scroll->widget(), [&](int i) {
+					twitch::ActivityEvent e = sample;
+					e.timestamp = QDateTime::currentDateTimeUtc().addSecs(i);
+					return e;
+				});
+				layoutProbe(QStringLiteral("page container, new viewer each"), scroll->widget(), [&](int i) {
+					twitch::ActivityEvent e = sample;
+					e.userName = QStringLiteral("Viewer_%1").arg(i);
+					e.userLogin = e.userName.toLower();
+					return e;
+				});
+			}
+	}
+	delete shown;
+	delete hidden;
+	// probeCutFirst = k: cut the first k consumers before any event, then measure two rounds,
+	// so a store that fills once is seen in a fresh process.
+	std::vector<Cut> plan = cuts;
+	if (m_script.contains(QStringLiteral("probeChatCut"))) {
+		const int k = m_script.value(QStringLiteral("probeChatCut")).toInt();
+		QWidget *chatPage = m_window->page(QStringLiteral("chat"));
+		auto *view = chatPage ? chatPage->findChild<ui::ChatView *>() : nullptr;
+		auto *filter = chatPage ? chatPage->findChild<chat::ChatFilter *>() : nullptr;
+		if (k >= 1 && view)
+			view->setModel(nullptr);
+		if (k >= 2 && filter)
+			filter->setSourceModel(nullptr);
+		const QString tag = k >= 2 ? QStringLiteral("chat model only") : k >= 1 ? QStringLiteral("chat view detached")
+											: QStringLiteral("chat whole");
+		plan = {{tag + QStringLiteral(", round 1"), [] {}}, {tag + QStringLiteral(", round 2"), [] {}}};
+	}
+	if (m_script.contains(QStringLiteral("probeCutFirst"))) {
+		const int k = m_script.value(QStringLiteral("probeCutFirst")).toInt();
+		QStringList cutNames;
+		for (int i = 4; i < int(cuts.size()) && i < 4 + k; ++i) {
+			cuts[size_t(i)].apply();
+			cutNames << cuts[size_t(i)].name;
+		}
+		const QString tag = cutNames.isEmpty() ? QStringLiteral("nothing cut") : cutNames.join(QLatin1String(", "));
+		plan = {{tag + QStringLiteral(", round 1"), [] {}}, {tag + QStringLiteral(", round 2"), [] {}}};
+	}
+	for (const Cut &c : plan) {
+		c.apply();
+		inject(warm);
+		const quint64 before = heapAllocatedBytes();
+		const long allocsBefore = bnum_allocs();
+		inject(measured);
+		const quint64 after = heapAllocatedBytes();
+		const double perEvent = (double(after) - double(before)) / measured;
+		rows.append(QJsonObject{{QStringLiteral("config"), c.name},
+					{QStringLiteral("heapDeltaKB"), (double(after) - double(before)) / 1024.0},
+					{QStringLiteral("bytesPerEvent"), perEvent},
+					{QStringLiteral("libobsAllocsDelta"), double(bnum_allocs() - allocsBefore)}});
+		log::info("[qa] leak probe, %s: %.0f bytes per event", qUtf8Printable(c.name), perEvent);
+	}
+	pass(QStringLiteral("Leak probe: %1 events per configuration").arg(measured), {{QStringLiteral("rows"), rows}});
 }
 
 } // namespace spindle::qa

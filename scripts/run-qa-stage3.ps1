@@ -33,9 +33,16 @@ param(
 	[string]$SpindlePython = $env:SPINDLE_QA_PYTHON,
 	[string]$SpindleHarness = $env:SPINDLE_QA_HARNESS,
 	# creator-soak: how long the synthetic creator load runs (30..7200 s).
-	[int]$SoakSeconds = 600
+	[int]$SoakSeconds = 600,
+	# creator-soak: which parts of the load run (chat, other, alerts, pages, pause); all when not given.
+	[string]$SoakParts,
+	# leak-probe diagnostic: cut this many event consumers before measuring (-1: off).
+	[int]$ProbeCutFirst = -1,
+	# leak-probe diagnostic: 1 detaches the chat view, 2 also the chat filter (-1: off).
+	[int]$ProbeChatCut = -1
 )
 $ErrorActionPreference = 'Stop'
+$soakPartsGiven = $PSBoundParameters.ContainsKey('SoakParts')
 $root = Split-Path -Parent $PSScriptRoot
 $bin = Join-Path $root "build\x64\rundir\$Config\bin\64bit"
 $exe = Join-Path $bin 'spindle-studio.exe'
@@ -146,6 +153,9 @@ function Invoke-Qa([string]$Tag, [string[]]$Steps, [string]$ConfigDir, [string]$
 	if ($SpindlePython) { $script['spindlePython'] = $SpindlePython }
 	if ($SpindleHarness) { $script['spindleHarness'] = $SpindleHarness }
 	$script['soakSeconds'] = $SoakSeconds
+	if ($soakPartsGiven) { $script['soakParts'] = [string]$SoakParts }
+	if ($ProbeCutFirst -ge 0) { $script['probeCutFirst'] = $ProbeCutFirst }
+	if ($ProbeChatCut -ge 0) { $script['probeChatCut'] = $ProbeChatCut }
 	$script['syncPack'] = $syncPack; $script['syncFileA'] = $syncFileA; $script['syncFileB'] = $syncFileB
 	# Loopback-only RTMP listener for local test streams (never a public endpoint).
 	$script['ffmpeg'] = $FFmpeg; $script['rtmpPort'] = 19380

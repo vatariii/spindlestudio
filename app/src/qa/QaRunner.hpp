@@ -139,6 +139,7 @@ private:
 	void stepSpindleE2E();
 	// Bounded synthetic creator load with resource sampling (QaSoak.cpp).
 	void stepCreatorSoak();
+	void stepLeakProbe();
 	// Puts the invented track back in place of the real player.
 	void holdFixtureMedia();
 
