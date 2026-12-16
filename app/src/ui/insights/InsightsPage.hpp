@@ -86,10 +86,12 @@ public:
 
 protected:
 	void showEvent(QShowEvent *event) override;
+	void hideEvent(QHideEvent *event) override;
 	void resizeEvent(QResizeEvent *event) override;
 
 private:
 	void refreshEngine();
+	void refreshEngineReadings();
 	void refreshHost();
 	void refreshSessions();
 	void reflow();

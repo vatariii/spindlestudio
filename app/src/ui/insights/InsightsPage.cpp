@@ -649,8 +649,17 @@ QString InsightsPage::healthText() const
 void InsightsPage::showEvent(QShowEvent *event)
 {
 	QScrollArea::showEvent(event);
+	// The GPU Engine counters are read while this page is open.
+	m_monitor->setDetailWanted(this, true);
 	reflow();
 	refreshNow();
+}
+
+void InsightsPage::hideEvent(QHideEvent *event)
+{
+	QScrollArea::hideEvent(event);
+	if (HealthMonitor::instance() == m_monitor) // not when the window is torn down
+		m_monitor->setDetailWanted(this, false);
 }
 
 void InsightsPage::resizeEvent(QResizeEvent *event)
@@ -808,6 +817,43 @@ void InsightsPage::refreshEngine()
 		m_factRender->setText(QStringLiteral("Engine stopped"));
 		m_factEncode->setText(QStringLiteral("Engine stopped"));
 	}
+	refreshEngineReadings();
+}
+
+// The primary readouts that come from the engine follow its 1 s tick, in
+// step with Health and the performance strip; the graphs follow the host
+// samples (every 2 s) and only show the history.
+void InsightsPage::refreshEngineReadings()
+{
+	const EngineStats &es = m_monitor->engineStats();
+	if (TrendTile *t = tile(QStringLiteral("render"))) {
+		const double budget = es.targetFps > 0 ? 1000.0 / es.targetFps : -1.0;
+		if (!m_monitor->engineRunning())
+			t->setUnavailable(QStringLiteral("Engine stopped"), QStringLiteral("Rendering has not started."));
+		else
+			t->setReading(QStringLiteral("%1 ms").arg(es.avgRenderMs, 0, 'f', 2),
+				      QStringLiteral("Budget %1 ms at %2 fps · %3 fps now")
+					      .arg(budget, 0, 'f', 1)
+					      .arg(es.targetFps, 0, 'f', es.targetFps == std::floor(es.targetFps) ? 0 : 2)
+					      .arg(es.activeFps, 0, 'f', 2),
+				      es.avgRenderMs > budget * 0.8 ? QStringLiteral("warn") : QString());
+	}
+	if (TrendTile *t = tile(QStringLiteral("bitrate"))) {
+		const StreamStatus &st = m_monitor->streamStatus();
+		if (st.phase == StreamPhase::Live || st.phase == StreamPhase::Reconnecting)
+			t->setReading(kbps(st.kbps),
+				      QStringLiteral("%1%2 dropped of %3 frames")
+					      .arg(st.videoBitrateKbps > 0
+							   ? QStringLiteral("Video target %1 · ").arg(kbps(st.videoBitrateKbps))
+							   : QString())
+					      .arg(st.droppedFrames)
+					      .arg(st.totalFrames),
+				      st.phase == StreamPhase::Reconnecting ? QStringLiteral("warn") : QString());
+		else
+			t->setUnavailable(QStringLiteral("Not streaming"),
+					  QStringLiteral("Shows what the stream output sends while you are live or running "
+							 "a local test."));
+	}
 }
 
 void InsightsPage::refreshHost()
@@ -849,34 +895,12 @@ void InsightsPage::refreshHost()
 		const double budget = es.targetFps > 0 ? 1000.0 / es.targetFps : -1.0;
 		const double yMax = niceCeil(std::max(budget > 0 ? budget * 1.2 : 1.0, maxOf(pts) * 1.1));
 		t->graph()->setData({{pts, lilac, true}}, x0, x1, yMax, QStringLiteral("%1 ms").arg(yMax), spanLabel, budget);
-		if (!m_monitor->engineRunning())
-			t->setUnavailable(QStringLiteral("Engine stopped"), QStringLiteral("Rendering has not started."));
-		else
-			t->setReading(QStringLiteral("%1 ms").arg(es.avgRenderMs, 0, 'f', 2),
-				      QStringLiteral("Budget %1 ms at %2 fps · %3 fps now")
-					      .arg(budget, 0, 'f', 1)
-					      .arg(es.targetFps, 0, 'f', es.targetFps == std::floor(es.targetFps) ? 0 : 2)
-					      .arg(es.activeFps, 0, 'f', 2),
-				      es.avgRenderMs > budget * 0.8 ? QStringLiteral("warn") : QString());
 	}
 	if (TrendTile *t = tile(QStringLiteral("bitrate"))) {
 		const auto pts = series([](const HealthPoint &p) { return p.streaming ? p.streamKbps : -1.0; });
 		const StreamStatus &st = m_monitor->streamStatus();
 		const double yMax = niceCeil(std::max({1000.0, double(st.videoBitrateKbps) * 1.2, maxOf(pts) * 1.1}));
 		t->graph()->setData({{pts, lilac, true}}, x0, x1, yMax, kbps(yMax), spanLabel);
-		if (st.phase == StreamPhase::Live || st.phase == StreamPhase::Reconnecting)
-			t->setReading(kbps(st.kbps),
-				      QStringLiteral("%1%2 dropped of %3 frames")
-					      .arg(st.videoBitrateKbps > 0
-							   ? QStringLiteral("Video target %1 · ").arg(kbps(st.videoBitrateKbps))
-							   : QString())
-					      .arg(st.droppedFrames)
-					      .arg(st.totalFrames),
-				      st.phase == StreamPhase::Reconnecting ? QStringLiteral("warn") : QString());
-		else
-			t->setUnavailable(QStringLiteral("Not streaming"),
-					  QStringLiteral("Shows what the stream output sends while you are live or running "
-							 "a local test."));
 	}
 	if (TrendTile *t = tile(QStringLiteral("lost"))) {
 		const auto pts = series([](const HealthPoint &p) {

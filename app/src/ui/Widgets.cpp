@@ -9,10 +9,15 @@
 #include "ui/Theme.hpp"
 
 #include <QDialog>
+#include <QEvent>
+#include <QFontMetrics>
+#include <QHelpEvent>
+#include <QToolTip>
 #include <QDialogButtonBox>
 #include <QHBoxLayout>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QScrollBar>
 #include <QStyle>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -21,6 +26,52 @@
 #include <dwmapi.h>
 
 namespace spindle::ui {
+
+ColumnScrollArea::ColumnScrollArea(int gap, QWidget *parent) : QScrollArea(parent), m_gap(gap)
+{
+	setWidgetResizable(true);
+	setFrameShape(QFrame::NoFrame);
+	setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+	connect(verticalScrollBar(), &QScrollBar::rangeChanged, this, [this](int, int max) { applyGap(max > 0); });
+}
+
+QSize ColumnScrollArea::minimumSizeHint() const
+{
+	QSize s = QScrollArea::minimumSizeHint();
+	if (const QWidget *w = widget()) {
+		const int content = std::max(w->minimumSizeHint().width(), w->minimumWidth()) - m_applied;
+		const int bar = verticalScrollBarPolicy() == Qt::ScrollBarAlwaysOff
+					? 0
+					: m_gap + verticalScrollBar()->sizeHint().width();
+		s.setWidth(std::max(s.width(), content + bar + 2 * frameWidth()));
+	}
+	return s;
+}
+
+QSize ColumnScrollArea::sizeHint() const
+{
+	return {minimumSizeHint().width(), QScrollArea::sizeHint().height()};
+}
+
+bool ColumnScrollArea::eventFilter(QObject *watched, QEvent *event)
+{
+	// The content's minimum may change (a longer text, a row that wraps).
+	if (watched == widget() && event->type() == QEvent::LayoutRequest)
+		updateGeometry();
+	return QScrollArea::eventFilter(watched, event);
+}
+
+void ColumnScrollArea::applyGap(bool barShown)
+{
+	QLayout *l = widget() ? widget()->layout() : nullptr;
+	const int want = barShown ? m_gap : 0;
+	if (!l || want == m_applied)
+		return;
+	QMargins m = l->contentsMargins();
+	m.setRight(m.right() - m_applied + want);
+	m_applied = want;
+	l->setContentsMargins(m);
+}
 
 QLabel *label(const QString &text, const char *objectName, QWidget *parent)
 {
@@ -97,6 +148,23 @@ protected:
 		QLabel::resizeEvent(event);
 		refresh();
 	}
+	// The tooltip is worked out when it is asked for: the owner's own tooltip
+	// (setToolTip) is kept, and the whole text comes first when it does not fit.
+	bool event(QEvent *e) override
+	{
+		if (e->type() != QEvent::ToolTip)
+			return QLabel::event(e);
+		QString tip = toolTip();
+		if (text() != m_full && !tip.startsWith(m_full))
+			tip = tip.isEmpty() ? m_full : m_full + QLatin1Char('\n') + tip;
+		if (tip.isEmpty()) {
+			QToolTip::hideText();
+			e->ignore();
+			return true;
+		}
+		QToolTip::showText(static_cast<QHelpEvent *>(e)->globalPos(), tip, this);
+		return true;
+	}
 
 private:
 	void refresh()
@@ -104,10 +172,14 @@ private:
 		const QString shown = fontMetrics().elidedText(m_full, Qt::ElideRight, std::max(0, width()));
 		if (shown != text())
 			setText(shown);
-		// The whole text stays reachable when it does not fit.
-		setToolTip(shown == m_full ? QString() : m_full);
+		// Assistive technology reads the whole text, unless the owner named the label itself.
+		if (accessibleName().isEmpty() || accessibleName() == m_autoName) {
+			m_autoName = m_full;
+			setAccessibleName(m_full);
+		}
 	}
 	QString m_full;
+	QString m_autoName;
 };
 
 } // namespace
@@ -132,6 +204,54 @@ QPushButton *button(const QString &text, const QString &variant, QWidget *parent
 		b->setProperty("variant", variant);
 	b->setFocusPolicy(Qt::StrongFocus);
 	return b;
+}
+
+namespace {
+
+class CheckedWidth final : public QObject {
+public:
+	explicit CheckedWidth(QPushButton *b) : QObject(b) { b->installEventFilter(this); }
+	static void apply(QPushButton *b)
+	{
+		b->setMinimumWidth(0);
+		b->ensurePolished();
+		QFont regular = b->font();
+		regular.setWeight(QFont::Normal);
+		QFont bold = regular;
+		bold.setWeight(QFont::DemiBold);
+		const int extra = QFontMetrics(bold).horizontalAdvance(b->text()) -
+				  QFontMetrics(regular).horizontalAdvance(b->text());
+		b->setMinimumWidth(b->sizeHint().width() + std::max(0, extra) + 2);
+	}
+
+protected:
+	bool eventFilter(QObject *watched, QEvent *event) override
+	{
+		if (event->type() == QEvent::FontChange || event->type() == QEvent::StyleChange) {
+			if (!m_busy) {
+				m_busy = true;
+				apply(static_cast<QPushButton *>(watched));
+				m_busy = false;
+			}
+		}
+		return QObject::eventFilter(watched, event);
+	}
+
+private:
+	bool m_busy = false;
+};
+
+} // namespace
+
+void holdCheckedWidth(QPushButton *button)
+{
+	if (!button)
+		return;
+	if (!button->property("spindleCheckedWidth").toBool()) {
+		button->setProperty("spindleCheckedWidth", true);
+		new CheckedWidth(button);
+	}
+	CheckedWidth::apply(button);
 }
 
 void repolish(QWidget *w)

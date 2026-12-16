@@ -224,7 +224,7 @@ void OutputBar::applyStream(const StreamStatus &status)
 		if (!GoLiveDialog::canOffer(m_studio, &reason)) {
 			// The header keeps a short form; the full reason is the tooltip
 			// and is repeated in the Go Live sheet.
-			detail = m_studio->hasStreamKey(cfg.service) ? reason : QStringLiteral("Setup needed · Settings › Stream");
+			detail = m_studio->hasStreamKey(cfg.service) ? reason : QStringLiteral("Set up in Settings › Stream");
 			m_streamDetail->setToolTip(reason);
 		}
 		else

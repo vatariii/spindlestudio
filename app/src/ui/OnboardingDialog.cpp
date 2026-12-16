@@ -35,7 +35,7 @@ OnboardingDialog::OnboardingDialog(Studio *studio, QWidget *parent) : QDialog(pa
 				.scaled(48, 48, Qt::KeepAspectRatio, Qt::SmoothTransformation));
 	head->addWidget(mark, 0, Qt::AlignTop);
 	auto *headText = new QVBoxLayout;
-	headText->addWidget(label(QStringLiteral("Set up a test workspace"), "PageTitle", this));
+	headText->addWidget(label(QStringLiteral("Set up Spindle Studio"), "PageTitle", this));
 	auto *intro = label(QStringLiteral("Spindle Studio keeps its own settings, scenes and logs. It does not read or "
 					   "change OBS Studio's profiles, scenes or stream settings. You can review "
 					   "an OBS import later from the Scenes page."),
@@ -46,7 +46,7 @@ OnboardingDialog::OnboardingDialog(Studio *studio, QWidget *parent) : QDialog(pa
 	lay->addLayout(head);
 
 	lay->addWidget(label(QStringLiteral("Canvas"), "SectionTitle", this));
-	m_1080 = new QRadioButton(QStringLiteral("1920×1080 at 60 fps — lighter, good for a first test"), this);
+	m_1080 = new QRadioButton(QStringLiteral("1920×1080 at 60 fps — lighter on your computer"), this);
 	m_1440 = new QRadioButton(QStringLiteral("2560×1440 at 60 fps — matches a 1440p display"), this);
 	m_1080->setChecked(true);
 	auto *group = new QButtonGroup(this);
@@ -69,7 +69,7 @@ OnboardingDialog::OnboardingDialog(Studio *studio, QWidget *parent) : QDialog(pa
 			     "Hint", this));
 
 	lay->addWidget(label(QStringLiteral("Starting point"), "SectionTitle", this));
-	m_scenes = new QCheckBox(QStringLiteral("Add test scenes (generated test card, tone, captions and a break scene)"),
+	m_scenes = new QCheckBox(QStringLiteral("Add starter scenes (a generated test card, tone, captions and a break scene)"),
 				 this);
 	m_scenes->setChecked(true);
 	lay->addWidget(m_scenes);
@@ -88,7 +88,7 @@ OnboardingDialog::OnboardingDialog(Studio *studio, QWidget *parent) : QDialog(pa
 	lay->addSpacing(6);
 	auto *buttons = new QHBoxLayout;
 	auto *skip = button(QStringLiteral("Start with an empty collection"), QStringLiteral("ghost"), this);
-	auto *create = button(QStringLiteral("Create test workspace"), QStringLiteral("primary"), this);
+	auto *create = button(QStringLiteral("Set up"), QStringLiteral("primary"), this);
 	create->setDefault(true);
 	buttons->addWidget(skip);
 	buttons->addStretch(1);

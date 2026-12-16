@@ -8,11 +8,13 @@
 #include <QWidget>
 
 class QCheckBox;
+class QKeySequenceEdit;
 class QComboBox;
 class QLabel;
 class QLineEdit;
 class QListWidget;
 class QPushButton;
+class QScrollArea;
 class QSpinBox;
 class QStackedWidget;
 class QVBoxLayout;
@@ -46,6 +48,7 @@ public:
 	bool applyStudioPreset(QString *error, bool askFirst = true);
 	void loadFromProfile();
 	void showSection(const QString &id);
+	QStringList sectionIds() const { return m_sectionIds; }
 	// The Twitch account panel (owned by the page once added).
 	void setConnectionsWidget(QWidget *widget);
 
@@ -64,10 +67,20 @@ private:
 	// The explanation panel beside each section: when its changes take
 	// effect, and its state (applied, unsaved, locked while live, restart
 	// needed).
+	// "When changes apply": a card beside the section when the page is wide
+	// enough for both, otherwise a full-width card under the section title.
 	struct Side {
 		QWidget *column = nullptr;
 		QLabel *state = nullptr;
+		QWidget *card = nullptr;
+		QVBoxLayout *columnLayout = nullptr;
+		QVBoxLayout *contentLayout = nullptr;
+		int bannerIndex = 0;
+		QWidget *content = nullptr;
+		QScrollArea *scroll = nullptr;
+		bool beside = true;
 	};
+	void placeSides();
 	void trackPending(const QString &id);
 	void setPending(const QString &id, bool pending);
 	void updateSide();
@@ -156,9 +169,16 @@ private:
 	// Audio / transitions / workspace
 	QComboBox *m_sampleRate;
 	QComboBox *m_channels;
+	QComboBox *m_bufferFloor;
 	class TransitionsManager *m_transitions = nullptr;
 	QCheckBox *m_lowImpact;
 	QCheckBox *m_browserHw;
+	// Global hotkeys.
+	QCheckBox *m_hotkeysOn = nullptr;
+	QHash<QString, QKeySequenceEdit *> m_hotkeyEdits;
+	QHash<QString, QLabel *> m_hotkeyStates;
+	void refreshHotkeys();
+	void saveHotkeys();
 	QVBoxLayout *m_connectionsLay = nullptr;
 	QLabel *m_about;
 	bool m_selfUpdate = false;
@@ -170,6 +190,7 @@ private:
 	// take effect only at start).
 	uint32_t m_startSampleRate = 0;
 	QString m_startChannels;
+	int m_startBufferFloor = 0;
 	bool m_startBrowserHw = false;
 };
 

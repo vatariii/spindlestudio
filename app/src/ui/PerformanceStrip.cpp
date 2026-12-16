@@ -8,6 +8,8 @@
 #include <QHBoxLayout>
 #include <QLabel>
 
+#include <algorithm>
+
 namespace spindle::ui {
 
 using namespace engine;
@@ -46,6 +48,11 @@ PerformanceStrip::PerformanceStrip(Studio *studio, HealthMonitor *monitor, QWidg
 const OverloadAnalyzer &PerformanceStrip::overload() const
 {
 	return m_monitor->overload();
+}
+
+QString PerformanceStrip::renderText() const
+{
+	return m_render->text();
 }
 
 void PerformanceStrip::refresh()
@@ -105,25 +112,26 @@ void PerformanceStrip::refresh()
 				  .arg(s.outputWidth)
 				  .arg(s.outputHeight));
 	showOverload();
-	fitCanvasLabel();
+	fitMetrics();
 }
 
 // Whole application: the main process plus its children (CEF helpers of
 // browser sources run out of process and would otherwise be invisible),
-// from the monitor's latest host sample. Until the first one arrives, the
-// main process figures libobs keeps are shown.
+// from the monitor's latest host sample. Until the first one arrives the
+// strip says it is measuring: the main process figures libobs keeps would be
+// a different reading (one process, resident memory) under the same label.
 void PerformanceStrip::refreshProcess()
 {
 	if (!m_monitor->engineRunning())
 		return;
-	const EngineStats &s = m_monitor->engineStats();
 	const procstats::Totals &pt = m_monitor->latestHost().app;
 	const bool have = m_monitor->hasHost();
-	const double cpu = have && pt.cpuPercent >= 0 ? pt.cpuPercent : s.cpuPercent;
+	const double cpu = have ? pt.cpuPercent : -1.0;
 	const QString procs = have && pt.childCount > 0 ? QStringLiteral(" · %1 processes").arg(pt.processCount) : QString();
-	m_cpu->setText(cpu >= 0 ? QStringLiteral("CPU %1%%2").arg(cpu, 0, 'f', 1).arg(procs) : QStringLiteral("CPU —"));
-	const quint64 mem = have && pt.privateBytes ? pt.privateBytes : s.residentBytes;
-	m_memory->setText(mem ? QStringLiteral("Memory %1").arg(formatBytes(mem)) : QStringLiteral("Memory —"));
+	m_cpu->setText(cpu >= 0 ? QStringLiteral("CPU %1%%2").arg(cpu, 0, 'f', 1).arg(procs)
+				: QStringLiteral("CPU measuring…"));
+	const quint64 mem = have ? pt.privateBytes : 0;
+	m_memory->setText(mem ? QStringLiteral("Memory %1").arg(formatBytes(mem)) : QStringLiteral("Memory measuring…"));
 	QStringList detail;
 	if (have)
 		for (const procstats::ProcessInfo &p : pt.processes)
@@ -139,30 +147,57 @@ void PerformanceStrip::refreshProcess()
 	m_memory->setToolTip(QStringLiteral("Private memory of Spindle Studio and the processes it started.\n") + tip);
 }
 
-// The canvas label is the least important metric: it gives way when the
-// window is too narrow for every value, instead of being clipped.
-void PerformanceStrip::fitCanvasLabel()
+// A window too narrow for every readout leaves out the least important ones
+// instead of clipping them all: the canvas size first, then memory, disk,
+// CPU and render time. Frame rate, lagged and skipped frames stay, and so
+// does any readout showing a warning. The strip's tooltip names what is left
+// out; Insights has every value. Each readout keeps the width of its widest
+// text so far, so values changing every second neither shift their
+// neighbours nor make a readout come and go.
+void PerformanceStrip::fitMetrics()
 {
 	auto *lay = qobject_cast<QHBoxLayout *>(layout());
 	if (!lay)
 		return;
-	const QMargins m = lay->contentsMargins();
-	int need = m.left() + m.right();
-	int shown = 0;
-	for (QWidget *w : {static_cast<QWidget *>(m_health), static_cast<QWidget *>(m_fps), static_cast<QWidget *>(m_render),
-			   static_cast<QWidget *>(m_lagged), static_cast<QWidget *>(m_skipped), static_cast<QWidget *>(m_cpu),
-			   static_cast<QWidget *>(m_memory), static_cast<QWidget *>(m_disk), static_cast<QWidget *>(m_canvas)}) {
-		need += w->sizeHint().width();
-		++shown;
+	const QList<QLabel *> byImportance = {m_fps, m_lagged, m_skipped, m_render, m_cpu, m_disk, m_memory, m_canvas};
+	for (QLabel *l : byImportance) {
+		const int w = std::max(m_widest.value(l), l->sizeHint().width());
+		m_widest.insert(l, w);
+		if (l != m_canvas)
+			l->setMinimumWidth(w);
 	}
-	need += lay->spacing() * (shown - 1);
-	m_canvas->setVisible(need <= width());
+	QList<QLabel *> ranked;
+	for (QLabel *l : byImportance)
+		if (!l->property("tone").toString().isEmpty())
+			ranked << l;
+	for (QLabel *l : byImportance)
+		if (!ranked.contains(l))
+			ranked << l;
+	const QMargins m = lay->contentsMargins();
+	int room = width() - m.left() - m.right() - m_health->sizeHint().width();
+	bool full = false;
+	m_hidden.clear();
+	for (QLabel *l : ranked) {
+		const int need = lay->spacing() + m_widest.value(l);
+		const bool fits = !full && need <= room;
+		if (fits)
+			room -= need;
+		else
+			full = true; // what follows is less important: it stays out too
+		if (l->isVisibleTo(this) != fits)
+			l->setVisible(fits);
+		if (!fits)
+			m_hidden << l->text();
+	}
+	setToolTip(m_hidden.isEmpty() ? QString()
+				      : QStringLiteral("Left out at this window width: %1. Insights shows every value.")
+						.arg(m_hidden.join(QStringLiteral(" · "))));
 }
 
 void PerformanceStrip::resizeEvent(QResizeEvent *event)
 {
 	QFrame::resizeEvent(event);
-	fitCanvasLabel();
+	fitMetrics();
 }
 
 void PerformanceStrip::showOverload()

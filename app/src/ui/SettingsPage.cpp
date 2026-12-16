@@ -4,6 +4,7 @@
 #include "BuildInfo.hpp"
 #include "app/Diagnostics.hpp"
 #include "app/Studio.hpp"
+#include "core/GlobalHotkeys.hpp"
 #include "core/Log.hpp"
 #include "core/Paths.hpp"
 #include "ui/Icons.hpp"
@@ -18,13 +19,16 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QEvent>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QKeySequenceEdit>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -32,12 +36,14 @@
 #include <QRegularExpression>
 #include <QResizeEvent>
 #include <QScrollArea>
+#include <QTimer>
 #include <QSpinBox>
 #include <QStackedWidget>
 #include <QUrl>
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <functional>
 #include <memory>
 
 namespace spindle::ui {
@@ -62,6 +68,25 @@ QFrame *card(QWidget *parent, const QString &title, const QString &hint, QVBoxLa
 	*body = lay;
 	return c;
 }
+
+// Calls back when the watched widget gains or loses the keyboard focus.
+class FocusWatcher final : public QObject {
+public:
+	FocusWatcher(QObject *parent, std::function<void(bool)> changed) : QObject(parent), m_changed(std::move(changed)) {}
+
+protected:
+	bool eventFilter(QObject *watched, QEvent *event) override
+	{
+		if (event->type() == QEvent::FocusIn)
+			m_changed(true);
+		else if (event->type() == QEvent::FocusOut || event->type() == QEvent::Hide)
+			m_changed(false);
+		return QObject::eventFilter(watched, event);
+	}
+
+private:
+	std::function<void(bool)> m_changed;
+};
 
 QFormLayout *form()
 {
@@ -154,8 +179,9 @@ QString sectionNotes(const QString &id)
 		 QStringLiteral("Applied as you change it and saved with the scene collection, like in OBS. Bringing "
 				"transitions over from OBS asks first and backs the collection up.")},
 		{QStringLiteral("hotkeys"),
-		 QStringLiteral("Shortcuts work while Spindle Studio is the active window. There is no shortcut for Go "
-				"Live, on purpose.")},
+		 QStringLiteral("Global hotkeys apply and are saved as you change them. A key another program already "
+				"uses is reported, never taken from it. Every global hotkey is released when Spindle Studio "
+				"quits.\n\nThere is no hotkey for Go Live, on purpose.")},
 		{QStringLiteral("connections"),
 		 QStringLiteral("Signing in happens in your browser. Tokens are kept in Windows Credential Manager. An "
 				"account shows as connected only after sign-in succeeds.")},
@@ -229,12 +255,14 @@ SettingsPage::SettingsPage(Studio *studio, MainWindow *window, QWidget *parent)
 	const ProfileConfig &start = m_studio->settings().profile();
 	m_startSampleRate = start.audio.sampleRate;
 	m_startChannels = start.audio.channelSetup;
+	m_startBufferFloor = start.audio.bufferFloorMs;
 	m_startBrowserHw = m_studio->settings().browserHwAccel;
 	capFieldWidths();
 	for (const QString &id : {QStringLiteral("stream"), QStringLiteral("output"), QStringLiteral("video")})
 		trackPending(id);
 	connect(m_sampleRate, &QComboBox::activated, this, &SettingsPage::updateSide);
 	connect(m_channels, &QComboBox::activated, this, &SettingsPage::updateSide);
+	connect(m_bufferFloor, &QComboBox::activated, this, &SettingsPage::updateSide);
 	connect(m_browserHw, &QCheckBox::toggled, this, &SettingsPage::updateSide);
 	updateSide();
 }
@@ -242,9 +270,41 @@ SettingsPage::SettingsPage(Studio *studio, MainWindow *window, QWidget *parent)
 void SettingsPage::resizeEvent(QResizeEvent *event)
 {
 	QWidget::resizeEvent(event);
-	const bool wide = m_stack->width() >= 1120;
-	for (const Side &side : std::as_const(m_side))
-		side.column->setVisible(wide);
+	// After the layouts have given the scroll areas their new size.
+	QTimer::singleShot(0, this, &SettingsPage::placeSides);
+}
+
+// The card goes beside the section only when both fit without clipping (the
+// section at its minimum width, at least 600 px); a little hysteresis keeps
+// a vertical scroll bar that comes and goes from flipping it.
+void SettingsPage::placeSides()
+{
+	constexpr int kSideWidth = 300, kSideMargin = 32, kMinContent = 600, kHysteresis = 24;
+	for (auto it = m_side.begin(); it != m_side.end(); ++it) {
+		Side &side = it.value();
+		if (!side.scroll || !side.card)
+			continue;
+		const int avail = side.scroll->viewport()->width();
+		const int contentMin = side.beside ? side.content->minimumSizeHint().width() : kMinContent;
+		const int need = std::max(contentMin, kMinContent) + kSideWidth + kSideMargin;
+		const bool beside = side.beside ? avail >= need : avail >= need + kHysteresis;
+		if (beside == side.beside)
+			continue;
+		side.beside = beside;
+		if (beside) {
+			side.contentLayout->removeWidget(side.card);
+			side.card->setFixedWidth(kSideWidth);
+			side.columnLayout->insertWidget(0, side.card);
+			side.column->show();
+		} else {
+			side.columnLayout->removeWidget(side.card);
+			side.card->setMinimumWidth(0);
+			side.card->setMaximumWidth(QWIDGETSIZE_MAX);
+			side.contentLayout->insertWidget(side.bannerIndex, side.card);
+			side.column->hide();
+		}
+		side.card->show();
+	}
 }
 
 // Form fields keep a readable width instead of stretching across the page.
@@ -331,13 +391,16 @@ void SettingsPage::updateSide()
 	set(QStringLiteral("transitions"), QStringLiteral("Applied. Saved with the scene collection."),
 	    QStringLiteral("ok"));
 	const ProfileConfig &p = m_studio->settings().profile();
-	const bool audioRestart = p.audio.sampleRate != m_startSampleRate || p.audio.channelSetup != m_startChannels;
+	const bool formatRestart = p.audio.sampleRate != m_startSampleRate || p.audio.channelSetup != m_startChannels;
+	const bool audioRestart = formatRestart || p.audio.bufferFloorMs != m_startBufferFloor;
 	set(QStringLiteral("audio"),
-	    audioRestart ? QStringLiteral("Restart needed: saved, but the engine keeps running %1 kHz %2 until Spindle "
-					  "Studio restarts.")
-				   .arg(m_startSampleRate / 1000.0, 0, 'g', 3)
-				   .arg(m_startChannels.toLower())
-			 : QStringLiteral("Saved and in use."),
+	    formatRestart ? QStringLiteral("Restart needed: saved, but the engine keeps running %1 kHz %2 until Spindle "
+					   "Studio restarts.")
+				    .arg(m_startSampleRate / 1000.0, 0, 'g', 3)
+				    .arg(m_startChannels.toLower())
+	    : audioRestart ? QStringLiteral("Restart needed: the new minimum buffering is saved and applies when Spindle "
+					    "Studio next starts.")
+			   : QStringLiteral("Saved and in use."),
 	    audioRestart ? QStringLiteral("warn") : QStringLiteral("ok"));
 	const bool hwRestart = m_studio->settings().browserHwAccel != m_startBrowserHw;
 	set(QStringLiteral("advanced"),
@@ -391,7 +454,16 @@ QWidget *SettingsPage::addSection(const QString &id, const QString &title, const
 	colLay->addStretch(1);
 	outerLay->addWidget(column, 0, Qt::AlignTop);
 	outerLay->addStretch(0);
-	m_side.insert(id, Side{column, state});
+	Side entry;
+	entry.column = column;
+	entry.state = state;
+	entry.card = side;
+	entry.columnLayout = colLay;
+	entry.contentLayout = lay;
+	entry.bannerIndex = lay->count(); // under the title and subtitle
+	entry.content = content;
+	entry.scroll = scroll;
+	m_side.insert(id, entry);
 	m_sectionContent.insert(id, content);
 	scroll->setWidget(outer);
 	m_stack->addWidget(scroll);
@@ -1006,7 +1078,25 @@ void SettingsPage::buildAudio()
 	m_channels->addItem(QStringLiteral("Mono"), QStringLiteral("Mono"));
 	af->addRow(formLabel(QStringLiteral("Sample rate"), m_sampleRate, audioCard), m_sampleRate);
 	af->addRow(formLabel(QStringLiteral("Channels"), m_channels, audioCard), m_channels);
+	m_bufferFloor = new QComboBox(audioCard);
+	m_bufferFloor->setObjectName(QStringLiteral("AudioBufferFloor"));
+	m_bufferFloor->addItem(QStringLiteral("None (as OBS Studio)"), 0);
+	m_bufferFloor->addItem(QStringLiteral("21 ms"), 21);
+	m_bufferFloor->addItem(QStringLiteral("43 ms"), 43);
+	m_bufferFloor->addItem(QStringLiteral("64 ms (recommended)"), 64);
+	m_bufferFloor->addItem(QStringLiteral("85 ms"), 85);
+	m_bufferFloor->addItem(QStringLiteral("107 ms"), 107);
+	m_bufferFloor->setAccessibleName(QStringLiteral("Minimum audio buffering"));
+	af->addRow(formLabel(QStringLiteral("Minimum buffering"), m_bufferFloor, audioCard), m_bufferFloor);
 	audioLay->addLayout(af);
+	auto *floorHint = label(QStringLiteral("Sound kept in reserve from the start, so an alert or media sound never "
+					       "skips when the computer is briefly busy. The stream and recording are "
+					       "delayed by the same amount and stay in sync. More is added automatically "
+					       "if a device needs it."),
+				"Hint", audioCard);
+	floorHint->setWordWrap(true);
+	m_bufferFloor->setAccessibleDescription(floorHint->text());
+	audioLay->addWidget(floorHint);
 	lay->addWidget(audioCard);
 	auto *open = button(QStringLiteral("Open the Audio workspace"), QString(), content);
 	open->setIcon(icon(QStringLiteral("audio")));
@@ -1017,10 +1107,12 @@ void SettingsPage::buildAudio()
 		ProfileConfig p = m_studio->settings().profile();
 		p.audio.sampleRate = m_sampleRate->currentData().toUInt();
 		p.audio.channelSetup = m_channels->currentData().toString();
+		p.audio.bufferFloorMs = m_bufferFloor->currentData().toInt();
 		commitProfile(p);
 	};
 	connect(m_sampleRate, &QComboBox::activated, this, saveEngineAudio);
 	connect(m_channels, &QComboBox::activated, this, saveEngineAudio);
+	connect(m_bufferFloor, &QComboBox::activated, this, saveEngineAudio);
 	connect(open, &QPushButton::clicked, this, [this]() { m_window->showPage(QStringLiteral("audio")); });
 }
 
@@ -1114,30 +1206,154 @@ void SettingsPage::buildTransitions()
 void SettingsPage::buildHotkeys()
 {
 	QVBoxLayout *lay = nullptr;
-	QWidget *content =
-		addSection(QStringLiteral("hotkeys"), QStringLiteral("Hotkeys"),
-			   QStringLiteral("Keyboard shortcuts work while Spindle Studio is the active window. There is "
-					  "deliberately no shortcut for Go Live."),
-			   &lay);
+	QWidget *content = addSection(
+		QStringLiteral("hotkeys"), QStringLiteral("Hotkeys"),
+		QStringLiteral("Global hotkeys work while another program, such as a game, is in front. They act only on "
+			       "this computer: no hotkey starts a stream, arms automation or changes your Twitch channel."),
+		&lay);
+	GlobalHotkeys *hk = m_window->hotkeys();
+
+	QVBoxLayout *gLay = nullptr;
+	auto *gCard = card(content, QStringLiteral("Global hotkeys"),
+			   QStringLiteral("Off until you turn them on. A key needs Ctrl, Alt or the Windows key (F13 to F24 "
+					  "can be used alone). Typing in a key field pauses every hotkey until you leave it."),
+			   &gLay);
+	m_hotkeysOn = new QCheckBox(QStringLiteral("Use global hotkeys"), gCard);
+	m_hotkeysOn->setChecked(m_studio->settings().globalHotkeys);
+	gLay->addWidget(m_hotkeysOn);
+
+	auto *grid = new QGridLayout;
+	grid->setHorizontalSpacing(16);
+	grid->setVerticalSpacing(2);
+	grid->setColumnStretch(0, 3);
+	grid->setColumnStretch(1, 2);
+	int row = 0;
+	QString group;
+	for (const HotkeyAction &a : GlobalHotkeys::actions()) {
+		if (a.group != group) {
+			group = a.group;
+			auto *g = label(group, "PanelTitle", gCard);
+			g->setContentsMargins(0, 0, 0, 4);
+			if (row)
+				grid->setRowMinimumHeight(row++, 10);
+			grid->addWidget(g, row++, 0, 1, 2);
+		}
+		auto *name = label(a.label, nullptr, gCard);
+		name->setWordWrap(true);
+		auto *edit = new QKeySequenceEdit(gCard);
+		edit->setMaximumSequenceLength(1);
+		edit->setClearButtonEnabled(true);
+		edit->setMinimumWidth(170);
+		edit->setMaximumWidth(280);
+		edit->setAccessibleName(QStringLiteral("%1 hotkey").arg(a.label));
+		edit->setKeySequence(QKeySequence::fromString(m_studio->settings().hotkeyBindings.value(a.id),
+							      QKeySequence::PortableText));
+		name->setBuddy(edit);
+		auto *state = label(QString(), "Hint", gCard);
+		state->setWordWrap(true);
+		grid->addWidget(name, row, 0, Qt::AlignVCenter);
+		grid->addWidget(edit, row, 1);
+		grid->addWidget(state, row + 1, 1);
+		row += 2;
+		m_hotkeyEdits.insert(a.id, edit);
+		m_hotkeyStates.insert(a.id, state);
+		// Windows would take a registered key before the field sees it, so
+		// every hotkey pauses while a field has the focus.
+		auto *watch = new FocusWatcher(edit, [hk](bool in) { hk->setSuspended(in); });
+		edit->installEventFilter(watch);
+		connect(edit, &QKeySequenceEdit::editingFinished, this, &SettingsPage::saveHotkeys);
+		connect(edit, &QKeySequenceEdit::keySequenceChanged, this, [this](const QKeySequence &seq) {
+			if (seq.isEmpty()) // the clear button
+				saveHotkeys();
+		});
+	}
+	gLay->addLayout(grid);
+	lay->addWidget(gCard);
+
 	QVBoxLayout *hLay = nullptr;
-	auto *hCard = card(content, QString(), QString(), &hLay);
+	auto *hCard = card(content, QStringLiteral("In the Spindle Studio window"),
+			   QStringLiteral("Fixed shortcuts that work while Spindle Studio is the active window. There is "
+					  "deliberately no shortcut for Go Live."),
+			   &hLay);
 	auto *hf = form();
 	const QList<QPair<QString, QString>> keys = {
 		{QStringLiteral("Ctrl+1 … Ctrl+0"), QStringLiteral("Switch workspace (Broadcast, Scenes, Audio, …)")},
 		{QStringLiteral("Ctrl+R"), QStringLiteral("Start or stop recording")},
 		{QStringLiteral("Ctrl+B"), QStringLiteral("Collapse or expand the sidebar")},
+		{QStringLiteral("Ctrl+,"), QStringLiteral("Open Settings")},
 		{QStringLiteral("Delete"), QStringLiteral("Remove the selected source (asks first)")},
+		{QStringLiteral("Ctrl+Z / Ctrl+Y"), QStringLiteral("Undo or redo in the automation Flow")},
+		{QStringLiteral("Ctrl+S"), QStringLiteral("Save the rule open in the automation Flow")},
+		{QStringLiteral("Ctrl+Up / Ctrl+Down"), QStringLiteral("Move the focused action in the automation Flow")},
 	};
 	for (const auto &k : keys)
 		hf->addRow(label(k.first, "Value", hCard), label(k.second, "Muted", hCard));
 	hLay->addLayout(hf);
 	lay->addWidget(hCard);
-	auto *hotkeysNote = label(QStringLiteral("These shortcuts are fixed and work while Spindle Studio is the active "
-						 "window. Changing them, and global hotkeys, are not available yet."),
-				  "Muted", content);
-	hotkeysNote->setWordWrap(true);
-	lay->addWidget(hotkeysNote);
 	lay->addStretch(1);
+
+	connect(m_hotkeysOn, &QCheckBox::toggled, this, &SettingsPage::saveHotkeys);
+	connect(hk, &GlobalHotkeys::statusChanged, this, &SettingsPage::refreshHotkeys);
+	refreshHotkeys();
+}
+
+void SettingsPage::saveHotkeys()
+{
+	AppSettings &s = m_studio->settings();
+	s.globalHotkeys = m_hotkeysOn->isChecked();
+	s.hotkeyBindings.clear();
+	for (auto it = m_hotkeyEdits.begin(); it != m_hotkeyEdits.end(); ++it) {
+		const QKeySequence seq = it.value()->keySequence();
+		if (!seq.isEmpty())
+			s.hotkeyBindings.insert(it.key(), seq.toString(QKeySequence::PortableText));
+	}
+	m_studio->saveSettings();
+	m_window->hotkeys()->configure(s.globalHotkeys, s.hotkeyBindings);
+}
+
+void SettingsPage::refreshHotkeys()
+{
+	GlobalHotkeys *hk = m_window->hotkeys();
+	int ready = 0, problems = 0;
+	for (auto it = m_hotkeyStates.begin(); it != m_hotkeyStates.end(); ++it) {
+		const GlobalHotkeys::Status st = hk->status(it.key());
+		QString tone;
+		switch (st.state) {
+		case GlobalHotkeys::State::Ready:
+			tone = QStringLiteral("ok");
+			++ready;
+			break;
+		case GlobalHotkeys::State::Duplicate:
+		case GlobalHotkeys::State::Refused:
+		case GlobalHotkeys::State::InUse:
+		case GlobalHotkeys::State::Failed:
+			tone = QStringLiteral("warn");
+			++problems;
+			break;
+		default:
+			break;
+		}
+		it.value()->setText(st.text);
+		setTone(it.value(), tone);
+		if (QKeySequenceEdit *edit = m_hotkeyEdits.value(it.key()))
+			edit->setAccessibleDescription(st.text);
+	}
+	QString summary;
+	if (!m_studio->settings().globalHotkeys)
+		summary = QStringLiteral("Global hotkeys are off.");
+	else if (hk->suspended())
+		summary = QStringLiteral("Paused while you type a key.");
+	else
+		summary = QStringLiteral("%1 global hotkey%2 working%3.")
+				  .arg(ready)
+				  .arg(ready == 1 ? QString() : QStringLiteral("s"))
+				  .arg(problems ? QStringLiteral("; %1 need%2 a different key").arg(problems).arg(problems == 1 ? QStringLiteral("s") : QString())
+						: QString());
+	if (QLabel *l = m_side.value(QStringLiteral("hotkeys")).state) {
+		l->setText(summary);
+		l->setVisible(true);
+		setTone(l, problems ? QStringLiteral("warn") : ready ? QStringLiteral("ok") : QString());
+	}
 }
 
 // --- Connections ------------------------------------------------------------
@@ -1322,6 +1538,9 @@ void SettingsPage::loadFromProfile()
 
 	selectData(m_sampleRate, int(p.audio.sampleRate));
 	selectData(m_channels, p.audio.channelSetup);
+	if (m_bufferFloor->findData(p.audio.bufferFloorMs) < 0)
+		m_bufferFloor->addItem(QStringLiteral("%1 ms").arg(p.audio.bufferFloorMs), p.audio.bufferFloorMs);
+	selectData(m_bufferFloor, p.audio.bufferFloorMs);
 	{
 		const QSignalBlocker b3(m_lowImpact);
 		m_lowImpact->setChecked(m_studio->settings().workspace.lowImpactMode);

@@ -5,6 +5,7 @@
 #include "app/HealthMonitor.hpp"
 #include "app/Studio.hpp"
 #include "assets/AssetLibrary.hpp"
+#include "core/GlobalHotkeys.hpp"
 #include "core/Log.hpp"
 #include "music/NowPlayingService.hpp"
 #include "music/SpindleControl.hpp"
@@ -21,6 +22,7 @@
 #include "automation/AutomationEngine.hpp"
 #include "automation/Rewards.hpp"
 #include "ui/automation/AutomationPage.hpp"
+#include "ui/automation/RuleFlow.hpp"
 #include "ui/insights/InsightsPage.hpp"
 #include "chat/ChatService.hpp"
 #include "ui/ScenesPage.hpp"
@@ -95,6 +97,8 @@ MainWindow::MainWindow(Studio *studio, QWidget *parent) : QMainWindow(parent), m
 	contentLay->addLayout(bannerWrap);
 	m_bannerTimer.setSingleShot(true);
 	connect(&m_bannerTimer, &QTimer::timeout, m_banner, &QWidget::hide);
+	m_quitTimer.setInterval(100);
+	connect(&m_quitTimer, &QTimer::timeout, this, &MainWindow::quitTick);
 	connect(dismiss, &QToolButton::clicked, m_banner, &QWidget::hide);
 
 	m_stack = new QStackedWidget(content);
@@ -105,6 +109,11 @@ MainWindow::MainWindow(Studio *studio, QWidget *parent) : QMainWindow(parent), m
 	contentLay->addWidget(m_strip);
 	root->addWidget(content, 1);
 	setCentralWidget(central);
+
+	// Before Settings, which shows and edits the hotkeys.
+	m_hotkeys = new GlobalHotkeys(this);
+	m_hotkeys->configure(studio->settings().globalHotkeys, studio->settings().hotkeyBindings);
+	connect(m_hotkeys, &GlobalHotkeys::triggered, this, &MainWindow::runHotkey);
 
 	m_broadcast = new BroadcastPage(studio, m_stack);
 	m_broadcast->setOutputBar(m_output);
@@ -128,7 +137,13 @@ MainWindow::MainWindow(Studio *studio, QWidget *parent) : QMainWindow(parent), m
 	auto *npDock = new NowPlayingDock(m_nowPlaying, m_spindleQueue);
 	m_broadcast->addSideTab(npDock, QStringLiteral("nowplaying"), QStringLiteral("Now playing"));
 	connect(npDock, &NowPlayingDock::openMusicRequested, this, [this]() { showPage(QStringLiteral("music")); });
+	connect(m_broadcast, &BroadcastPage::pageRequested, this, &MainWindow::showPage);
 	connect(m_broadcast, &BroadcastPage::openSettingsSection, this, [this](const QString &section) {
+		showPage(QStringLiteral("settings"));
+		m_settings->showSection(section);
+	});
+	connect(m_scenes, &ScenesPage::pageRequested, this, &MainWindow::showPage);
+	connect(m_scenes, &ScenesPage::openSettingsSection, this, [this](const QString &section) {
 		showPage(QStringLiteral("settings"));
 		m_settings->showSection(section);
 	});
@@ -171,6 +186,12 @@ MainWindow::MainWindow(Studio *studio, QWidget *parent) : QMainWindow(parent), m
 			};
 			connect(chatPage, &ChatPage::openConnectionsRequested, this, openConnections);
 			connect(chatDock, &ChatPage::openConnectionsRequested, this, openConnections);
+			// Activity's "Show in Chat": the Chat page, showing only that viewer.
+			connect(activity, &ActivityPage::showInChatRequested, this,
+				[this, chatPage](const QString &login, const QString &displayName) {
+					showPage(QStringLiteral("chat"));
+					chatPage->showViewer(login, displayName);
+				});
 		}
 		// The Go Live confirmation names the connected channel.
 		m_output->setChannelNameProvider([broker]() -> QString {
@@ -242,6 +263,73 @@ void MainWindow::notify(const QString &level, const QString &text)
 		m_bannerTimer.start(warn ? 12000 : 7000);
 }
 
+void MainWindow::qaNotice(const QString &text)
+{
+	if (!text.isEmpty())
+		notify(QStringLiteral("warn"), text);
+	m_bannerTimer.stop();
+	m_banner->setVisible(!text.isEmpty());
+}
+
+void MainWindow::runHotkey(const QString &id)
+{
+	if (m_quitting)
+		return;
+	BroadcastEngine *e = m_studio->engine();
+	const QString label = GlobalHotkeys::actionLabel(id);
+	auto refuse = [this, &label](const QString &why) {
+		notify(QStringLiteral("warn"), QStringLiteral("Hotkey “%1”: %2").arg(label, why));
+	};
+	if (id == QLatin1String("studio.transition") || id == QLatin1String("studio.cut")) {
+		if (!e->studioMode())
+			return refuse(QStringLiteral("Studio Mode is off. Turn it on to prepare a scene in Preview."));
+		QString why;
+		if (!e->transitionToProgram(id == QLatin1String("studio.cut"), &why))
+			refuse(why);
+	} else if (id == QLatin1String("studio.toggle")) {
+		m_broadcast->setStudioMode(!e->studioMode());
+	} else if (id == QLatin1String("scene.next") || id == QLatin1String("scene.previous")) {
+		// Preview in Studio Mode, Program otherwise: the same as a click in
+		// the scene list.
+		const QVector<SceneInfo> scenes = e->scenes();
+		if (scenes.isEmpty())
+			return refuse(QStringLiteral("there are no scenes."));
+		const QString current = e->editSceneUuid();
+		int at = 0;
+		for (int i = 0; i < scenes.size(); ++i)
+			if (scenes[i].uuid == current)
+				at = i;
+		const int step = id == QLatin1String("scene.next") ? 1 : -1;
+		e->selectScene(scenes[(at + step + scenes.size()) % scenes.size()].uuid);
+	} else if (id == QLatin1String("record.toggle")) {
+		// The record button's own path: free-space and folder checks included.
+		m_output->toggleRecording();
+	} else if (id == QLatin1String("audio.mic") || id == QLatin1String("audio.desktop")) {
+		const QString role = id == QLatin1String("audio.mic") ? QStringLiteral("mic") : QStringLiteral("desktop");
+		QVector<AudioChannelInfo> channels;
+		for (const AudioChannelInfo &c : e->audioChannels())
+			if (c.global && c.role == role)
+				channels.append(c);
+		if (channels.isEmpty())
+			return refuse(role == QLatin1String("mic") ? QStringLiteral("there is no microphone in the mixer.")
+								  : QStringLiteral("there is no desktop audio in the mixer."));
+		// Any unmuted: mute them all; all muted: unmute them all.
+		bool anyOn = false;
+		for (const AudioChannelInfo &c : channels)
+			anyOn = anyOn || !c.muted;
+		for (const AudioChannelInfo &c : channels)
+			e->setMuted(c.sourceUuid, anyOn);
+	} else if (id == QLatin1String("alerts.pause")) {
+		if (alerts::AlertEngine *a = alerts::AlertEngine::instance())
+			a->setPaused(!a->paused());
+	} else if (id == QLatin1String("automation.disarm")) {
+		// Disarming only: arming stays an owner action on the Automation page.
+		if (automation::AutomationEngine *a = automation::AutomationEngine::instance();
+		    a && a->mode() == automation::Mode::Armed)
+			a->disarm();
+	}
+}
+
 void MainWindow::showPage(const QString &key)
 {
 	QWidget *w = m_pages.value(key);
@@ -307,6 +395,26 @@ void MainWindow::showEvent(QShowEvent *event)
 
 void MainWindow::closeEvent(QCloseEvent *event)
 {
+	if (m_quitReady) {
+		saveWorkspace();
+		m_hotkeys->releaseAll();
+		event->accept();
+		return;
+	}
+	if (m_quitting) {
+		event->ignore(); // already ending the outputs; the window closes when they are done
+		return;
+	}
+	// A rule changed in the automation Flow and not saved: asked as when
+	// leaving it (Save, Discard, Keep editing) instead of lost on quit.
+	if (auto *automation = qobject_cast<AutomationPage *>(page(QStringLiteral("automation")));
+	    automation && automation->ruleFlow() && automation->ruleFlow()->isDirty()) {
+		showPage(QStringLiteral("automation"));
+		if (!automation->ruleFlow()->settleChanges()) {
+			event->ignore();
+			return;
+		}
+	}
 	const StreamPhase phase = m_studio->engine()->streamingStatus().phase;
 	const bool streaming = phase != StreamPhase::Idle && phase != StreamPhase::Failed;
 	const OutputPhase rp = m_studio->engine()->recordingStatus().phase;
@@ -324,8 +432,61 @@ void MainWindow::closeEvent(QCloseEvent *event)
 		event->ignore();
 		return;
 	}
+	if (streaming || recording) {
+		// End the outputs first, with the event loop running, so the stream
+		// ends cleanly and the recording file is finished; then close.
+		event->ignore();
+		setQuitting(true, streaming && recording ? QStringLiteral("Ending the stream and finishing the recording before "
+									    "Spindle Studio quits…")
+				  : streaming		 ? QStringLiteral("Ending the stream before Spindle Studio quits…")
+							 : QStringLiteral("Finishing the recording before Spindle Studio quits…"));
+		if (streaming)
+			m_studio->stopStreaming();
+		if (recording)
+			m_studio->stopRecording();
+		m_quitClock.start();
+		m_quitTimer.start();
+		quitTick();
+		return;
+	}
 	saveWorkspace();
+	m_hotkeys->releaseAll();
 	event->accept();
+}
+
+void MainWindow::setQuitting(bool on, const QString &notice)
+{
+	m_quitting = on;
+	m_hotkeys->setHeld(on);
+	// Nothing can be started while the outputs are ending.
+	m_sidebar->setEnabled(!on);
+	m_stack->setEnabled(!on);
+	m_output->setEnabled(!on);
+	if (on)
+		notify(QStringLiteral("info"), notice);
+}
+
+void MainWindow::quitTick()
+{
+	if (!m_quitting) {
+		m_quitTimer.stop();
+		return;
+	}
+	const bool active = m_studio->engine()->outputsActive();
+	// libobs normally finishes a recording in well under a second; a stuck
+	// output is left to the engine's shutdown, which stops it by force.
+	if (active && m_quitClock.elapsed() < 20000)
+		return;
+	m_quitTimer.stop();
+	log::info("[app] outputs %s %lld ms after quit was confirmed", active ? "still running" : "finished",
+		  qint64(m_quitClock.elapsed()));
+	if (m_qaHoldQuit) {
+		setQuitting(false);
+		emit quitFinished(!active);
+		return;
+	}
+	m_quitReady = true;
+	close();
 }
 
 } // namespace spindle::ui

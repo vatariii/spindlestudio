@@ -89,6 +89,9 @@ QLabel#PageTitle { font-size: 17pt; font-weight: 600; color: @text0; }
 QLabel#PanelTitle { font-size: 9.75pt; font-weight: 600; color: @text1; }
 QLabel#SectionTitle { font-size: 12pt; font-weight: 600; color: @text0; }
 QLabel#Hint, QLabel#Muted { color: @text2; font-size: 9.75pt; }
+QLabel#Hint[tone="ok"], QLabel#Muted[tone="ok"] { color: @ok; }
+QLabel#Hint[tone="warn"], QLabel#Muted[tone="warn"] { color: @warn; }
+QLabel#Hint[tone="error"], QLabel#Muted[tone="error"] { color: @rec; }
 QLabel#Value { color: @text0; }
 QLabel#Metric { color: @text1; }
 QLabel#TileValue { font-size: 15pt; font-weight: 600; color: @text0; }
@@ -192,7 +195,7 @@ QListWidget, QTreeWidget, QTableWidget, QListView, QTreeView {
 QListWidget::item, QTreeWidget::item { padding: 6px 8px; border-radius: 6px; }
 QListWidget::item:hover, QTreeWidget::item:hover { background: @bg3; }
 QListWidget::item:selected, QTreeWidget::item:selected { background: @bg4; color: @text0; }
-QListWidget:focus, QTreeWidget:focus { border: 1px solid #4b4466; border-radius: 8px; }
+QListWidget:focus, QTreeWidget:focus, QTableWidget:focus, QListView:focus, QTreeView:focus, QTableView:focus { border: 1px solid @lilac; border-radius: 8px; }
 QListWidget#SettingsNavList { background: transparent; }
 QListWidget#SettingsNavList::item { padding: 8px 10px; margin: 1px 0; color: @text1; }
 QListWidget#SettingsNavList::item:selected { background: @bg3; color: @text0; border-left: 3px solid @lilac; }

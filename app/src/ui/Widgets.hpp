@@ -5,6 +5,7 @@
 
 #include <QFrame>
 #include <QLabel>
+#include <QScrollArea>
 #include <QString>
 
 class QPushButton;
@@ -27,6 +28,11 @@ QPushButton *button(const QString &text, const QString &variant = QString(), QWi
 
 // Re-applies the style sheet after a dynamic property change.
 void repolish(QWidget *w);
+// A checkable toggle's checked style is bold (Theme), but Qt sizes the button
+// for the regular weight, so the checked text is clipped. Keeps the button at
+// least as wide as its bold text, again after font or style changes. Call it
+// again after changing the text.
+void holdCheckedWidth(QPushButton *button);
 void setTone(QLabel *label, const QString &tone);
 
 // Modal confirmation with an explicit, specific accept label.
@@ -44,5 +50,27 @@ void applyDarkTitleBar(QWidget *window);
 
 // Display name of a libobs transition id ("fade_transition" -> "Fade").
 QString transitionLabel(const QString &id);
+
+// A column that scrolls vertically only. A plain scroll area may be squeezed
+// narrower than its content, which is then cut off at the side where no bar can
+// reach it; this one is never narrower than its content's minimum width. The
+// scroll bar and a gap before it are always counted, so the width does not
+// change when the bar comes and goes; the gap goes into the content's right
+// margin only while the bar shows. Its width hint is its minimum width: a
+// stretch factor gives it the rest.
+class ColumnScrollArea : public QScrollArea {
+public:
+	explicit ColumnScrollArea(int gap = 10, QWidget *parent = nullptr);
+	QSize minimumSizeHint() const override;
+	QSize sizeHint() const override;
+
+protected:
+	bool eventFilter(QObject *watched, QEvent *event) override;
+
+private:
+	void applyGap(bool barShown);
+	int m_gap;
+	int m_applied = 0; // the part of the content's right margin this area added
+};
 
 } // namespace spindle::ui

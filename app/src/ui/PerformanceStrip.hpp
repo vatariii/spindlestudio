@@ -2,6 +2,8 @@
 #pragma once
 
 #include <QFrame>
+#include <QHash>
+#include <QStringList>
 
 #include "app/OverloadAnalyzer.hpp"
 
@@ -28,6 +30,10 @@ public:
 	PerformanceStrip(Studio *studio, HealthMonitor *monitor, QWidget *parent = nullptr);
 	void refresh();
 	const OverloadAnalyzer &overload() const;
+	// QA: the render readout as shown ("Render 1.23 ms").
+	QString renderText() const;
+	// QA: the readouts a narrow window leaves out (their text).
+	QStringList hiddenMetrics() const { return m_hidden; }
 
 private:
 	Studio *m_studio;
@@ -43,9 +49,11 @@ private:
 	QLabel *m_canvas;
 	quint32 m_lastLagged = 0;
 	quint32 m_lastSkipped = 0;
+	QHash<const QLabel *, int> m_widest; // each readout keeps its widest text's width
+	QStringList m_hidden;
 	void refreshProcess();
 	void showOverload();
-	void fitCanvasLabel();
+	void fitMetrics();
 
 protected:
 	void resizeEvent(QResizeEvent *event) override;
