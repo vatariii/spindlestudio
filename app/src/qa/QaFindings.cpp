@@ -713,16 +713,31 @@ void runPlainText(Finding &f)
 		 QStringLiteral("plain tooltip text was changed"));
 	// Qt's tooltip label must still read the escaped text as rich text, or it
 	// shows "&lt;img" instead of "<img" (review of UIA-1).
+	// The label is looked up by its text, not by whether it is visible yet: with
+	// Qt's tooltip fade effect on, the label can be shown a moment later (log 458).
 	QToolTip::showText(QPoint(0, 0), tip);
 	int tipFormat = -1;
-	for (QWidget *top : QApplication::topLevelWidgets())
-		if (auto *l = qobject_cast<QLabel *>(top); l && l->inherits("QTipLabel") && l->isVisible())
+	QJsonArray labels;
+	for (QWidget *top : QApplication::topLevelWidgets()) {
+		auto *l = qobject_cast<QLabel *>(top);
+		if (!l || !l->inherits("QTipLabel"))
+			continue;
+		const bool ours = l->text() == tip;
+		labels.append(QJsonObject{{QStringLiteral("format"), int(l->textFormat())},
+					  {QStringLiteral("visible"), l->isVisible()},
+					  {QStringLiteral("ourText"), ours}});
+		if (ours)
 			tipFormat = int(l->textFormat());
+	}
+	const bool shownNow = QToolTip::isVisible();
 	QToolTip::hideText();
 	QJsonObject d = f.data;
 	d[QStringLiteral("tipLabelFormat")] = tipFormat;
+	d[QStringLiteral("tipLabels")] = labels;
+	d[QStringLiteral("tipVisibleAtOnce")] = shownNow;
+	d[QStringLiteral("fadeTooltipEffect")] = QApplication::isEffectEnabled(Qt::UI_FadeTooltip);
 	f.data = d;
-	f.expect(tipFormat >= 0, QStringLiteral("no tooltip label was shown"));
+	f.expect(tipFormat >= 0, QStringLiteral("no tooltip label holds the tooltip text"));
 	f.expect(tipFormat >= 0 && tipFormat != int(Qt::PlainText),
 		 QStringLiteral("the tooltip label is plain text, so escaped tooltips show their escaping"));
 }
