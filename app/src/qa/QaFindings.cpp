@@ -713,8 +713,9 @@ void runPlainText(Finding &f)
 		 QStringLiteral("plain tooltip text was changed"));
 	// Qt's tooltip label must still read the escaped text as rich text, or it
 	// shows "&lt;img" instead of "<img" (review of UIA-1).
-	// The label is looked up by its text, not by whether it is visible yet: with
-	// Qt's tooltip fade effect on, the label can be shown a moment later (log 458).
+	// The label is looked up by its text, not by whether it is visible: right
+	// after showText() it is not visible yet, even with the fade effect off
+	// (logs 458 and 471).
 	QToolTip::showText(QPoint(0, 0), tip);
 	int tipFormat = -1;
 	QJsonArray labels;
