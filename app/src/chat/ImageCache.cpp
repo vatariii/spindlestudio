@@ -106,6 +106,15 @@ void ImageCache::clear()
 	m_failedAt.clear();
 }
 
+void ImageCache::qaHoldFetches(bool on)
+{
+	m_qaHold = on;
+	if (!on) {
+		m_queue.clear();
+		m_queued.clear();
+	}
+}
+
 QImage ImageCache::decode(const QByteArray &input, int heightPx, QString *why)
 {
 	auto refuse = [why](const char *reason) {
@@ -150,7 +159,7 @@ void ImageCache::insertLocal(const QString &url, const QImage &image, int height
 
 void ImageCache::pump()
 {
-	while (m_enabled && int(m_running.size()) < kMaxRunning && !m_queue.empty()) {
+	while (m_enabled && !m_qaHold && int(m_running.size()) < kMaxRunning && !m_queue.empty()) {
 		const Job job = m_queue.front();
 		m_queue.pop_front();
 		QNetworkRequest req{QUrl(job.url)};

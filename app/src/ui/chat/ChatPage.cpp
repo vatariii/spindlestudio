@@ -75,6 +75,16 @@ ChatPage::ChatPage(chat::ChatService *service, bool compact, QWidget *parent)
 		titleRow->addWidget(m_stateChip);
 		titleRow->addStretch(1);
 
+		// "Show in Chat" from Activity: one viewer's messages until cleared.
+		m_viewerChip = button(QString(), QStringLiteral("ghost"), this);
+		m_viewerChip->setObjectName(QStringLiteral("ChatViewerFilter"));
+		// A removable filter: "Only <viewer>" with a close mark after the name.
+		m_viewerChip->setIcon(icon(QStringLiteral("close"), theme::lilac));
+		m_viewerChip->setLayoutDirection(Qt::RightToLeft);
+		m_viewerChip->hide();
+		connect(m_viewerChip, &QPushButton::clicked, this, [this]() { showViewer(QString(), QString()); });
+		titleRow->addWidget(m_viewerChip);
+
 		m_search = new QLineEdit(this);
 		m_search->setPlaceholderText(QStringLiteral("Search chat"));
 		m_search->setAccessibleName(QStringLiteral("Search chat"));
@@ -141,8 +151,9 @@ ChatPage::ChatPage(chat::ChatService *service, bool compact, QWidget *parent)
 		col = new QVBoxLayout;
 		col->setSpacing(10);
 		body->addLayout(col, 1);
+		// Full height beside the chat list; the panel fits its preview into it.
 		if (overlay::LiquidGlassOverlay *lg = overlay::LiquidGlassOverlay::instance())
-			body->addWidget(new OverlayPanel(lg, this), 0, Qt::AlignTop);
+			body->addWidget(new OverlayPanel(lg, this));
 		lay->addLayout(body, 1);
 	}
 
@@ -228,6 +239,19 @@ ChatPage::ChatPage(chat::ChatService *service, bool compact, QWidget *parent)
 		refreshComposer();
 	});
 	connect(m_view, &ChatView::contextMenuForLine, this, &ChatPage::showLineMenu);
+	m_view->setQuickActionPolicy([this](const chat::ChatLine &line) { return quickActionsFor(line); });
+	connect(m_view, &ChatView::quickAction, this, [this](const chat::ChatLine &line, const QString &action) {
+		// Checked again here: the view only decides what to show. The copy
+		// outlives the confirmation dialog even if the model drops the line.
+		const chat::ChatLine l = line;
+		const ChatQuickActions a = quickActionsFor(l);
+		if (action == QLatin1String("reply") && a.reply && a.replyEnabled)
+			setReply(l.messageId, l.name);
+		else if (action == QLatin1String("delete") && a.moderate && a.deleteEnabled)
+			moderate(l, QStringLiteral("delete"), 0);
+		else if (action == QLatin1String("timeout") && a.moderate && a.timeoutEnabled)
+			moderate(l, QStringLiteral("timeout"), ChatView::kQuickTimeoutSeconds);
+	});
 
 	twitch::TwitchBroker *broker = service->broker();
 	if (broker) {
@@ -454,11 +478,58 @@ void ChatPage::setReply(const QString &messageId, const QString &userName)
 		m_input->setFocus();
 }
 
+void ChatPage::showViewer(const QString &login, const QString &displayName)
+{
+	m_filter->setViewer(login);
+	if (!m_viewerChip)
+		return;
+	const QString name = displayName.trimmed().isEmpty() ? login : displayName.trimmed();
+	m_viewerChip->setVisible(!login.trimmed().isEmpty());
+	m_viewerChip->setText(QStringLiteral("Only %1").arg(name));
+	m_viewerChip->setToolTip(QStringLiteral("Showing only messages from %1 (@%2). Click to show everyone again.")
+					 .arg(name, login.trimmed().toLower()));
+	m_viewerChip->setAccessibleName(QStringLiteral("Showing only %1. Show everyone").arg(name));
+}
+
+QString ChatPage::viewerFilter() const
+{
+	return m_filter->viewer();
+}
+
+ChatQuickActions ChatPage::quickActionsFor(const chat::ChatLine &line) const
+{
+	ChatQuickActions a;
+	if (line.type != chat::ChatLine::Type::Message)
+		return a;
+	twitch::TwitchBroker *broker = m_service->broker();
+	QString why;
+	const bool canMod = broker && broker->canModerate(&why);
+	const bool self = broker && line.userId == broker->identity().id;
+	a.reply = m_input && m_input->isEnabled();
+	a.replyEnabled = a.reply && !line.test && !line.deleted && !line.messageId.isEmpty();
+	a.moderate = canMod;
+	const bool target = canMod && !line.test && !self && line.role != twitch::ChatRole::Broadcaster;
+	a.timeoutEnabled = target;
+	a.deleteEnabled = target && !line.deleted;
+	if (line.test)
+		a.why = QStringLiteral("Test message: reply and moderation are not available");
+	else if (self)
+		a.why = QStringLiteral("This is your own message");
+	else if (line.role == twitch::ChatRole::Broadcaster)
+		a.why = QStringLiteral("The broadcaster cannot be moderated");
+	else if (line.deleted)
+		a.why = QStringLiteral("This message has been deleted");
+	else if (!canMod)
+		a.why = why;
+	return a;
+}
+
 void ChatPage::showLineMenu(const chat::ChatLine &line, const QPoint &globalPos)
 {
 	QMenu menu(this);
 	const bool message = line.type == chat::ChatLine::Type::Message;
 	twitch::TwitchBroker *broker = m_service->broker();
+	const ChatQuickActions quick = quickActionsFor(line);
 
 	if (line.test) {
 		QAction *note = menu.addAction(QStringLiteral("Test message: reply and moderation are not available"));
@@ -477,18 +548,21 @@ void ChatPage::showLineMenu(const chat::ChatLine &line, const QPoint &globalPos)
 				cb->setText(login);
 		});
 		QAction *reply = menu.addAction(QStringLiteral("Reply"));
-		reply->setEnabled(!line.test && !line.deleted && !line.messageId.isEmpty() && m_input->isEnabled());
+		reply->setShortcut(QKeySequence(Qt::Key_R));
+		reply->setEnabled(quick.replyEnabled);
 		connect(reply, &QAction::triggered, this,
 			[this, id = line.messageId, name = line.name]() { setReply(id, name); });
 
 		QString why;
 		const bool canMod = broker && broker->canModerate(&why);
-		const bool self = broker && line.userId == broker->identity().id;
-		const bool allowed = canMod && !line.test && !self && line.role != twitch::ChatRole::Broadcaster;
 		menu.addSeparator();
 		auto modAction = [&](const QString &text, const QString &action, int seconds) {
 			QAction *a = menu.addAction(text);
-			a->setEnabled(allowed && !(action == QLatin1String("delete") && line.deleted));
+			a->setEnabled(action == QLatin1String("delete") ? quick.deleteEnabled : quick.timeoutEnabled);
+			if (action == QLatin1String("delete"))
+				a->setShortcut(QKeySequence(Qt::Key_Delete));
+			else if (action == QLatin1String("timeout") && seconds == ChatView::kQuickTimeoutSeconds)
+				a->setShortcut(QKeySequence(Qt::Key_T));
 			if (!canMod)
 				a->setToolTip(why);
 			connect(a, &QAction::triggered, this,

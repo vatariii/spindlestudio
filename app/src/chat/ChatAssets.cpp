@@ -155,6 +155,16 @@ void ChatAssets::addTestBadge(const QString &setId, const QString &version, cons
 	emit assetsChanged();
 }
 
+void ChatAssets::addTestAvatar(const QString &userId, const QString &url)
+{
+	if (!safeToken(userId, 40) || !ImageCache::isAllowedUrl(QUrl(url)))
+		return;
+	m_avatarWanted.remove(userId);
+	m_avatarMissing.remove(userId);
+	m_avatars.insert(userId, new QString(url), 1);
+	emit avatarReady(userId, url);
+}
+
 void ChatAssets::onSignedIn()
 {
 	if (!m_broker || m_broker->state() != twitch::ConnectionState::Connected)

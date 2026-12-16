@@ -67,6 +67,9 @@ public:
 	// Test-only: adds a 7TV-style emote without any network request.
 	void addTestEmote(const ThirdPartyEmote &emote);
 	void addTestBadge(const QString &setId, const QString &version, const BadgeInfo &info);
+	// Test-only: a profile picture that arrives now, as a finished lookup
+	// announces it (avatarReady). Only Twitch's own image host is accepted.
+	void addTestAvatar(const QString &userId, const QString &url);
 
 signals:
 	void assetsChanged();

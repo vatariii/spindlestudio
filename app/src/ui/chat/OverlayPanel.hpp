@@ -46,6 +46,7 @@ public:
 protected:
 	void showEvent(QShowEvent *event) override;
 	void hideEvent(QHideEvent *event) override;
+	void resizeEvent(QResizeEvent *event) override;
 
 private:
 	void refresh();
@@ -67,7 +68,9 @@ private:
 	QWidget *m_ready;
 	QFrame *m_previewHost;
 	QVBoxLayout *m_previewLayout;
+	QVBoxLayout *m_layout;
 	QLabel *m_previewNote;
+	bool m_previewFits = true; // false: no room for a useful preview (fitPreviewHost)
 	QToolButton *m_test;
 	QToolButton *m_add;
 	QPushButton *m_look;

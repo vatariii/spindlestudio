@@ -53,6 +53,11 @@ public:
 	void setLoadingEnabled(bool on);
 	bool loadingEnabled() const { return m_enabled; }
 	void clear();
+	// QA: while held, wanted pictures wait in the queue and no request starts,
+	// so a line can wait for a picture that insertLocal() then delivers. When
+	// the hold ends, whatever still waits is dropped, never fetched.
+	void qaHoldFetches(bool on);
+	int queuedCount() const { return int(m_queue.size()); }
 
 	int cachedCount() const { return m_cache.count(); }
 	int inFlight() const { return int(m_running.size()); }
@@ -77,6 +82,7 @@ private:
 	QHash<QNetworkReply *, Job> m_running;
 	QHash<QString, qint64> m_failedAt; // ms since epoch
 	bool m_enabled = true;
+	bool m_qaHold = false;
 	quint64 m_fetched = 0;
 	quint64 m_refused = 0;
 };

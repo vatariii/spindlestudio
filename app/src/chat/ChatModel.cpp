@@ -21,6 +21,30 @@ QString plainText(const QVector<twitch::ChatFragment> &fragments, const QString 
 	return out;
 }
 
+namespace {
+// Twitch logins are letters, digits and underscores.
+bool loginChar(QChar c)
+{
+	return c.isLetterOrNumber() || c == QLatin1Char('_');
+}
+} // namespace
+
+bool mentionsLogin(const QString &text, const QString &login)
+{
+	if (login.isEmpty())
+		return false;
+	const QString needle = QLatin1Char('@') + login;
+	for (qsizetype at = text.indexOf(needle, 0, Qt::CaseInsensitive); at >= 0;
+	     at = text.indexOf(needle, at + 1, Qt::CaseInsensitive)) {
+		const qsizetype end = at + needle.size();
+		const bool startOk = at == 0 || !loginChar(text.at(at - 1));
+		const bool endOk = end >= text.size() || !loginChar(text.at(end));
+		if (startOk && endOk)
+			return true;
+	}
+	return false;
+}
+
 QString readableNameColor(const QString &color, const QString &seed)
 {
 	QColor c(color);
@@ -148,8 +172,8 @@ void ChatModel::apply(const BusEvent &event)
 			if (f.kind == twitch::ChatFragment::Kind::Mention && !m_ownerLogin.isEmpty() &&
 			    f.text.mid(1).compare(m_ownerLogin, Qt::CaseInsensitive) == 0)
 				l.mentionsOwner = true;
-		if (!l.mentionsOwner && !m_ownerLogin.isEmpty() &&
-		    l.text.contains(QLatin1Char('@') + m_ownerLogin, Qt::CaseInsensitive))
+		// "@vat" must not match "@vatari": the login has to end there.
+		if (!l.mentionsOwner && mentionsLogin(l.text, m_ownerLogin))
 			l.mentionsOwner = true;
 		append(std::move(l));
 		break;
@@ -183,7 +207,9 @@ void ChatModel::apply(const BusEvent &event)
 		const QString who = e.targetName.isEmpty() ? e.targetLogin : e.targetName;
 		ChatLine l;
 		l.type = ChatLine::Type::System;
-		l.text = QStringLiteral("Messages from %1 were removed by a moderator (timeout or ban).").arg(who);
+		l.text = who.isEmpty()
+				 ? QStringLiteral("A viewer's messages were removed by a moderator (timeout or ban).")
+				 : QStringLiteral("Messages from %1 were removed by a moderator (timeout or ban).").arg(who);
 		l.at = QDateTime::currentDateTime();
 		l.test = event.isTest();
 		append(std::move(l));
@@ -256,14 +282,25 @@ void ChatModel::trim()
 
 void ChatModel::markDeleted(const std::function<bool(const ChatLine &)> &match)
 {
+	// One dataChanged per run of adjacent rows: clearing a full chat is a
+	// single notification, not one per line.
+	int runStart = -1;
+	auto flush = [this, &runStart](int end) {
+		if (runStart >= 0)
+			emit dataChanged(index(runStart), index(end));
+		runStart = -1;
+	};
 	for (int i = 0; i < m_lines.size(); ++i) {
 		ChatLine &l = m_lines[i];
 		if (l.type == ChatLine::Type::Message && !l.deleted && match(l)) {
 			l.deleted = true;
-			const QModelIndex idx = index(i);
-			emit dataChanged(idx, idx);
+			if (runStart < 0)
+				runStart = i;
+		} else if (runStart >= 0 && !(l.type != ChatLine::Type::Message || l.deleted)) {
+			flush(i - 1);
 		}
 	}
+	flush(int(m_lines.size()) - 1);
 	for (ChatLine &l : m_pending)
 		if (l.type == ChatLine::Type::Message && match(l))
 			l.deleted = true;
@@ -289,6 +326,16 @@ void ChatFilter::setSearch(const QString &text)
 		return;
 	beginFilterChange();
 	m_search = t;
+	endFilterChange(QSortFilterProxyModel::Direction::Rows);
+}
+
+void ChatFilter::setViewer(const QString &login)
+{
+	const QString l = login.trimmed().toLower().left(64);
+	if (l == m_viewer)
+		return;
+	beginFilterChange();
+	m_viewer = l;
 	endFilterChange(QSortFilterProxyModel::Direction::Rows);
 }
 
@@ -324,6 +371,8 @@ bool ChatFilter::filterAcceptsRow(int row, const QModelIndex &parent) const
 			return false;
 		break;
 	}
+	if (!m_viewer.isEmpty() && l->login.compare(m_viewer, Qt::CaseInsensitive) != 0)
+		return false;
 	if (m_search.isEmpty())
 		return true;
 	return l->text.contains(m_search, Qt::CaseInsensitive) || l->name.contains(m_search, Qt::CaseInsensitive) ||

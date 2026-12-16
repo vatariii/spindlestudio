@@ -4,7 +4,9 @@
 // search and quick filters, pause / jump to latest, a deliberate composer
 // (send as yourself or as the bot account; the first message of a session
 // asks first) and confirmed moderation (delete, time out, ban). Test lines
-// are marked TEST and cannot be moderated or replied to.
+// are marked TEST and cannot be moderated or replied to. Quick actions beside
+// a message (and R, T, Delete on the keyboard) go through the same checks and
+// the same confirmations as the message menu.
 #pragma once
 
 #include <QPointer>
@@ -26,6 +28,7 @@ struct ChatLine;
 namespace spindle::ui {
 
 class ChatView;
+struct ChatQuickActions;
 
 class ChatPage final : public QWidget {
 	Q_OBJECT
@@ -37,6 +40,11 @@ public:
 	ChatView *view() const { return m_view; }
 	// QA: the same path as the test menu.
 	void addTestMessage(const QString &kind);
+	// What the current account may do with a line (quick actions and menu).
+	ChatQuickActions quickActionsFor(const chat::ChatLine &line) const;
+	// Shows only this viewer's messages, with a chip that clears it ("" clears).
+	void showViewer(const QString &login, const QString &displayName);
+	QString viewerFilter() const;
 
 signals:
 	void openConnectionsRequested();
@@ -59,6 +67,7 @@ private:
 	ChatView *m_view;
 	QLabel *m_stateChip = nullptr;
 	QLineEdit *m_search = nullptr;
+	QPushButton *m_viewerChip = nullptr;
 	QComboBox *m_mode = nullptr;
 	QWidget *m_empty;
 	QLabel *m_emptyText;

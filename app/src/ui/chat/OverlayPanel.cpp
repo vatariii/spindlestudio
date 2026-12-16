@@ -21,10 +21,13 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QResizeEvent>
 #include <QSpinBox>
 #include <QStandardPaths>
 #include <QToolButton>
 #include <QVBoxLayout>
+
+#include <algorithm>
 
 namespace spindle::ui {
 
@@ -73,14 +76,21 @@ OverlayPanel::OverlayPanel(LiquidGlassOverlay *overlay, QWidget *parent) : QFram
 	setFixedWidth(392);
 	setAccessibleName(QStringLiteral("On-stream chat overlay"));
 	auto *lay = new QVBoxLayout(this);
+	m_layout = lay;
 	lay->setContentsMargins(18, 16, 18, 16);
 	lay->setSpacing(10);
 
 	auto *titleRow = new QHBoxLayout;
+	titleRow->setSpacing(8);
 	titleRow->addWidget(label(QStringLiteral("On-stream chat"), "SectionTitle", this));
 	titleRow->addStretch(1);
 	m_chip = chip(QString(), QString(), this);
 	titleRow->addWidget(m_chip);
+	// In the header, so the preview's own row keeps room for its two menus.
+	m_look = button(QStringLiteral("Look…"), QStringLiteral("ghost"), this);
+	m_look->setAccessibleName(QStringLiteral("Overlay look and behaviour"));
+	connect(m_look, &QPushButton::clicked, this, &OverlayPanel::openLook);
+	titleRow->addWidget(m_look);
 	lay->addLayout(titleRow);
 	m_subtitle = label(QString(), "Hint", this);
 	m_subtitle->setTextFormat(Qt::PlainText);
@@ -116,7 +126,7 @@ OverlayPanel::OverlayPanel(LiquidGlassOverlay *overlay, QWidget *parent) : QFram
 		v->setSpacing(8);
 		m_previewHost = new QFrame(m_ready);
 		m_previewHost->setObjectName(QStringLiteral("PreviewFrame"));
-		m_previewHost->setFixedHeight(204); // refined by fitPreviewHost()
+		m_previewHost->setFixedHeight(204); // fitted to the card by fitPreviewHost()
 		m_previewLayout = new QVBoxLayout(m_previewHost);
 		m_previewLayout->setContentsMargins(1, 1, 1, 1);
 		v->addWidget(m_previewHost);
@@ -176,10 +186,6 @@ OverlayPanel::OverlayPanel(LiquidGlassOverlay *overlay, QWidget *parent) : QFram
 		m_add->setMenu(addMenu);
 		row->addWidget(m_add);
 		row->addStretch(1);
-		m_look = button(QStringLiteral("Look…"), QStringLiteral("ghost"), m_ready);
-		m_look->setAccessibleName(QStringLiteral("Overlay look and behaviour"));
-		connect(m_look, &QPushButton::clicked, this, &OverlayPanel::openLook);
-		row->addWidget(m_look);
 		v->addLayout(row);
 
 		m_scenes = label(QString(), "Hint", m_ready);
@@ -195,9 +201,10 @@ OverlayPanel::OverlayPanel(LiquidGlassOverlay *overlay, QWidget *parent) : QFram
 			chooseFolder();
 			return;
 		}
-		QString error;
-		if (!m_overlay->updateCopy(&error))
-			showError(this, QStringLiteral("Overlay not updated"), error);
+		m_overlay->updateCopy(this, [this](bool ok, const QString &error) {
+			if (!ok)
+				showError(this, QStringLiteral("Overlay not updated"), error);
+		});
 	});
 	lay->addWidget(m_update);
 
@@ -233,12 +240,39 @@ OverlayPanel::~OverlayPanel()
 
 void OverlayPanel::fitPreviewHost()
 {
-	// The preview keeps the message area's shape; the panel's width decides
-	// its scale (about half size for the default 620 x 820 area).
+	// The preview keeps the message area's shape (the page is drawn to fit,
+	// letterboxed). At most the panel's width decides its height (about half
+	// size for the default 620 x 820 area); in a short window it takes only
+	// the height the card has left, because the preview is a native surface:
+	// squeezed by its layout it would draw over the controls below it.
 	const QSize size = m_previewSize.isValid() ? m_previewSize : QSize(732, 924);
 	const int inner = width() - 36 - 2;
-	const int h = qBound(160, int(double(inner) * size.height() / qMax(1, size.width())) + 2, 520);
-	m_previewHost->setFixedHeight(h);
+	const int byWidth = qBound(160, int(double(inner) * size.height() / qMax(1, size.width())) + 2, 520);
+	const int current = m_previewHost->isVisible() ? m_previewHost->height() : 0;
+	const int total = m_layout->hasHeightForWidth() ? m_layout->totalHeightForWidth(width())
+							: m_layout->totalSizeHint().height();
+	const int others = total - current;
+	const int room = height() - others - (m_previewHost->isVisible() ? 0 : 8);
+	constexpr int kMinUseful = 96;
+	const bool fits = room >= kMinUseful;
+	const int h = fits ? std::min(byWidth, room) : byWidth;
+	if (m_previewHost->height() != h || m_previewHost->minimumHeight() != h)
+		m_previewHost->setFixedHeight(h);
+	if (fits != m_previewFits) {
+		m_previewFits = fits;
+		m_previewHost->setVisible(fits);
+		if (m_preview)
+			m_previewNote->setText(fits ? QStringLiteral("Private preview of the message area. Not part of "
+								     "your stream or recording.")
+						    : QStringLiteral("Make the window taller to see the private preview."));
+	}
+}
+
+void OverlayPanel::resizeEvent(QResizeEvent *event)
+{
+	QFrame::resizeEvent(event);
+	if (m_ready->isVisible())
+		fitPreviewHost();
 }
 
 QWidget *OverlayPanel::previewWidget() const
@@ -280,7 +314,9 @@ void OverlayPanel::startPreview()
 	m_previewLayout->addWidget(m_preview->widget());
 	m_preview->widget()->show();
 	m_overlay->attachPreview(m_preview.get());
-	m_previewNote->setText(QStringLiteral("Private preview of the message area. Not part of your stream or recording."));
+	m_previewNote->setText(m_previewFits ? QStringLiteral("Private preview of the message area. Not part of your "
+							      "stream or recording.")
+					     : QStringLiteral("Make the window taller to see the private preview."));
 }
 
 void OverlayPanel::stopPreview()
@@ -295,11 +331,17 @@ void OverlayPanel::refresh()
 {
 	using State = LiquidGlassOverlay::State;
 	const State st = m_overlay->state();
+	const bool copying = m_overlay->copying();
 	m_chip->setText(m_overlay->stateText());
-	setTone(m_chip, st == State::Ready           ? QStringLiteral("ok")
+	setTone(m_chip, copying                      ? QStringLiteral("planned")
+			: st == State::Ready         ? QStringLiteral("ok")
 			: st == State::SourceChanged ? QStringLiteral("accent")
 			: st == State::SourceMissing ? QStringLiteral("warn")
 						     : QStringLiteral("planned"));
+	// One copy at a time: the folder is read and copied in the background.
+	m_setupSuggested->setEnabled(!copying);
+	m_setupChoose->setEnabled(!copying);
+	m_updateAction->setEnabled(!copying);
 	if (st == State::NotSetUp) {
 		m_subtitle->setText(QStringLiteral("Liquid Glass Messages"));
 	} else {
@@ -312,6 +354,7 @@ void OverlayPanel::refresh()
 
 	m_setup->setVisible(st == State::NotSetUp);
 	m_ready->setVisible(st != State::NotSetUp);
+	m_look->setVisible(st != State::NotSetUp);
 	if (st == State::NotSetUp) {
 		stopPreview();
 		m_suggested = m_overlay->suggestedFolders().value(0);
@@ -344,7 +387,8 @@ void OverlayPanel::refresh()
 			if (!i.visibleScenes.contains(s))
 				hidden << s;
 	}
-	if (inst.isEmpty())
+	// An overlay source can exist in no scene at all (its scene items removed).
+	if (visible.isEmpty() && hidden.isEmpty())
 		m_scenes->setText(QStringLiteral("Not in a scene yet."));
 	else if (!visible.isEmpty())
 		m_scenes->setText(QStringLiteral("Shown in %1.").arg(joinNames(visible)) +
@@ -352,7 +396,8 @@ void OverlayPanel::refresh()
 						    : QStringLiteral(" Hidden in %1.").arg(joinNames(hidden))));
 	else
 		m_scenes->setText(QStringLiteral("In %1, hidden.").arg(joinNames(hidden)));
-	m_add->setText(inst.isEmpty() ? QStringLiteral("Add to scene") : QStringLiteral("Add to another scene"));
+	m_add->setText(visible.isEmpty() && hidden.isEmpty() ? QStringLiteral("Add to scene")
+							     : QStringLiteral("Add to another scene"));
 
 	m_update->setVisible(st == State::SourceChanged || st == State::SourceMissing);
 	if (st == State::SourceChanged) {
@@ -388,6 +433,9 @@ void OverlayPanel::refresh()
 	} else {
 		m_legacy->hide();
 	}
+	// The texts and banners above change the room left for the preview.
+	if (m_ready->isVisible())
+		fitPreviewHost();
 }
 
 void OverlayPanel::chooseFolder()
@@ -407,14 +455,12 @@ void OverlayPanel::setUpFrom(const QString &folder)
 {
 	if (folder.isEmpty())
 		return;
-	const overlay::LgSourceCheck check = LiquidGlassOverlay::checkFolder(folder);
-	if (!check.ok) {
-		showError(this, QStringLiteral("This folder cannot be used"), check.problem);
-		return;
-	}
-	QString error;
-	if (!m_overlay->setUp(folder, &error))
-		showError(this, QStringLiteral("Overlay not set up"), error);
+	// Checked and copied on a worker thread; a folder that cannot be used is
+	// reported here with the reason.
+	m_overlay->setUp(folder, this, [this](bool ok, const QString &error) {
+		if (!ok)
+			showError(this, QStringLiteral("This folder cannot be used"), error);
+	});
 }
 
 void OverlayPanel::addToScene(const QString &sceneUuid)
@@ -559,11 +605,15 @@ OverlayLookDialog::OverlayLookDialog(LiquidGlassOverlay *overlay, QWidget *paren
 	buttons->addWidget(reset);
 	auto *update = button(QStringLiteral("Update copy"), QStringLiteral("ghost"), this);
 	update->setToolTip(QStringLiteral("Copies your overlay folder again."));
-	connect(update, &QPushButton::clicked, this, [this]() {
-		QString error;
-		if (!m_overlay->updateCopy(&error))
-			showError(this, QStringLiteral("Overlay not updated"), error);
-		load();
+	connect(update, &QPushButton::clicked, this, [this, update]() {
+		update->setEnabled(false);
+		m_overlay->updateCopy(this, [this, update](bool ok, const QString &error) {
+			update->setEnabled(true);
+			if (!ok)
+				showError(this, QStringLiteral("Overlay not updated"), error);
+			load();
+		});
+		load(); // shows "Copying…"
 	});
 	buttons->addWidget(update);
 	buttons->addStretch(1);

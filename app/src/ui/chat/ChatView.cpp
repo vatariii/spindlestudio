@@ -3,16 +3,25 @@
 
 #include "chat/ChatAssets.hpp"
 #include "chat/ImageCache.hpp"
+#include "ui/Icons.hpp"
 #include "ui/Theme.hpp"
 #include "ui/Widgets.hpp"
 
 #include <QContextMenuEvent>
+#include <QElapsedTimer>
+#include <QFocusEvent>
 #include <QFontMetrics>
+#include <QFrame>
+#include <QHBoxLayout>
+#include <QHideEvent>
 #include <QKeyEvent>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPushButton>
 #include <QScrollBar>
+#include <QShowEvent>
+#include <QToolButton>
 
 #include <algorithm>
 #include <iterator>
@@ -30,6 +39,12 @@ constexpr int kEmoteH = 24;
 constexpr int kBadgeH = 18;
 constexpr int kLineGap = 2;
 constexpr int kMaxCached = 12000;
+// Widths remembered per font; a font's table starts again beyond this.
+constexpr int kMaxWidths = 8192;
+// One pass of laying changed lines out again (a chat clear changes every line).
+constexpr qint64 kRefreshBudgetNs = 6'000'000;
+// A pointer that rests this long without moving stops holding new lines.
+constexpr int kPointerIdleMs = 8000;
 
 QColor withAlpha(QColor c, int a)
 {
@@ -57,13 +72,40 @@ void ChatDelegate::setPrefs(const ChatViewPrefs &prefs)
 	m_bold.setWeight(QFont::DemiBold);
 	m_small = m_font;
 	m_small.setPixelSize(std::max(10, m_font.pixelSize() - 2));
-	m_cache.clear();
+	clearCache();
+}
+
+ChatDelegate::FontMetricsCache &ChatDelegate::metricsFor(const QFont &font) const
+{
+	for (FontMetricsCache &m : m_widths)
+		if (m.font == font)
+			return m;
+	if (m_widths.size() >= 12)
+		m_widths.clear();
+	FontMetricsCache m;
+	m.font = font;
+	m.height = QFontMetrics(font).height();
+	m_widths.push_back(std::move(m));
+	return m_widths.back();
+}
+
+int ChatDelegate::advance(const QFont &font, const QString &text) const
+{
+	FontMetricsCache &m = metricsFor(font);
+	const auto it = m.widths.constFind(text);
+	if (it != m.widths.constEnd())
+		return *it;
+	if (m.widths.size() >= kMaxWidths)
+		m.widths.clear();
+	const int w = QFontMetrics(font).horizontalAdvance(text);
+	m.widths.insert(text, w);
+	return w;
 }
 
 void ChatDelegate::addWords(Layout &out, const QString &text, const QFont &font, const QColor &color,
 			    bool strike) const
 {
-	const QFontMetrics fm(font);
+	const int height = fontHeight(font);
 	// Words keep their trailing space so wrapping happens between words.
 	int start = 0;
 	const int n = text.size();
@@ -79,8 +121,8 @@ void ChatDelegate::addWords(Layout &out, const QString &text, const QFont &font,
 		p.font = font;
 		p.color = color;
 		p.strike = strike;
-		p.w = fm.horizontalAdvance(p.text);
-		p.h = fm.height();
+		p.w = advance(font, p.text);
+		p.h = height;
 		out.pieces.push_back(p);
 		start = end;
 	}
@@ -96,9 +138,8 @@ void ChatDelegate::buildPieces(const ChatLine &line, Layout &out) const
 		p.font.setWeight(QFont::DemiBold);
 		p.color = fg;
 		p.fill = bg;
-		const QFontMetrics fm(p.font);
-		p.w = fm.horizontalAdvance(text) + 10;
-		p.h = fm.height() + 2;
+		p.w = advance(p.font, text) + 10;
+		p.h = fontHeight(p.font) + 2;
 		out.pieces.push_back(p);
 		Piece gap;
 		gap.kind = Piece::Kind::Text;
@@ -176,6 +217,8 @@ void ChatDelegate::buildPieces(const ChatLine &line, Layout &out) const
 		} else {
 			p.w = kEmoteH;
 			p.h = kEmoteH;
+			if (!out.awaiting.contains(url))
+				out.awaiting.append(url);
 		}
 		out.pieces.push_back(p);
 	};
@@ -236,6 +279,35 @@ void ChatDelegate::forgetBefore(quint64 seq) const
 		it = it.key() < seq ? m_cache.erase(it) : std::next(it);
 }
 
+void ChatDelegate::refresh(const ChatLine &line, int width) const
+{
+	m_cache.remove(line.seq);
+	layoutFor(line, width);
+}
+
+bool ChatDelegate::staleFor(const Layout &l, const QSet<QString> &urls) const
+{
+	chat::ImageCache *images = m_assets ? m_assets->images() : nullptr;
+	for (const QString &u : l.awaiting)
+		if (urls.contains(u) || (images && images->isFailed(u)))
+			return true;
+	return false;
+}
+
+bool ChatDelegate::awaitsAny(const QSet<QString> &urls) const
+{
+	for (const Layout &l : m_cache)
+		if (!l.awaiting.isEmpty() && staleFor(l, urls))
+			return true;
+	return false;
+}
+
+void ChatDelegate::forgetAwaiting(const QSet<QString> &urls) const
+{
+	for (auto it = m_cache.begin(); it != m_cache.end();)
+		it = !it->awaiting.isEmpty() && staleFor(*it, urls) ? m_cache.erase(it) : std::next(it);
+}
+
 const ChatDelegate::Layout &ChatDelegate::layoutFor(const ChatLine &line, int width) const
 {
 	auto it = m_cache.find(line.seq);
@@ -262,7 +334,8 @@ const ChatDelegate::Layout &ChatDelegate::layoutFor(const ChatLine &line, int wi
 	int x = 0;
 	int y = kPadY + l.replyHeight;
 	int lineStart = 0; // index into placed
-	int lineH = QFontMetrics(m_font).height();
+	const int baseH = fontHeight(m_font);
+	int lineH = baseH;
 	auto finishLine = [&]() {
 		for (int i = lineStart; i < placed.size(); ++i) {
 			Piece &p = placed[i];
@@ -271,7 +344,7 @@ const ChatDelegate::Layout &ChatDelegate::layoutFor(const ChatLine &line, int wi
 		y += lineH + kLineGap;
 		x = 0;
 		lineStart = placed.size();
-		lineH = QFontMetrics(m_font).height();
+		lineH = baseH;
 	};
 	for (Piece p : l.pieces) {
 		if (p.kind == Piece::Kind::Text && p.w > avail) {
@@ -308,7 +381,7 @@ const ChatDelegate::Layout &ChatDelegate::layoutFor(const ChatLine &line, int wi
 			int end = p.text.size();
 			while (end > 0 && p.text.at(end - 1) == QLatin1Char(' '))
 				--end;
-			fitW = QFontMetrics(p.font).horizontalAdvance(p.text.left(end));
+			fitW = advance(p.font, p.text.left(end));
 		}
 		if (x > 0 && x + fitW > avail)
 			finishLine();
@@ -348,6 +421,8 @@ void ChatDelegate::paint(QPainter *p, const QStyleOptionViewItem &option, const 
 	// Background: selection, mention highlight, notice band.
 	if (option.state & QStyle::State_Selected)
 		p->fillRect(r, theme::bg3);
+	else if (m_activeSeq != 0 && line->seq == m_activeSeq)
+		p->fillRect(r, theme::bg2);
 	else if (line->mentionsOwner)
 		p->fillRect(r, withAlpha(theme::lilac, 28));
 	else if (line->type == ChatLine::Type::Notice)
@@ -423,7 +498,24 @@ ChatView::ChatView(chat::ChatModel *model, chat::ChatFilter *filter, chat::ChatA
 	// scroll range grow after "jump to latest" has already scrolled.
 	setLayoutMode(QListView::SinglePass);
 	setAccessibleName(QStringLiteral("Chat messages"));
+	setAccessibleDescription(QStringLiteral("Arrow keys move between messages. R replies, T times the chatter out for "
+						"10 minutes, Delete removes the message and the Menu key lists every "
+						"action. Moderation always asks first."));
 	verticalScrollBar()->setSingleStep(24);
+	viewport()->setMouseTracking(true);
+	buildQuickBar();
+	m_pointerIdle.setSingleShot(true);
+	m_pointerIdle.setInterval(kPointerIdleMs);
+	connect(&m_pointerIdle, &QTimer::timeout, this, [this]() {
+		if (!m_quickByPointer)
+			return;
+		if (m_quick->underMouse()) {
+			m_pointerIdle.start();
+			return;
+		}
+		hideQuickActions();
+	});
+	connect(verticalScrollBar(), &QAbstractSlider::valueChanged, this, [this]() { placeQuickBar(); });
 
 	m_newButton = new QPushButton(this);
 	m_newButton->setObjectName(QStringLiteral("ChatNewMessages"));
@@ -432,19 +524,30 @@ ChatView::ChatView(chat::ChatModel *model, chat::ChatFilter *filter, chat::ChatA
 	m_newButton->hide();
 	connect(m_newButton, &QPushButton::clicked, this, &ChatView::jumpToLatest);
 
+	// Lines whose height may have changed (a delete, an emote picture that
+	// arrived) are laid out again and the rows placed again, coalesced; until
+	// then they keep their old layout, so painting matches the row geometry.
+	// Every other line keeps its cached layout: laying out a full history
+	// again held the UI for about 0.1 ms a line (S4-22).
 	m_relayoutTimer.setSingleShot(true);
 	m_relayoutTimer.setInterval(120);
 	connect(&m_relayoutTimer, &QTimer::timeout, this, [this]() {
-		m_delegate->clearCache();
-		const bool atEnd = m_follow;
-		scheduleDelayedItemsLayout();
-		if (atEnd)
-			QTimer::singleShot(0, this, &ChatView::scrollToEnd);
+		m_delegate->forgetAwaiting(m_arrivedImages);
+		m_arrivedImages.clear();
+		refreshChanged();
 	});
+	m_refreshTimer.setSingleShot(true);
+	m_refreshTimer.setInterval(0);
+	connect(&m_refreshTimer, &QTimer::timeout, this, &ChatView::refreshChanged);
 	if (assets) {
-		connect(assets->images(), &chat::ImageCache::imageReady, this, [this]() {
-			if (!m_relayoutTimer.isActive())
-				m_relayoutTimer.start();
+		connect(assets->images(), &chat::ImageCache::imageReady, this, [this](const QString &url) {
+			if (m_delegate->awaitsAny({url})) {
+				m_arrivedImages.insert(url);
+				if (!m_relayoutTimer.isActive())
+					m_relayoutTimer.start();
+			} else {
+				viewport()->update(); // a badge, or an emote laid out at its size already
+			}
 		});
 		connect(assets, &chat::ChatAssets::assetsChanged, this, [this]() { relayout(); });
 	}
@@ -464,8 +567,11 @@ ChatView::ChatView(chat::ChatModel *model, chat::ChatFilter *filter, chat::ChatA
 			QTimer::singleShot(0, this, &ChatView::scrollToEnd);
 	});
 	connect(m_model, &chat::ChatModel::pendingChanged, this, [this](int n) {
-		m_newButton->setText(n > 0 ? QStringLiteral("%1 new message%2 ↓").arg(n).arg(n == 1 ? "" : "s")
-					   : QStringLiteral("Chat paused · Jump to latest ↓"));
+		if (m_hoverHold && m_follow)
+			m_newButton->setText(QStringLiteral("%1 new message%2 · held while you point ↓").arg(n).arg(n == 1 ? "" : "s"));
+		else
+			m_newButton->setText(n > 0 ? QStringLiteral("%1 new message%2 ↓").arg(n).arg(n == 1 ? "" : "s")
+						   : QStringLiteral("Chat paused · Jump to latest ↓"));
 		m_newButton->adjustSize();
 		placeNewButton();
 	});
@@ -477,8 +583,12 @@ ChatView::ChatView(chat::ChatModel *model, chat::ChatFilter *filter, chat::ChatA
 		else
 			m_delegate->clearCache();
 	});
-	connect(m_model, &QAbstractItemModel::dataChanged, this, [this]() {
-		// A deleted line changes its text (and height). Coalesced.
+	connect(m_model, &QAbstractItemModel::dataChanged, this, [this](const QModelIndex &first, const QModelIndex &last) {
+		// A deleted line changes its text (and height): only those lines are
+		// laid out again.
+		for (int row = std::max(0, first.row()); row <= last.row(); ++row)
+			if (const chat::ChatLine *line = m_model->lineAt(row))
+				m_changedLines.insert(line->seq);
 		if (!m_relayoutTimer.isActive())
 			m_relayoutTimer.start();
 	});
@@ -495,6 +605,31 @@ void ChatView::setPrefs(const ChatViewPrefs &prefs)
 {
 	m_delegate->setPrefs(prefs);
 	relayout();
+}
+
+void ChatView::refreshChanged()
+{
+	// Newest first: what the list shows at the bottom is current soonest. Lines
+	// not reached yet keep their old layout, so rows and painting agree.
+	QElapsedTimer clock;
+	clock.start();
+	const int width = viewport()->width();
+	for (int row = m_model->rowCount() - 1; row >= 0 && !m_changedLines.isEmpty(); --row) {
+		const chat::ChatLine *line = m_model->lineAt(row);
+		if (!line || !m_changedLines.remove(line->seq))
+			continue;
+		m_delegate->refresh(*line, width);
+		if (clock.nsecsElapsed() > kRefreshBudgetNs && !m_changedLines.isEmpty()) {
+			scheduleDelayedItemsLayout();
+			m_refreshTimer.start();
+			return;
+		}
+	}
+	m_changedLines.clear(); // any left were trimmed from the history meanwhile
+	const bool atEnd = m_follow;
+	scheduleDelayedItemsLayout();
+	if (atEnd)
+		QTimer::singleShot(0, this, &ChatView::scrollToEnd);
 }
 
 void ChatView::relayout()
@@ -515,6 +650,7 @@ void ChatView::scrollToEnd()
 void ChatView::jumpToLatest()
 {
 	m_follow = true;
+	m_hoverHold = false;
 	m_model->setPaused(false);
 	m_newButton->hide();
 	QTimer::singleShot(0, this, [this]() { scrollToBottom(); });
@@ -528,6 +664,8 @@ void ChatView::userScrolled()
 		jumpToLatest();
 	} else if (!atEnd && m_follow) {
 		m_follow = false;
+		// Scrolling away takes over a pointer hold: the list stays paused.
+		m_hoverHold = false;
 		m_model->setPaused(true);
 		m_newButton->setText(QStringLiteral("Chat paused · Jump to latest ↓"));
 		m_newButton->adjustSize();
@@ -538,7 +676,7 @@ void ChatView::userScrolled()
 
 void ChatView::placeNewButton()
 {
-	if (m_follow) {
+	if (m_follow && !(m_hoverHold && m_model->pendingCount() > 0)) {
 		m_newButton->hide();
 		return;
 	}
@@ -576,6 +714,31 @@ void ChatView::keyPressEvent(QKeyEvent *event)
 		jumpToLatest();
 		return;
 	}
+	const Qt::KeyboardModifiers mods = event->modifiers() & ~Qt::KeypadModifier;
+	const int key = event->key();
+	if (mods == Qt::NoModifier && (key == Qt::Key_R || key == Qt::Key_T || key == Qt::Key_Delete)) {
+		// Quick actions for the current message. An action the line does not
+		// allow does nothing, but the bar shows why.
+		const QModelIndex current = currentIndex();
+		const chat::ChatLine *line = lineAtIndex(current);
+		if (line && line->type == ChatLine::Type::Message) {
+			showQuickActions(current, false);
+			const ChatQuickActions a = actionsFor(*line);
+			QString action;
+			if (key == Qt::Key_R && a.reply && a.replyEnabled)
+				action = QStringLiteral("reply");
+			else if (key == Qt::Key_T && a.moderate && a.timeoutEnabled)
+				action = QStringLiteral("timeout");
+			else if (key == Qt::Key_Delete && a.moderate && a.deleteEnabled)
+				action = QStringLiteral("delete");
+			if (!action.isEmpty()) {
+				const ChatLine copy = *line;
+				emit quickAction(copy, action);
+			}
+		}
+		event->accept();
+		return;
+	}
 	if (event->key() == Qt::Key_Menu || (event->key() == Qt::Key_F10 && event->modifiers() & Qt::ShiftModifier)) {
 		if (const chat::ChatLine *line = lineAtIndex(currentIndex()))
 			emit contextMenuForLine(*line, viewport()->mapToGlobal(visualRect(currentIndex()).bottomLeft()));
@@ -584,6 +747,294 @@ void ChatView::keyPressEvent(QKeyEvent *event)
 	QListView::keyPressEvent(event);
 	if (event->key() == Qt::Key_Up || event->key() == Qt::Key_PageUp || event->key() == Qt::Key_Home)
 		QTimer::singleShot(0, this, &ChatView::userScrolled);
+}
+
+// --- quick actions -------------------------------------------------------------
+
+void ChatView::buildQuickBar()
+{
+	m_quick = new QFrame(viewport());
+	m_quick->setObjectName(QStringLiteral("ChatQuickActions"));
+	m_quick->setAccessibleName(QStringLiteral("Message actions"));
+	m_quick->setStyleSheet(QStringLiteral("QFrame#ChatQuickActions { background: %1; border: 1px solid %2; "
+					      "border-radius: 7px; }"
+					      "QFrame#ChatQuickActions QToolButton { background: transparent; border: none; "
+					      "border-radius: 5px; padding: 0; }"
+					      "QFrame#ChatQuickActions QToolButton:hover { background: %3; }"
+					      "QFrame#ChatQuickActions QToolButton:pressed { background: %2; }")
+				       .arg(theme::bg3.name(), theme::bg4.name(), theme::line.name()));
+	auto *lay = new QHBoxLayout(m_quick);
+	lay->setContentsMargins(3, 3, 3, 3);
+	lay->setSpacing(2);
+	auto make = [&](const QString &iconName, const QString &objectName) {
+		auto *b = new QToolButton(m_quick);
+		b->setObjectName(objectName);
+		b->setIcon(icon(iconName, theme::text0));
+		b->setIconSize(QSize(16, 16));
+		b->setFixedSize(30, 26);
+		b->setFocusPolicy(Qt::NoFocus);
+		b->setCursor(Qt::PointingHandCursor);
+		lay->addWidget(b);
+		return b;
+	};
+	m_qReply = make(QStringLiteral("reply"), QStringLiteral("ChatQuickReply"));
+	m_qDelete = make(QStringLiteral("trash"), QStringLiteral("ChatQuickDelete"));
+	m_qTimeout = make(QStringLiteral("timeout"), QStringLiteral("ChatQuickTimeout"));
+	m_qMore = make(QStringLiteral("more"), QStringLiteral("ChatQuickMore"));
+	m_qMore->setToolTip(QStringLiteral("More actions (Menu key)"));
+	connect(m_qReply, &QToolButton::clicked, this, [this]() { triggerQuick(QStringLiteral("reply")); });
+	connect(m_qDelete, &QToolButton::clicked, this, [this]() { triggerQuick(QStringLiteral("delete")); });
+	connect(m_qTimeout, &QToolButton::clicked, this, [this]() { triggerQuick(QStringLiteral("timeout")); });
+	connect(m_qMore, &QToolButton::clicked, this, [this]() {
+		const chat::ChatLine *line = quickActionLine();
+		if (!line)
+			return;
+		const ChatLine copy = *line;
+		emit contextMenuForLine(copy, m_qMore->mapToGlobal(QPoint(0, m_qMore->height())));
+	});
+	m_quick->hide();
+}
+
+void ChatView::setQuickActionPolicy(ChatQuickPolicy policy)
+{
+	m_policy = std::move(policy);
+	if (const chat::ChatLine *line = quickActionLine()) {
+		refreshQuickButtons(*line);
+		placeQuickBar();
+	}
+}
+
+ChatQuickActions ChatView::actionsFor(const chat::ChatLine &line) const
+{
+	if (!m_policy || line.type != ChatLine::Type::Message)
+		return {};
+	return m_policy(line);
+}
+
+QToolButton *ChatView::quickButton(const QString &action) const
+{
+	if (action == QLatin1String("reply"))
+		return m_qReply;
+	if (action == QLatin1String("delete"))
+		return m_qDelete;
+	if (action == QLatin1String("timeout"))
+		return m_qTimeout;
+	if (action == QLatin1String("more"))
+		return m_qMore;
+	return nullptr;
+}
+
+const chat::ChatLine *ChatView::quickActionLine() const
+{
+	return m_quickIndex.isValid() ? lineAtIndex(m_quickIndex) : nullptr;
+}
+
+void ChatView::refreshQuickButtons(const chat::ChatLine &line)
+{
+	const ChatQuickActions a = actionsFor(line);
+	auto set = [&](QToolButton *b, bool shown, bool enabled, const QString &tip, const QString &name) {
+		b->setVisible(shown);
+		b->setEnabled(enabled);
+		b->setToolTip(enabled || a.why.isEmpty() ? tip : a.why);
+		b->setAccessibleName(name);
+		b->setAccessibleDescription(enabled ? QString() : a.why);
+	};
+	set(m_qReply, a.reply, a.replyEnabled, QStringLiteral("Reply (R)"), QStringLiteral("Reply to %1").arg(line.name));
+	set(m_qDelete, a.moderate, a.deleteEnabled, QStringLiteral("Delete message… (Delete)"),
+	    QStringLiteral("Delete the message from %1").arg(line.name));
+	set(m_qTimeout, a.moderate, a.timeoutEnabled, QStringLiteral("Time out for 10 minutes… (T)"),
+	    QStringLiteral("Time out %1 for 10 minutes").arg(line.name));
+	m_qMore->setAccessibleName(QStringLiteral("More actions for the message from %1").arg(line.name));
+	m_quick->adjustSize();
+}
+
+void ChatView::showQuickActions(const QModelIndex &proxyIndex, bool byPointer)
+{
+	const chat::ChatLine *line = lineAtIndex(proxyIndex);
+	if (!line || line->type != ChatLine::Type::Message) {
+		hideQuickActions();
+		return;
+	}
+	m_quickIndex = proxyIndex;
+	m_quickByPointer = byPointer;
+	refreshQuickButtons(*line);
+	if (m_delegate->activeSeqValue() != line->seq) {
+		m_delegate->setActiveSeq(line->seq);
+		viewport()->update();
+	}
+	placeQuickBar();
+	if (byPointer) {
+		m_pointerIdle.start();
+		setHoverHold(m_quick->isVisible());
+	} else {
+		m_pointerIdle.stop();
+		releaseHoverHold();
+	}
+}
+
+void ChatView::hideQuickActions()
+{
+	m_quickIndex = QPersistentModelIndex();
+	m_quickByPointer = false;
+	m_pointerIdle.stop();
+	if (m_quick)
+		m_quick->hide();
+	if (m_delegate->activeSeqValue() != 0) {
+		m_delegate->setActiveSeq(0);
+		viewport()->update();
+	}
+	releaseHoverHold();
+}
+
+void ChatView::placeQuickBar()
+{
+	if (!m_quick)
+		return;
+	if (!m_quickIndex.isValid()) {
+		if (m_quick->isVisible() || m_hoverHold || m_delegate->activeSeqValue() != 0)
+			hideQuickActions();
+		return;
+	}
+	const QRect r = visualRect(m_quickIndex);
+	const QRect vp = viewport()->rect();
+	const QRect shown = r & vp;
+	const QSize s = m_quick->sizeHint();
+	// A row that has scrolled (nearly) out of sight keeps its actions, hidden,
+	// until it is back.
+	if (!r.isValid() || shown.height() < std::min(r.height(), 16) || vp.width() < s.width() + 24) {
+		m_quick->hide();
+		return;
+	}
+	const int x = std::max(0, r.right() - s.width() - 10);
+	int y = r.top() + (r.height() >= s.height() + 4 ? 2 : (r.height() - s.height()) / 2);
+	y = std::clamp(y, 0, std::max(0, vp.height() - s.height()));
+	m_quick->setGeometry(x, y, s.width(), s.height());
+	m_quick->show();
+	m_quick->raise();
+}
+
+void ChatView::triggerQuick(const QString &action)
+{
+	const chat::ChatLine *line = quickActionLine();
+	if (!line)
+		return;
+	const ChatQuickActions a = actionsFor(*line);
+	const bool allowed = (action == QLatin1String("reply") && a.reply && a.replyEnabled) ||
+			     (action == QLatin1String("delete") && a.moderate && a.deleteEnabled) ||
+			     (action == QLatin1String("timeout") && a.moderate && a.timeoutEnabled);
+	if (!allowed)
+		return;
+	const ChatLine copy = *line;
+	emit quickAction(copy, action);
+}
+
+void ChatView::setHoverHold(bool hold)
+{
+	if (!hold) {
+		releaseHoverHold();
+		return;
+	}
+	// Only a following list holds; a list scrolled up is paused already.
+	if (m_hoverHold || !m_follow || m_model->isPaused())
+		return;
+	m_hoverHold = true;
+	m_model->setPaused(true);
+}
+
+void ChatView::releaseHoverHold()
+{
+	if (!m_hoverHold)
+		return;
+	m_hoverHold = false;
+	if (m_follow) {
+		m_model->setPaused(false);
+		placeNewButton();
+		QTimer::singleShot(0, this, &ChatView::scrollToEnd);
+	}
+}
+
+void ChatView::mouseMoveEvent(QMouseEvent *event)
+{
+	QListView::mouseMoveEvent(event);
+	if (event->buttons() != Qt::NoButton)
+		return;
+	const QModelIndex idx = indexAt(event->position().toPoint());
+	if (!idx.isValid()) {
+		if (m_quickByPointer)
+			hideQuickActions();
+		return;
+	}
+	if (!m_quickByPointer || idx != QModelIndex(m_quickIndex)) {
+		showQuickActions(idx, true);
+		return;
+	}
+	m_pointerIdle.start();
+	setHoverHold(m_quick->isVisible());
+}
+
+bool ChatView::viewportEvent(QEvent *event)
+{
+	if (event->type() == QEvent::Leave && m_quickByPointer) {
+		// The pointer left the list (moving onto the action bar is not leaving).
+		if (hasFocus() && currentIndex().isValid())
+			showQuickActions(currentIndex(), false);
+		else
+			hideQuickActions();
+	}
+	return QListView::viewportEvent(event);
+}
+
+void ChatView::focusInEvent(QFocusEvent *event)
+{
+	QListView::focusInEvent(event);
+	if (!m_quickByPointer && currentIndex().isValid())
+		showQuickActions(currentIndex(), false);
+}
+
+void ChatView::focusOutEvent(QFocusEvent *event)
+{
+	QListView::focusOutEvent(event);
+	// The context menu takes focus for a moment; the actions stay for it.
+	if (!m_quickByPointer && event->reason() != Qt::PopupFocusReason)
+		hideQuickActions();
+}
+
+void ChatView::currentChanged(const QModelIndex &current, const QModelIndex &previous)
+{
+	QListView::currentChanged(current, previous);
+	if (!hasFocus())
+		return;
+	const bool pointer = m_quickByPointer && current == QModelIndex(m_quickIndex);
+	showQuickActions(current, pointer);
+}
+
+void ChatView::updateGeometries()
+{
+	QListView::updateGeometries();
+	placeQuickBar();
+}
+
+void ChatView::showEvent(QShowEvent *event)
+{
+	QListView::showEvent(event);
+	if (m_follow)
+		QTimer::singleShot(0, this, &ChatView::scrollToEnd);
+}
+
+void ChatView::hideEvent(QHideEvent *event)
+{
+	QListView::hideEvent(event);
+	hideQuickActions();
+	// S4-08: the chat model is shared by the Chat page and the Broadcast dock.
+	// A view that is put away while scrolled up must not keep the model
+	// paused, or the other view stops receiving lines with no sign of it.
+	// Coming back shows the latest lines. (A minimised window hides every
+	// view at once, so that case keeps its place.)
+	if (!event->spontaneous() && !m_follow) {
+		m_follow = true;
+		m_model->setPaused(false);
+		m_newButton->hide();
+	}
 }
 
 } // namespace spindle::ui

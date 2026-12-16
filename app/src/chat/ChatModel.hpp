@@ -116,7 +116,10 @@ public:
 	Mode mode() const { return m_mode; }
 	void setSearch(const QString &text);
 	QString search() const { return m_search; }
-	bool isActive() const { return m_mode != Mode::All || !m_search.isEmpty(); }
+	// Only lines from one viewer (their login, any case); "" for everyone.
+	void setViewer(const QString &login);
+	QString viewer() const { return m_viewer; }
+	bool isActive() const { return m_mode != Mode::All || !m_search.isEmpty() || !m_viewer.isEmpty(); }
 
 protected:
 	bool filterAcceptsRow(int row, const QModelIndex &parent) const override;
@@ -124,12 +127,15 @@ protected:
 private:
 	Mode m_mode = Mode::All;
 	QString m_search;
+	QString m_viewer;
 };
 
 // Plain text of a message from its fragments (or the given fallback).
 QString plainText(const QVector<twitch::ChatFragment> &fragments, const QString &fallback);
 // A readable colour for a name on the dark chat background.
 QString readableNameColor(const QString &color, const QString &seed);
+// True when text holds "@login" as a whole word ("@vat" does not match "@vatari").
+bool mentionsLogin(const QString &text, const QString &login);
 
 } // namespace spindle::chat
 
