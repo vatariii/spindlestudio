@@ -20,11 +20,15 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QMap>
+#include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
 
+#include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdlib>
 
 namespace spindle::overlay {
 
@@ -40,6 +44,20 @@ constexpr qint64 kAvatarWaitMs = 1500;
 // the queue drains at once, so it never holds more than a burst's worth.
 constexpr size_t kMaxQueue = 300;
 constexpr int kMaxTextCodePoints = 500;
+// Delivery to the pages. obs-browser's javascript_event is one way and a page
+// that is still loading drops events, so every event is numbered (gen, seq)
+// and a snapshot of what should be on screen follows anything that can
+// (re)load a page: at these delays, and on a slow heartbeat for reloads
+// Studio cannot see. The bridge applies each event once.
+constexpr size_t kShownMax = 64;              // messages kept per stream of pages
+constexpr qint64 kMinReplayMs = 1500;         // a message about to fade is not shown again
+constexpr qsizetype kMaxSyncBytes = 192 * 1024; // obs-browser events are limited to 256 KiB
+constexpr int kSyncDelaysMs[] = {150, 500, 1000, 1600, 2400, 4000, 8000};
+constexpr int kSyncHeartbeatMs = 20000;
+// The owner's folder is looked at (sizes and times) at most this often and
+// hashed again when they change, or at least this often.
+constexpr qint64 kSourceCheckMs = 5000;
+constexpr qint64 kSourceRehashMs = 5 * 60 * 1000;
 constexpr const char *kStore = "chat-overlay";
 constexpr const char *kTypeId = "browser_source";
 
@@ -86,7 +104,12 @@ struct Collected {
 
 QString transformIndex(const QString &html, QString *error);
 
-Collected collect(const QString &folder)
+bool cancelled(const std::atomic_bool *cancel)
+{
+	return cancel && cancel->load();
+}
+
+Collected collect(const QString &folder, const std::atomic_bool *cancel = nullptr)
 {
 	Collected c;
 	QDir dir(folder);
@@ -95,6 +118,10 @@ Collected collect(const QString &folder)
 		return c;
 	}
 	for (const CopyRule &rule : kFiles) {
+		if (cancelled(cancel)) {
+			c.check.problem = QStringLiteral("Stopped.");
+			return c;
+		}
 		const QString name = QString::fromLatin1(rule.name);
 		const QFileInfo fi(dir.filePath(name));
 		if (!fi.isFile()) {
@@ -132,6 +159,10 @@ Collected collect(const QString &folder)
 	if (fonts.exists()) {
 		int count = 0;
 		for (const QFileInfo &fi : fonts.entryInfoList(QDir::Files, QDir::Name)) {
+			if (cancelled(cancel)) {
+				c.check.problem = QStringLiteral("Stopped.");
+				return c;
+			}
 			if (!isFontFile(fi.fileName()) || fi.size() > kMaxFontBytes)
 				continue;
 			if (++count > kMaxFonts)
@@ -153,46 +184,201 @@ Collected collect(const QString &folder)
 	return c;
 }
 
+// Index just past the '>' that ends the tag starting at `from` (its '<'),
+// with quoted attribute values respected; -1 when the tag never ends.
+qsizetype tagEnd(const QString &s, qsizetype from)
+{
+	QChar quote;
+	bool afterEquals = false;
+	for (qsizetype i = from + 1; i < s.size(); ++i) {
+		const QChar c = s.at(i);
+		if (!quote.isNull()) {
+			if (c == quote)
+				quote = QChar();
+			continue;
+		}
+		if (c == QLatin1Char('>'))
+			return i + 1;
+		if (c == QLatin1Char('=')) {
+			afterEquals = true;
+		} else if (afterEquals && (c == QLatin1Char('"') || c == QLatin1Char('\''))) {
+			quote = c;
+			afterEquals = false;
+		} else if (!c.isSpace()) {
+			afterEquals = false;
+		}
+	}
+	return -1;
+}
+
+// Lower-case name of the tag in `tag` ("<name ..." or "</name ...").
+QString tagName(const QString &tag)
+{
+	qsizetype i = tag.startsWith(QLatin1String("</")) ? 2 : 1;
+	const qsizetype start = i;
+	while (i < tag.size() && !tag.at(i).isSpace() && tag.at(i) != QLatin1Char('/') && tag.at(i) != QLatin1Char('>'))
+		++i;
+	return tag.mid(start, i - start).toLower();
+}
+
+// Attributes of a start tag, names in lower case. As in HTML, the first of a
+// repeated name wins.
+QHash<QString, QString> tagAttributes(const QString &tag)
+{
+	static const QRegularExpression attrRe(
+		QStringLiteral("([^\\s\"'>/=]+)(?:\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'=<>`]+)))?"));
+	QHash<QString, QString> out;
+	qsizetype i = 1;
+	while (i < tag.size() && !tag.at(i).isSpace() && tag.at(i) != QLatin1Char('/') && tag.at(i) != QLatin1Char('>'))
+		++i;
+	const QString attrs = tag.mid(i, tag.endsWith(QLatin1Char('>')) ? tag.size() - i - 1 : -1);
+	auto it = attrRe.globalMatch(attrs);
+	while (it.hasNext()) {
+		const QRegularExpressionMatch m = it.next();
+		const QString name = m.captured(1).toLower();
+		if (out.contains(name))
+			continue;
+		QString value;
+		for (int g = 2; g <= 4; ++g)
+			if (m.capturedStart(g) >= 0) {
+				value = m.captured(g);
+				break;
+			}
+		out.insert(name, value);
+	}
+	return out;
+}
+
 // index.html -> index-studio.html: keep the markup and the overlay's own
 // scripts, leave out twitch-auth.js, add the policy, the generated look,
 // the guard and the bridge. Anything unexpected is refused, not guessed.
+//
+// The page is read the way a browser tokenizes it, so a tag inside a
+// comment, or inside the text of <script>, <style>, <title> and the like, is
+// neither refused nor taken for a real one. Comments are left out of the
+// copy. The policy goes right after the real <head>, before any script.
 QString transformIndex(const QString &html, QString *error)
 {
-	static const QRegularExpression scriptRe(QStringLiteral("<script\\b([^>]*)>([\\s\\S]*?)</script\\s*>"),
-						 QRegularExpression::CaseInsensitiveOption);
-	static const QRegularExpression srcRe(QStringLiteral("\\bsrc\\s*=\\s*([\"'])([^\"']*)\\1"),
-					      QRegularExpression::CaseInsensitiveOption);
-	static const QRegularExpression headRe(QStringLiteral("<head\\b[^>]*>"), QRegularExpression::CaseInsensitiveOption);
-	static const QRegularExpression baseRe(QStringLiteral("<base\\b"), QRegularExpression::CaseInsensitiveOption);
-	if (baseRe.match(html).hasMatch()) {
-		*error = QStringLiteral("The overlay page sets a <base> address, which the copy does not support.");
-		return {};
-	}
+	// Elements whose content is text, not markup, up to their end tag.
+	static const QStringList kRawText{QStringLiteral("script"),   QStringLiteral("style"),
+					  QStringLiteral("textarea"), QStringLiteral("title"),
+					  QStringLiteral("xmp"),      QStringLiteral("iframe"),
+					  QStringLiteral("noembed"),  QStringLiteral("noframes"),
+					  QStringLiteral("noscript")};
+	auto fail = [error](const QString &why) {
+		*error = why;
+		return QString();
+	};
 	QString out;
-	qsizetype last = 0;
+	out.reserve(html.size() + 1024);
+	qsizetype headEnd = -1, firstScript = -1;
 	bool sawConfig = false, sawScript = false;
-	auto it = scriptRe.globalMatch(html);
-	while (it.hasNext()) {
-		const auto m = it.next();
-		out += html.mid(last, m.capturedStart() - last);
-		last = m.capturedEnd();
-		const auto sm = srcRe.match(m.captured(1));
-		if (!sm.hasMatch()) {
-			if (m.captured(2).trimmed().isEmpty())
-				continue;
-			*error = QStringLiteral("The overlay page has an inline script, which the copy cannot run.");
-			return {};
+	const qsizetype n = html.size();
+	qsizetype i = 0;
+	while (i < n) {
+		const qsizetype lt = html.indexOf(QLatin1Char('<'), i);
+		if (lt < 0) {
+			out += QStringView(html).mid(i);
+			break;
 		}
-		const QString src = sm.captured(2).trimmed();
+		out += QStringView(html).mid(i, lt - i);
+		const QStringView rest = QStringView(html).mid(lt);
+		if (rest.startsWith(u"<!--")) {
+			qsizetype end = -1;
+			if (rest.mid(4).startsWith(u">")) {
+				end = lt + 5; // "<!-->"
+			} else if (rest.mid(4).startsWith(u"->")) {
+				end = lt + 6; // "<!--->"
+			} else {
+				const qsizetype a = html.indexOf(QStringLiteral("-->"), lt + 4);
+				const qsizetype b = html.indexOf(QStringLiteral("--!>"), lt + 4);
+				if (a >= 0 && (b < 0 || a < b))
+					end = a + 3;
+				else if (b >= 0)
+					end = b + 4;
+			}
+			if (end < 0)
+				return fail(QStringLiteral("The overlay page has a comment that is never closed."));
+			i = end;
+			continue;
+		}
+		const bool endTag = rest.startsWith(u"</");
+		if (rest.startsWith(u"<!") || rest.startsWith(u"<?") ||
+		    (endTag && (rest.size() < 3 || !rest.at(2).isLetter()))) {
+			// A doctype is kept; any other "<!", "<?" or "</" not followed by
+			// a letter is a bogus comment up to the next '>'.
+			const qsizetype gt = html.indexOf(QLatin1Char('>'), lt + 1);
+			if (gt < 0)
+				return fail(QStringLiteral("The overlay page ends inside a tag."));
+			if (rest.startsWith(u"<!doctype", Qt::CaseInsensitive))
+				out += QStringView(html).mid(lt, gt + 1 - lt);
+			i = gt + 1;
+			continue;
+		}
+		if (rest.size() < 2 || !(endTag || rest.at(1).isLetter())) {
+			out += QLatin1Char('<'); // a '<' in text
+			i = lt + 1;
+			continue;
+		}
+		const qsizetype end = tagEnd(html, lt);
+		if (end < 0)
+			return fail(QStringLiteral("The overlay page ends inside a tag."));
+		const QString tag = html.mid(lt, end - lt);
+		const QString name = tagName(tag);
+		if (endTag) {
+			out += tag;
+			i = end;
+			continue;
+		}
+		if (name == QLatin1String("base"))
+			return fail(QStringLiteral("The overlay page sets a <base> address, which the copy does not support."));
+		if (name == QLatin1String("plaintext"))
+			return fail(QStringLiteral("The overlay page uses <plaintext>, which the copy does not support."));
+		if (name == QLatin1String("meta") &&
+		    tagAttributes(tag).value(QStringLiteral("http-equiv")).trimmed().compare(QLatin1String("refresh"),
+											  Qt::CaseInsensitive) == 0)
+			return fail(QStringLiteral("The overlay page sends the browser to another address (a refresh "
+						   "tag), which the copy does not support."));
+		if (name == QLatin1String("head")) {
+			out += tag;
+			if (headEnd < 0)
+				headEnd = out.size();
+			i = end;
+			continue;
+		}
+		if (!kRawText.contains(name)) {
+			out += tag;
+			i = end;
+			continue;
+		}
+		// Raw text: up to "</name" followed by a space, '/' or '>'.
+		const QRegularExpression closeRe(QStringLiteral("</%1(?=[\\s/>])").arg(name),
+						 QRegularExpression::CaseInsensitiveOption);
+		const QRegularExpressionMatch close = closeRe.match(html, end);
+		const qsizetype closeEnd = close.hasMatch() ? tagEnd(html, close.capturedStart()) : -1;
+		if (closeEnd < 0)
+			return fail(QStringLiteral("The overlay page has a <%1> element that is never closed.").arg(name));
+		i = closeEnd;
+		if (name != QLatin1String("script")) {
+			out += QStringView(html).mid(lt, closeEnd - lt);
+			continue;
+		}
+		const QHash<QString, QString> attrs = tagAttributes(tag);
+		if (!attrs.contains(QStringLiteral("src"))) {
+			if (html.mid(end, close.capturedStart() - end).trimmed().isEmpty())
+				continue;
+			return fail(QStringLiteral("The overlay page has an inline script, which the copy cannot run."));
+		}
+		const QString src = attrs.value(QStringLiteral("src")).trimmed();
 		if (src == QLatin1String("twitch-auth.js"))
 			continue; // holds a token: never part of the copy
+		if (firstScript < 0)
+			firstScript = out.size();
 		if (src == QLatin1String("badges.js")) {
 			out += QStringLiteral("<script src=\"badges.js\"></script>");
 		} else if (src == QLatin1String("config.js")) {
-			if (sawScript) {
-				*error = QStringLiteral("The overlay page loads script.js before config.js.");
-				return {};
-			}
+			if (sawScript)
+				return fail(QStringLiteral("The overlay page loads script.js before config.js."));
 			sawConfig = true;
 			out += QStringLiteral("<script src=\"config.js\"></script>\n"
 					      "  <script src=\"studio-config.js\"></script>\n"
@@ -202,26 +388,20 @@ QString transformIndex(const QString &html, QString *error)
 			out += QStringLiteral("<script src=\"script.js\"></script>\n"
 					      "  <script src=\"studio-bridge.js\"></script>");
 		} else {
-			*error = QStringLiteral("The overlay page loads a script Studio does not copy (%1).")
-					 .arg(QFileInfo(src).fileName().left(60));
-			return {};
+			return fail(QStringLiteral("The overlay page loads a script Studio does not copy (%1).")
+					    .arg(QFileInfo(src).fileName().left(60)));
 		}
 	}
-	out += html.mid(last);
-	if (!sawConfig || !sawScript) {
-		*error = QStringLiteral("The overlay page does not load config.js and script.js.");
-		return {};
-	}
-	const auto hm = headRe.match(out);
-	if (!hm.hasMatch()) {
-		*error = QStringLiteral("The overlay page has no <head>.");
-		return {};
-	}
-	out.insert(hm.capturedEnd(),
-		   QStringLiteral("\n  <!-- Generated by Spindle Studio from your overlay's index.html. "
-				  "Edit your own overlay folder, not this copy. -->\n"
-				  "  <meta http-equiv=\"Content-Security-Policy\" content=\"%1\">")
-			   .arg(QString::fromLatin1(kCsp)));
+	if (!sawConfig || !sawScript)
+		return fail(QStringLiteral("The overlay page does not load config.js and script.js."));
+	if (headEnd < 0)
+		return fail(QStringLiteral("The overlay page has no <head>."));
+	if (firstScript >= 0 && firstScript < headEnd)
+		return fail(QStringLiteral("The overlay page loads a script before its <head>."));
+	out.insert(headEnd, QStringLiteral("\n  <!-- Generated by Spindle Studio from your overlay's index.html. "
+					   "Edit your own overlay folder, not this copy. -->\n"
+					   "  <meta http-equiv=\"Content-Security-Policy\" content=\"%1\">")
+				    .arg(QString::fromLatin1(kCsp)));
 	return out;
 }
 
@@ -239,6 +419,132 @@ QByteArray resource(const QString &path)
 {
 	QFile f(path);
 	return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+}
+
+QByteArray lookFileBytes(const QJsonObject &look)
+{
+	return "/* Generated by Spindle Studio: the look chosen in Studio. Replaced on every change. */\n"
+	       "window.SPINDLE_LGM_LOOK = " +
+	       QJsonDocument(look).toJson(QJsonDocument::Compact) + ";\n";
+}
+
+// Names, sizes and times of the files Studio copies: a cheap test of whether
+// the folder may have changed since it was last hashed.
+QString folderSignature(const QString &folder)
+{
+	QDir dir(folder);
+	if (folder.trimmed().isEmpty() || !dir.exists())
+		return {};
+	QStringList parts;
+	auto add = [&parts](const QFileInfo &fi, const QString &name) {
+		parts << (fi.isFile() ? QStringLiteral("%1|%2|%3")
+						.arg(name)
+						.arg(fi.size())
+						.arg(fi.lastModified().toMSecsSinceEpoch())
+				      : name + QStringLiteral("|-"));
+	};
+	for (const CopyRule &rule : kFiles) {
+		const QString name = QString::fromLatin1(rule.name);
+		add(QFileInfo(dir.filePath(name)), name);
+	}
+	const QDir fonts(dir.filePath(QStringLiteral("fonts")));
+	if (fonts.exists())
+		for (const QFileInfo &fi : fonts.entryInfoList(QDir::Files, QDir::Name))
+			add(fi, QStringLiteral("fonts/") + fi.fileName());
+	return parts.join(QLatin1Char('\n'));
+}
+
+// On the worker thread: reads the owner's folder once, then writes the copy
+// (the files, the generated page, the guard, the bridge and the look) into
+// copyDir and removes files of an earlier copy.
+LiquidGlassOverlay::CopyResult writeCopyFiles(const QString &folder, const QString &copyDir, const QJsonObject &look,
+					      const std::atomic_bool *cancel)
+{
+	LiquidGlassOverlay::CopyResult r;
+	r.signature = folderSignature(folder);
+	const Collected c = collect(folder, cancel);
+	r.check = c.check;
+	if (!c.check.ok) {
+		r.error = c.check.problem;
+		return r;
+	}
+	QDir dir(copyDir);
+	if (!dir.mkpath(QStringLiteral(".")) || !dir.mkpath(QStringLiteral("fonts"))) {
+		r.error = QStringLiteral("Could not create the overlay copy folder.");
+		return r;
+	}
+	QSet<QString> written;
+	for (auto it = c.files.cbegin(); it != c.files.cend(); ++it) {
+		if (cancelled(cancel)) {
+			r.error = QStringLiteral("Stopped.");
+			return r;
+		}
+		if (it.key() == QLatin1String("index.html"))
+			continue;
+		if (!writeAtomic(dir.filePath(it.key()), it.value(), &r.error))
+			return r;
+		written.insert(it.key());
+	}
+	const QString page = transformIndex(QString::fromUtf8(c.files.value(QStringLiteral("index.html"))), &r.error);
+	if (page.isEmpty())
+		return r;
+	const QByteArray guard = resource(QStringLiteral(":/res/overlay/lgm-studio-guard.js"));
+	const QByteArray bridge = resource(QStringLiteral(":/res/overlay/lgm-studio-bridge.js"));
+	if (guard.isEmpty() || bridge.isEmpty()) {
+		r.error = QStringLiteral("Studio's overlay bridge is missing from this build.");
+		return r;
+	}
+	const QByteArray readme =
+		"This folder is generated by Spindle Studio from your Liquid Glass overlay folder.\r\n"
+		"Studio replaces it when you choose Update copy. Edit your own overlay folder instead.\r\n"
+		"twitch-auth.js, dev/ and tools/ are never copied. The page cannot connect to the network;\r\n"
+		"chat comes from Studio's Twitch connection.\r\n";
+	if (!writeAtomic(dir.filePath(QStringLiteral("index-studio.html")), page.toUtf8(), &r.error) ||
+	    !writeAtomic(dir.filePath(QStringLiteral("studio-guard.js")), guard, &r.error) ||
+	    !writeAtomic(dir.filePath(QStringLiteral("studio-bridge.js")), bridge, &r.error) ||
+	    !writeAtomic(dir.filePath(QStringLiteral("README.txt")), readme, &r.error) ||
+	    !writeAtomic(dir.filePath(QStringLiteral("studio-config.js")), lookFileBytes(look), &r.error))
+		return r;
+	written << QStringLiteral("index-studio.html") << QStringLiteral("studio-guard.js")
+		<< QStringLiteral("studio-bridge.js") << QStringLiteral("README.txt") << QStringLiteral("studio-config.js");
+	// Remove files of an earlier copy that are no longer part of it.
+	for (const QFileInfo &fi : dir.entryInfoList(QDir::Files))
+		if (!written.contains(fi.fileName()))
+			QFile::remove(fi.absoluteFilePath());
+	for (const QFileInfo &fi : QDir(dir.filePath(QStringLiteral("fonts"))).entryInfoList(QDir::Files))
+		if (!written.contains(QStringLiteral("fonts/") + fi.fileName()))
+			QFile::remove(fi.absoluteFilePath());
+	r.ok = true;
+	return r;
+}
+
+qint64 nowMs()
+{
+	return QDateTime::currentMSecsSinceEpoch();
+}
+
+quint32 nextGeneration(quint32 gen)
+{
+	return gen >= 0x7FFFFFF0u ? 1u : gen + 1u;
+}
+
+bool sameAuthor(const QString &idA, const QStringList &namesA, const QString &idB, const QStringList &namesB)
+{
+	if (!idA.isEmpty() && idA == idB)
+		return true;
+	for (const QString &n : namesA)
+		if (!n.isEmpty() && namesB.contains(n))
+			return true;
+	return false;
+}
+
+QStringList lowerNames(const QString &a, const QString &b)
+{
+	QStringList out;
+	for (const QString &n : {a, b})
+		if (!n.trimmed().isEmpty() && !out.contains(n.trimmed().toLower()))
+			out << n.trimmed().toLower();
+	return out;
 }
 
 bool samePath(const QString &a, const QString &b)
@@ -318,27 +624,52 @@ LiquidGlassOverlay::LiquidGlassOverlay(Studio *studio, events::EventBus *bus, ch
 	: QObject(parent), m_studio(studio), m_bus(bus), m_chat(chat)
 {
 	g_instance = this;
+	m_cancel = std::make_shared<std::atomic_bool>(false);
+	m_io.setMaxThreadCount(1);
+	m_io.setObjectName(QStringLiteral("spindle-overlay-io"));
+	// Each stream of pages starts at its own random generation, so a page
+	// never mistakes this session's numbers for an earlier one's.
+	for (Channel &c : m_channel)
+		c.gen = QRandomGenerator::global()->bounded(1u, 0x40000000u);
 	loadPrefs();
 	m_scanTimer.setSingleShot(true);
 	m_scanTimer.setInterval(250);
 	connect(&m_scanTimer, &QTimer::timeout, this, &LiquidGlassOverlay::scan);
 	m_pumpTimer.setSingleShot(true);
 	connect(&m_pumpTimer, &QTimer::timeout, this, &LiquidGlassOverlay::pump);
+	m_syncTimer.setSingleShot(true);
+	m_syncTimer.setTimerType(Qt::PreciseTimer);
+	connect(&m_syncTimer, &QTimer::timeout, this, &LiquidGlassOverlay::onSyncTimer);
+	m_heartbeat.setInterval(kSyncHeartbeatMs);
+	connect(&m_heartbeat, &QTimer::timeout, this, [this] {
+		if (hasTargets())
+			syncPages();
+	});
+	m_heartbeat.start();
 
 	if (m_bus)
 		connect(m_bus, &events::EventBus::published, this, &LiquidGlassOverlay::onBus);
 	if (m_chat && m_chat->assets())
-		connect(m_chat->assets(), &chat::ChatAssets::avatarReady, this, [this] { pump(); });
+		connect(m_chat->assets(), &chat::ChatAssets::avatarReady, this, &LiquidGlassOverlay::onAvatarReady);
 	if (engine::BroadcastEngine *e = m_studio ? m_studio->engine() : nullptr) {
 		connect(e, &engine::BroadcastEngine::collectionLoaded, this, &LiquidGlassOverlay::scheduleScan);
 		connect(e, &engine::BroadcastEngine::scenesChanged, this, &LiquidGlassOverlay::scheduleScan);
 		connect(e, &engine::BroadcastEngine::sceneItemsChanged, this, &LiquidGlassOverlay::scheduleScan);
+		// A source set to reload or unload with its scene loads its page again
+		// when the scene changes.
+		connect(e, &engine::BroadcastEngine::currentSceneChanged, this, [this] {
+			if (!m_instances.isEmpty())
+				requestSync();
+		});
 	}
 	scheduleScan();
 }
 
 LiquidGlassOverlay::~LiquidGlassOverlay()
 {
+	// A copy or check in progress stops at its next file; results are dropped.
+	m_cancel->store(true);
+	m_io.waitForDone();
 	if (g_instance == this)
 		g_instance = nullptr;
 }
@@ -414,114 +745,144 @@ QStringList LiquidGlassOverlay::suggestedFolders() const
 	return out;
 }
 
-bool LiquidGlassOverlay::writeCopy(const QString &folder, QString *error)
-{
-	const Collected c = collect(folder);
-	if (!c.check.ok) {
-		*error = c.check.problem;
-		return false;
-	}
-	QDir dir(copyDir());
-	if (!dir.mkpath(QStringLiteral(".")) || !dir.mkpath(QStringLiteral("fonts"))) {
-		*error = QStringLiteral("Could not create the overlay copy folder.");
-		return false;
-	}
-	QSet<QString> written;
-	for (auto it = c.files.cbegin(); it != c.files.cend(); ++it) {
-		if (it.key() == QLatin1String("index.html"))
-			continue;
-		if (!writeAtomic(dir.filePath(it.key()), it.value(), error))
-			return false;
-		written.insert(it.key());
-	}
-	const QString page = transformIndex(QString::fromUtf8(c.files.value(QStringLiteral("index.html"))), error);
-	if (page.isEmpty())
-		return false;
-	const QByteArray guard = resource(QStringLiteral(":/res/overlay/lgm-studio-guard.js"));
-	const QByteArray bridge = resource(QStringLiteral(":/res/overlay/lgm-studio-bridge.js"));
-	if (guard.isEmpty() || bridge.isEmpty()) {
-		*error = QStringLiteral("Studio's overlay bridge is missing from this build.");
-		return false;
-	}
-	const QByteArray readme =
-		"This folder is generated by Spindle Studio from your Liquid Glass overlay folder.\r\n"
-		"Studio replaces it when you choose Update copy. Edit your own overlay folder instead.\r\n"
-		"twitch-auth.js, dev/ and tools/ are never copied. The page cannot connect to the network;\r\n"
-		"chat comes from Studio's Twitch connection.\r\n";
-	if (!writeAtomic(dir.filePath(QStringLiteral("index-studio.html")), page.toUtf8(), error) ||
-	    !writeAtomic(dir.filePath(QStringLiteral("studio-guard.js")), guard, error) ||
-	    !writeAtomic(dir.filePath(QStringLiteral("studio-bridge.js")), bridge, error) ||
-	    !writeAtomic(dir.filePath(QStringLiteral("README.txt")), readme, error))
-		return false;
-	written << QStringLiteral("index-studio.html") << QStringLiteral("studio-guard.js")
-		<< QStringLiteral("studio-bridge.js") << QStringLiteral("README.txt") << QStringLiteral("studio-config.js");
-	if (!writeLookFile(error))
-		return false;
-	// Remove files of an earlier copy that are no longer part of it.
-	for (const QFileInfo &fi : dir.entryInfoList(QDir::Files))
-		if (!written.contains(fi.fileName()))
-			QFile::remove(fi.absoluteFilePath());
-	for (const QFileInfo &fi : QDir(dir.filePath(QStringLiteral("fonts"))).entryInfoList(QDir::Files))
-		if (!written.contains(QStringLiteral("fonts/") + fi.fileName()))
-			QFile::remove(fi.absoluteFilePath());
-
-	m_installedHash = c.check.hash;
-	m_installedVersion = c.check.version;
-	m_installedAt = QDateTime::currentDateTimeUtc();
-	return true;
-}
-
 bool LiquidGlassOverlay::writeLookFile(QString *error) const
 {
-	const QByteArray js = "/* Generated by Spindle Studio: the look chosen in Studio. Replaced on every change. */\n"
-			      "window.SPINDLE_LGM_LOOK = " +
-			      QJsonDocument(m_look).toJson(QJsonDocument::Compact) + ";\n";
-	return writeAtomic(QDir(copyDir()).filePath(QStringLiteral("studio-config.js")), js, error);
+	return writeAtomic(QDir(copyDir()).filePath(QStringLiteral("studio-config.js")), lookFileBytes(m_look), error);
 }
 
-bool LiquidGlassOverlay::setUp(const QString &folder, QString *error)
+void LiquidGlassOverlay::setUp(const QString &folder, QObject *context, Done done)
 {
+	const QPointer<QObject> guard(context);
+	auto finish = [guard, done](bool ok, const QString &error) {
+		if (guard && done)
+			done(ok, error);
+	};
 	const QString clean = QDir::cleanPath(QDir::fromNativeSeparators(folder.trimmed()));
-	if (samePath(clean, copyDir())) {
-		*error = QStringLiteral("Choose your own overlay folder, not Studio's copy.");
-		return false;
+	if (samePath(clean, copyDir()))
+		return finish(false, QStringLiteral("Choose your own overlay folder, not Studio's copy."));
+	if (m_copying)
+		return finish(false, QStringLiteral("Studio is already making the copy."));
+	m_copying = true;
+	++m_checkGeneration; // a folder check that is running no longer applies
+	emit changed();
+	const QString target = copyDir();
+	const QJsonObject look = m_look;
+	const std::shared_ptr<std::atomic_bool> cancel = m_cancel;
+	const qint64 started = nowMs();
+	m_io.start([this, clean, target, look, cancel, guard, done, started]() {
+		const CopyResult result = writeCopyFiles(clean, target, look, cancel.get());
+		if (cancel->load())
+			return;
+		// The destructor waits for this job, so `this` is valid here; the
+		// queued call is dropped if the overlay is gone by then.
+		QMetaObject::invokeMethod(
+			this,
+			[this, clean, result, guard, done, started]() {
+				log::info("Chat overlay copy took %lld ms.", nowMs() - started);
+				finishSetUp(clean, result, guard, done);
+			},
+			Qt::QueuedConnection);
+	});
+}
+
+void LiquidGlassOverlay::finishSetUp(const QString &folder, const CopyResult &result, const QPointer<QObject> &context,
+				     const Done &done)
+{
+	m_copying = false;
+	if (!result.ok) {
+		emit changed();
+		if (context && done)
+			done(false, result.error);
+		return;
 	}
-	if (!writeCopy(clean, error))
-		return false;
-	m_sourceFolder = clean;
-	m_sourceCheckedAt = 0;
+	m_installedHash = result.check.hash;
+	m_installedVersion = result.check.version;
+	m_installedAt = QDateTime::currentDateTimeUtc();
+	m_sourceFolder = folder;
+	// The copy was made from what was just read: the folder is current.
+	++m_checkGeneration;
+	m_lastCheck = {result.signature, result.check, true};
+	m_sourceCheckedAt = m_sourceHashedAt = nowMs();
+	m_cachedState = State::Ready;
+	m_ownLookRead = false;
+	// The look may have changed while the copy was being made.
+	QString error;
+	if (!writeLookFile(&error))
+		log::warn("Chat overlay look not written: %s", qUtf8Printable(error));
 	savePrefs();
 	log::info("Chat overlay copy made (Liquid Glass %s).", qUtf8Printable(m_installedVersion));
 	reloadPages();
 	emit changed();
-	return true;
+	if (context && done)
+		done(true, QString());
 }
 
-bool LiquidGlassOverlay::updateCopy(QString *error)
+void LiquidGlassOverlay::updateCopy(QObject *context, Done done)
 {
 	if (m_sourceFolder.isEmpty()) {
-		*error = QStringLiteral("Choose your overlay folder first.");
-		return false;
+		if (context && done)
+			done(false, QStringLiteral("Choose your overlay folder first."));
+		return;
 	}
-	return setUp(m_sourceFolder, error);
+	setUp(m_sourceFolder, context, std::move(done));
 }
 
 LiquidGlassOverlay::State LiquidGlassOverlay::state() const
 {
 	if (m_sourceFolder.isEmpty() || m_installedHash.isEmpty() || !QFileInfo::exists(pagePath()))
 		return State::NotSetUp;
-	const qint64 now = QDateTime::currentMSecsSinceEpoch();
-	if (now - m_sourceCheckedAt > 5000) {
-		const LgSourceCheck c = checkFolder(m_sourceFolder);
-		m_cachedState = !c.ok ? State::SourceMissing
-				      : (c.hash == m_installedHash ? State::Ready : State::SourceChanged);
-		m_sourceCheckedAt = now;
-	}
+	if (!m_checkRunning && !m_copying && nowMs() - m_sourceCheckedAt > kSourceCheckMs)
+		const_cast<LiquidGlassOverlay *>(this)->startSourceCheck();
 	return m_cachedState;
+}
+
+void LiquidGlassOverlay::startSourceCheck()
+{
+	m_checkRunning = true;
+	const quint64 generation = m_checkGeneration;
+	const QString folder = m_sourceFolder;
+	const SourceCheck last = m_lastCheck;
+	const bool rehash = nowMs() - m_sourceHashedAt > kSourceRehashMs;
+	const std::shared_ptr<std::atomic_bool> cancel = m_cancel;
+	m_io.start([this, generation, folder, last, rehash, cancel]() {
+		SourceCheck r;
+		r.signature = folderSignature(folder);
+		if (!rehash && last.hashed && !r.signature.isEmpty() && r.signature == last.signature) {
+			r.check = last.check; // sizes and times unchanged: no need to read the files
+		} else {
+			r.check = collect(folder, cancel.get()).check;
+			r.hashed = true;
+		}
+		if (cancel->load())
+			return;
+		QMetaObject::invokeMethod(
+			this, [this, generation, r]() { finishSourceCheck(generation, r); }, Qt::QueuedConnection);
+	});
+}
+
+void LiquidGlassOverlay::finishSourceCheck(quint64 generation, const SourceCheck &result)
+{
+	m_checkRunning = false;
+	if (generation != m_checkGeneration)
+		return; // a copy was made meanwhile; the next state() looks again
+	const qint64 now = nowMs();
+	m_sourceCheckedAt = now;
+	if (result.hashed) {
+		m_lastCheck = result;
+		m_sourceHashedAt = now;
+	}
+	const State st = !result.check.ok ? State::SourceMissing
+					  : (result.check.hash == m_installedHash ? State::Ready : State::SourceChanged);
+	if (st != m_cachedState) {
+		m_cachedState = st;
+		emit changed();
+	}
 }
 
 QString LiquidGlassOverlay::stateText() const
 {
+	if (m_copying)
+		return QStringLiteral("Copying…");
 	switch (state()) {
 	case State::NotSetUp:
 		return QStringLiteral("Not set up");
@@ -543,6 +904,7 @@ void LiquidGlassOverlay::reloadPages()
 			e->reloadBrowserSource(i.sourceUuid);
 	for (engine::SourceAudition *p : m_previews)
 		p->reloadBrowserPage();
+	requestSync();
 }
 
 // --- look ------------------------------------------------------------------------------
@@ -598,6 +960,15 @@ bool LiquidGlassOverlay::isValidLookValue(const QString &key, const QJsonValue &
 
 QJsonObject LiquidGlassOverlay::ownLook() const
 {
+	if (!m_ownLookRead)
+		readOwnLook();
+	return m_ownLook;
+}
+
+// The look in config.js (and the built-in defaults in script.js), read from
+// Studio's copy once per copy: look() is asked for every chat message.
+void LiquidGlassOverlay::readOwnLook() const
+{
 	QJsonObject out;
 	QString config, script;
 	for (const QString &dir : {copyDir(), m_sourceFolder}) {
@@ -620,7 +991,14 @@ QJsonObject LiquidGlassOverlay::ownLook() const
 		if (isValidLookValue(key, v))
 			out.insert(key, v);
 	}
-	return out;
+	// Liquid Glass sizes are 1080p pixels; a fixed canvas (1440) scales them.
+	double scale = 1.0;
+	const QJsonValue canvas = readLiteral(config, QStringLiteral("canvas"));
+	if (canvas.isDouble() && canvas.toDouble() >= 360 && canvas.toDouble() <= 4320)
+		scale = canvas.toDouble() / 1080.0;
+	m_ownLook = out;
+	m_canvasScale = scale;
+	m_ownLookRead = true;
 }
 
 QJsonObject LiquidGlassOverlay::look() const
@@ -767,8 +1145,19 @@ void LiquidGlassOverlay::scan()
 	};
 	if (sameInstances(instances, m_instances) && sameLegacy(legacy, m_legacy))
 		return;
+	// A source that is new, or newly shown somewhere, may be loading its page
+	// (a source set to unload while hidden loads it again when shown).
+	bool loading = false;
+	for (const LgInstance &i : instances) {
+		const auto old = std::find_if(m_instances.cbegin(), m_instances.cend(),
+					      [&i](const LgInstance &o) { return o.sourceUuid == i.sourceUuid; });
+		if (old == m_instances.cend() || old->visibleScenes != i.visibleScenes)
+			loading = true;
+	}
 	m_instances = instances;
 	m_legacy = legacy;
+	if (loading)
+		requestSync();
 	emit changed();
 }
 
@@ -799,15 +1188,8 @@ QJsonObject LiquidGlassOverlay::browserSettings() const
 
 QSize LiquidGlassOverlay::previewSize() const
 {
-	const QJsonObject l = look();
-	// Liquid Glass sizes are 1080p pixels; a fixed canvas (1440) scales them.
-	double scale = 1.0;
-	QFile config(QDir(copyDir()).filePath(QStringLiteral("config.js")));
-	if (config.open(QIODevice::ReadOnly)) {
-		const QJsonValue canvas = readLiteral(QString::fromUtf8(config.read(512 * 1024)), QStringLiteral("canvas"));
-		if (canvas.isDouble() && canvas.toDouble() >= 360 && canvas.toDouble() <= 4320)
-			scale = canvas.toDouble() / 1080.0;
-	}
+	const QJsonObject l = look(); // also reads the canvas scale
+	const double scale = m_canvasScale;
 	// The area plus the overlay's default safe margins (56 / 48 + 56).
 	const int w = int(std::ceil((l.value(QStringLiteral("width")).toInt(620) + 112) * scale));
 	const int h = int(std::ceil((l.value(QStringLiteral("height")).toInt(820) + 104) * scale));
@@ -925,8 +1307,10 @@ bool LiquidGlassOverlay::restoreLegacy(QString *error)
 
 void LiquidGlassOverlay::attachPreview(engine::SourceAudition *preview)
 {
-	if (preview && !m_previews.contains(preview))
+	if (preview && !m_previews.contains(preview)) {
 		m_previews.append(preview);
+		requestSync(); // its page is loading
+	}
 }
 
 void LiquidGlassOverlay::detachPreview(engine::SourceAudition *preview)
@@ -1114,69 +1498,316 @@ void LiquidGlassOverlay::onBus(const BusEvent &event)
 	const QJsonObject payload = payloadFor(event);
 	if (payload.isEmpty())
 		return;
+	const twitch::ActivityEvent &t = event.twitch;
+	QString userId;
+	QStringList names;
+	if (event.kind == Kind::ChatUserCleared) {
+		userId = t.targetUserId;
+		names = lowerNames(t.targetLogin, t.targetName);
+	} else {
+		userId = t.userId;
+		names = lowerNames(t.userLogin, t.userName);
+	}
 	// Test users have no picture to look up.
 	enqueue(payload, event.isTest(), false,
-		event.kind == Kind::ChatMessage && !event.isTest() ? event.twitch.userId : QString());
+		event.kind == Kind::ChatMessage && !event.isTest() ? t.userId : QString(), userId, names);
 }
 
-void LiquidGlassOverlay::enqueue(QJsonObject payload, bool test, bool previewOnly, const QString &userId)
+void LiquidGlassOverlay::qaDeliver(const BusEvent &event)
+{
+	onBus(event);
+}
+
+void LiquidGlassOverlay::enqueue(QJsonObject payload, bool test, bool previewOnly, const QString &avatarUser,
+				 const QString &userId, const QStringList &userNames)
 {
 	Pending p;
 	p.test = test;
-	p.previewOnly = previewOnly;
-	if (!userId.isEmpty() && avatarsShown() && m_chat && m_chat->assets()) {
-		const QString url = m_chat->assets()->avatarUrl(userId);
+	p.toPreview = true;
+	p.toProgram = !previewOnly && (!test || m_testOnProgram);
+	p.userId = userId;
+	p.userNames = userNames;
+	if (payload.value(QStringLiteral("type")).toString() != QLatin1String("message")) {
+		// Moderation and look changes never wait behind a message that is
+		// waiting for a picture; what they remove is not sent at all.
+		p.payload = payload;
+		purgePending(p);
+		send(p);
+		pump();
+		return;
+	}
+	if (!avatarUser.isEmpty() && avatarsShown() && m_chat && m_chat->assets()) {
+		const QString url = m_chat->assets()->avatarUrl(avatarUser);
 		if (!url.isEmpty()) {
 			payload.insert(QStringLiteral("avatar"), url);
 		} else {
-			p.avatarUser = userId;
-			p.deadline = QDateTime::currentMSecsSinceEpoch() + kAvatarWaitMs;
+			p.avatarUser = avatarUser;
+			p.waitAvatar = true;
+			p.deadline = nowMs() + kAvatarWaitMs;
 		}
 	}
 	p.payload = payload;
 	m_queue.push_back(std::move(p));
 	if (m_queue.size() > kMaxQueue)
 		for (Pending &q : m_queue)
-			q.avatarUser.clear(); // falling behind: stop waiting for pictures
+			q.waitAvatar = false; // falling behind: stop waiting for pictures
 	pump();
+}
+
+// Messages not sent yet that a delete, clear-user or clear removes: they are
+// dropped for the pages the moderation event goes to (all of them, for live
+// chat), so a removed message can never appear after its removal.
+void LiquidGlassOverlay::purgePending(const Pending &c)
+{
+	const QString type = c.payload.value(QStringLiteral("type")).toString();
+	const bool all = type == QLatin1String("clear");
+	const bool byId = type == QLatin1String("delete");
+	const bool byUser = type == QLatin1String("clearuser");
+	if (!all && !byId && !byUser)
+		return;
+	const QString id = c.payload.value(QStringLiteral("id")).toString();
+	for (auto it = m_queue.begin(); it != m_queue.end();) {
+		const bool match = all || (byId && it->payload.value(QStringLiteral("id")).toString() == id) ||
+				   (byUser && sameAuthor(it->userId, it->userNames, c.userId, c.userNames));
+		if (match) {
+			if (c.toProgram)
+				it->toProgram = false;
+			if (c.toPreview)
+				it->toPreview = false;
+		}
+		if (!it->toProgram && !it->toPreview) {
+			it = m_queue.erase(it);
+			++m_purged;
+		} else {
+			++it;
+		}
+	}
+	if (m_queue.empty())
+		m_pumpTimer.stop();
 }
 
 void LiquidGlassOverlay::pump()
 {
 	while (!m_queue.empty()) {
 		Pending &p = m_queue.front();
-		if (!p.avatarUser.isEmpty()) {
+		if (!p.avatarUser.isEmpty() && !p.payload.contains(QStringLiteral("avatar"))) {
 			const QString url = m_chat && m_chat->assets() ? m_chat->assets()->avatarUrl(p.avatarUser) : QString();
 			if (!url.isEmpty()) {
 				p.payload.insert(QStringLiteral("avatar"), url);
-			} else {
-				const qint64 wait = p.deadline - QDateTime::currentMSecsSinceEpoch();
+			} else if (p.waitAvatar) {
+				const qint64 wait = p.deadline - nowMs();
 				if (wait > 0) {
 					m_pumpTimer.start(int(qMin<qint64>(wait, kAvatarWaitMs)));
 					return;
 				}
 			}
 		}
-		send(p);
+		const Pending out = std::move(p);
 		m_queue.pop_front();
+		send(out);
 	}
+	m_pumpTimer.stop();
 }
 
 void LiquidGlassOverlay::send(const Pending &p)
 {
-	const QString json = compact(p.payload);
 	++m_dispatched;
-	for (engine::SourceAudition *preview : m_previews)
-		if (preview->dispatchBrowserEvent(QString::fromLatin1(kEventName), json))
-			++m_delivered;
-	if (p.previewOnly || (p.test && !m_testOnProgram))
+	if (p.toPreview)
+		deliver(Preview, p);
+	if (p.toProgram)
+		deliver(Program, p);
+}
+
+// Numbers the event for one stream of pages, keeps that stream's record of
+// what is on screen in step (for snapshots) and dispatches it.
+void LiquidGlassOverlay::deliver(int target, const Pending &p)
+{
+	Channel &c = m_channel[target];
+	const QString type = p.payload.value(QStringLiteral("type")).toString();
+	const QString id = p.payload.value(QStringLiteral("id")).toString();
+	auto eraseIf = [&c](auto pred) {
+		c.shown.erase(std::remove_if(c.shown.begin(), c.shown.end(), pred), c.shown.end());
+	};
+	if (type == QLatin1String("clear")) {
+		c.shown.clear();
+		c.gen = nextGeneration(c.gen);
+	} else if (type == QLatin1String("delete")) {
+		eraseIf([&id](const Shown &s) { return s.payload.value(QStringLiteral("id")).toString() == id; });
+	} else if (type == QLatin1String("clearuser")) {
+		eraseIf([&p](const Shown &s) { return sameAuthor(s.userId, s.userNames, p.userId, p.userNames); });
+	} else if (type == QLatin1String("avatar")) {
+		for (Shown &s : c.shown)
+			if (s.payload.value(QStringLiteral("id")).toString() == id) {
+				s.payload.insert(QStringLiteral("avatar"), p.payload.value(QStringLiteral("avatar")));
+				s.needsAvatar = false;
+			}
+	}
+	QJsonObject out = p.payload;
+	out.insert(QStringLiteral("gen"), double(c.gen));
+	out.insert(QStringLiteral("seq"), double(++c.seq));
+	if (type == QLatin1String("message")) {
+		Shown s;
+		s.seq = c.seq;
+		s.payload = p.payload;
+		s.userId = p.userId;
+		s.userNames = p.userNames;
+		s.sentAt = nowMs();
+		s.needsAvatar = !p.avatarUser.isEmpty() && !p.payload.contains(QStringLiteral("avatar"));
+		c.shown.push_back(std::move(s));
+		while (c.shown.size() > kShownMax)
+			c.shown.pop_front();
+	}
+	dispatchTo(target, compact(out));
+	if (m_qaRecord && m_qaDispatches.size() < 20000)
+		m_qaDispatches.append({type, id, c.seq, target, qaClockNs()});
+}
+
+int LiquidGlassOverlay::dispatchTo(int target, const QString &json)
+{
+	int accepted = 0;
+	const QString name = QString::fromLatin1(kEventName);
+	if (target == Preview) {
+		for (engine::SourceAudition *preview : m_previews)
+			if (preview->dispatchBrowserEvent(name, json))
+				++accepted;
+	} else if (engine::BroadcastEngine *e = m_studio ? m_studio->engine() : nullptr) {
+		for (const LgInstance &i : m_instances)
+			if (e->dispatchBrowserEvent(i.sourceUuid, name, json))
+				++accepted;
+	}
+	m_delivered += quint64(accepted);
+	return accepted;
+}
+
+// A picture that arrives after its message was sent goes to the pages as a
+// patch; messages still waiting take it before they are sent.
+void LiquidGlassOverlay::onAvatarReady(const QString &userId, const QString &url)
+{
+	pump();
+	if (userId.isEmpty() || url.isEmpty() || !avatarsShown())
 		return;
-	engine::BroadcastEngine *e = m_studio ? m_studio->engine() : nullptr;
-	if (!e)
+	for (int target : {int(Preview), int(Program)}) {
+		QStringList ids;
+		for (const Shown &s : m_channel[target].shown)
+			if (s.needsAvatar && s.userId == userId)
+				ids << s.payload.value(QStringLiteral("id")).toString();
+		for (const QString &id : ids) {
+			Pending patch;
+			patch.payload = QJsonObject{{QStringLiteral("type"), QStringLiteral("avatar")},
+						    {QStringLiteral("id"), id},
+						    {QStringLiteral("avatar"), url}};
+			deliver(target, patch);
+		}
+	}
+}
+
+// --- snapshots ------------------------------------------------------------------------
+
+void LiquidGlassOverlay::requestSync()
+{
+	if (!hasTargets())
 		return;
-	for (const LgInstance &i : m_instances)
-		if (e->dispatchBrowserEvent(i.sourceUuid, QString::fromLatin1(kEventName), json))
-			++m_delivered;
+	const qint64 now = nowMs();
+	for (int delay : kSyncDelaysMs) {
+		const qint64 at = now + delay;
+		const bool near = std::any_of(m_syncDue.cbegin(), m_syncDue.cend(),
+					      [at](qint64 t) { return std::llabs(t - at) < 100; });
+		if (!near)
+			m_syncDue.push_back(at);
+	}
+	std::sort(m_syncDue.begin(), m_syncDue.end());
+	armSyncTimer();
+}
+
+void LiquidGlassOverlay::armSyncTimer()
+{
+	if (m_syncDue.empty()) {
+		m_syncTimer.stop();
+		return;
+	}
+	const qint64 wait = qBound(qint64(0), m_syncDue.front() - nowMs(), qint64(60000));
+	m_syncTimer.start(int(wait));
+}
+
+void LiquidGlassOverlay::onSyncTimer()
+{
+	const qint64 now = nowMs();
+	bool due = false;
+	while (!m_syncDue.empty() && m_syncDue.front() <= now + 5) {
+		m_syncDue.erase(m_syncDue.begin());
+		due = true;
+	}
+	if (due && hasTargets())
+		syncPages();
+	armSyncTimer();
+}
+
+void LiquidGlassOverlay::syncPages()
+{
+	if (m_qaHoldSnapshots)
+		return;
+	for (int target : {int(Preview), int(Program)}) {
+		if (target == Preview ? m_previews.isEmpty() : m_instances.isEmpty())
+			continue;
+		dispatchTo(target, compact(syncFrame(target)));
+		++m_syncsSent;
+	}
+}
+
+// What a page of this stream should show now: the effective look and the
+// latest messages that have not faded yet, each with its number and the
+// time it has left on screen. Never more than obs-browser carries.
+QJsonObject LiquidGlassOverlay::syncFrame(int target) const
+{
+	const Channel &c = m_channel[target];
+	const QJsonObject l = look();
+	const int maxVisible = qBound(1, l.value(QStringLiteral("maxVisible")).toInt(8), 40);
+	const qint64 fadeAfter = qMax<qint64>(0, l.value(QStringLiteral("fadeAfter")).toInteger(60000));
+	const qint64 now = nowMs();
+	std::vector<QJsonObject> picked;
+	qsizetype bytes = 0;
+	for (auto it = c.shown.crbegin(); it != c.shown.crend() && int(picked.size()) < maxVisible; ++it) {
+		QJsonObject o = it->payload;
+		if (fadeAfter > 0) {
+			const qint64 left = fadeAfter - (now - it->sentAt);
+			if (left < kMinReplayMs)
+				break; // older messages have faded too
+			o.insert(QStringLiteral("fadeLeft"), double(left));
+		}
+		o.insert(QStringLiteral("seq"), double(it->seq));
+		bytes += QJsonDocument(o).toJson(QJsonDocument::Compact).size();
+		if (bytes > kMaxSyncBytes)
+			break;
+		picked.push_back(std::move(o));
+	}
+	QJsonArray items;
+	for (auto it = picked.crbegin(); it != picked.crend(); ++it)
+		items.append(*it);
+	return QJsonObject{{QStringLiteral("type"), QStringLiteral("sync")},
+			   {QStringLiteral("gen"), double(c.gen)},
+			   {QStringLiteral("seq"), double(c.seq)},
+			   {QStringLiteral("look"), l},
+			   {QStringLiteral("items"), items}};
+}
+
+// --- QA -------------------------------------------------------------------------------
+
+QString LiquidGlassOverlay::transformIndexForTesting(const QString &html, QString *error)
+{
+	return transformIndex(html, error);
+}
+
+qint64 LiquidGlassOverlay::qaClockNs()
+{
+	return std::chrono::duration_cast<std::chrono::nanoseconds>(
+		       std::chrono::steady_clock::now().time_since_epoch())
+		.count();
+}
+
+void LiquidGlassOverlay::qaRecordDispatches(bool on)
+{
+	m_qaRecord = on;
+	m_qaDispatches.clear();
 }
 
 void LiquidGlassOverlay::sendPreviewTest(const QString &kind)
@@ -1184,14 +1815,14 @@ void LiquidGlassOverlay::sendPreviewTest(const QString &kind)
 	if (m_previews.isEmpty())
 		return;
 	if (kind == QLatin1String("clear")) {
-		enqueue(QJsonObject{{QStringLiteral("type"), QStringLiteral("clear")}}, true, true, QString());
+		enqueue(QJsonObject{{QStringLiteral("type"), QStringLiteral("clear")}}, true, true, QString(), QString(), {});
 		return;
 	}
 	if (kind == QLatin1String("delete-last")) {
 		if (!m_lastPreviewMessageId.isEmpty())
 			enqueue(QJsonObject{{QStringLiteral("type"), QStringLiteral("delete")},
 					    {QStringLiteral("id"), m_lastPreviewMessageId}},
-				true, true, QString());
+				true, true, QString(), QString(), {});
 		m_lastPreviewMessageId.clear();
 		return;
 	}
@@ -1205,7 +1836,7 @@ void LiquidGlassOverlay::sendPreviewTest(const QString &kind)
 		return;
 	if (payload.value(QStringLiteral("type")).toString() == QLatin1String("message"))
 		m_lastPreviewMessageId = payload.value(QStringLiteral("id")).toString();
-	enqueue(payload, true, true, QString()); // test users have no picture to look up
+	enqueue(payload, true, true, QString(), QString(), {}); // test users have no picture to look up
 }
 
 } // namespace spindle::overlay
