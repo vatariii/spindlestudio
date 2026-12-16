@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "twitch/TwitchHttp.hpp"
 
+#include "core/Log.hpp"
+
 #include <QHostAddress>
 #include <QJsonDocument>
 #include <QNetworkReply>
 #include <QVariant>
 
+#include <algorithm>
 #include <chrono>
 
 namespace spindle::twitch::http {
@@ -32,6 +35,29 @@ QNetworkRequest makeRequest(const QUrl &url)
 	req.setAttribute(QNetworkRequest::CacheSaveControlAttribute, false);
 	req.setHeader(QNetworkRequest::UserAgentHeader, QByteArrayLiteral("SpindleStudio"));
 	return req;
+}
+
+namespace {
+constexpr char kTooLargeProperty[] = "spindleReplyTooLarge";
+}
+
+void guard(QNetworkReply *reply, qint64 maxBytes)
+{
+	if (!reply)
+		return;
+	auto check = [reply, maxBytes](qint64 received) {
+		if (reply->property(kTooLargeProperty).toBool())
+			return;
+		const QVariant length = reply->header(QNetworkRequest::ContentLengthHeader);
+		if (received <= maxBytes && !(length.isValid() && length.toLongLong() > maxBytes))
+			return;
+		reply->setProperty(kTooLargeProperty, true);
+		log::warn("[twitch] a reply over %lld bytes was discarded", static_cast<long long>(maxBytes));
+		reply->abort();
+	};
+	QObject::connect(reply, &QNetworkReply::metaDataChanged, reply, [check]() { check(0); });
+	QObject::connect(reply, &QNetworkReply::downloadProgress, reply,
+			 [check](qint64 received, qint64) { check(received); });
 }
 
 bool isLoopbackHost(const QString &host)
@@ -79,11 +105,50 @@ QString Response::message() const
 	return m;
 }
 
+QByteArray Response::header(const QByteArray &name) const
+{
+	QByteArray out;
+	for (const auto &h : headers) {
+		if (h.first.compare(name, Qt::CaseInsensitive) != 0)
+			continue;
+		if (!out.isEmpty())
+			out += ", ";
+		out += h.second.trimmed();
+	}
+	return out;
+}
+
+int Response::rateLimitRemaining() const
+{
+	bool ok = false;
+	const int n = header(QByteArrayLiteral("Ratelimit-Remaining")).toInt(&ok);
+	return ok ? n : -1;
+}
+
+int Response::rateLimitResetMs(qint64 nowMs, int fallbackMs) const
+{
+	bool ok = false;
+	const qint64 reset = header(QByteArrayLiteral("Ratelimit-Reset")).toLongLong(&ok);
+	if (!ok || reset <= 0)
+		return fallbackMs;
+	return int(std::clamp<qint64>(reset * 1000 - nowMs, 1000, 60000));
+}
+
 Response readReply(QNetworkReply *reply)
 {
 	Response r;
+	if (!reply->property(kTooLargeProperty).toBool() && reply->bytesAvailable() > kMaxReplyBytes)
+		reply->setProperty(kTooLargeProperty, true); // a reply created without guard()
+	if (reply->property(kTooLargeProperty).toBool()) {
+		r.networkError = true;
+		r.tooLarge = true;
+		r.errorText = QStringLiteral("Twitch sent a reply larger than %1 MB; it was discarded.")
+				      .arg(kMaxReplyBytes / (1024 * 1024));
+		return r;
+	}
 	const QVariant status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute);
 	r.status = status.isValid() ? status.toInt() : 0;
+	r.headers = reply->rawHeaderPairs();
 	r.body = reply->readAll();
 	if (r.status == 0) {
 		r.networkError = true;

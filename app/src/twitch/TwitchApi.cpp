@@ -5,6 +5,7 @@
 #include "twitch/TwitchAuth.hpp"
 #include "twitch/TwitchHttp.hpp"
 
+#include <QDateTime>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QNetworkAccessManager>
@@ -71,6 +72,7 @@ void TwitchApi::call(Method method, const QString &path, const QUrlQuery &query,
 		reply = m_auth->network()->sendCustomRequest(req, QByteArrayLiteral("PATCH"), body);
 		break;
 	}
+	http::guard(reply);
 	connect(reply, &QNetworkReply::finished, this, [this, reply, method, path, query, body, done, retried]() {
 		reply->deleteLater();
 		const http::Response r = http::readReply(reply);
@@ -172,8 +174,14 @@ void TwitchApi::createEventSubSubscription(const QString &type, const QString &v
 			     res.status = QStringLiteral("already subscribed");
 		     } else if (r.status == 403) {
 			     res.error = QStringLiteral("The sign-in is missing the permission for this event.");
+		     } else if (r.rateLimited()) {
+			     // The request bucket is empty; Twitch did not process it.
+			     res.rateLimited = true;
+			     res.transient = true;
+			     res.retryAfterMs = r.rateLimitResetMs(QDateTime::currentMSecsSinceEpoch());
+			     res.error = QStringLiteral("Twitch's request rate limit was reached; retrying after it resets.");
 		     } else if (r.status == 429) {
-			     res.error = QStringLiteral("Twitch's subscription limit was reached.");
+			     res.error = QStringLiteral("Twitch's subscription limit for this connection was reached.");
 		     } else {
 			     res.transient = r.status == 0 || r.status >= 500;
 			     res.error = describeFailure(r);
@@ -196,12 +204,21 @@ void TwitchApi::helix(Method method, const QString &path, const QUrlQuery &query
 		res.httpStatus = r.status;
 		res.ok = r.status >= 200 && r.status < 300;
 		if (res.ok) {
-			res.data = r.json().value(QStringLiteral("data")).toArray();
+			const QJsonObject body = r.json();
+			res.data = body.value(QStringLiteral("data")).toArray();
+			res.cursor = body.value(QStringLiteral("pagination")).toObject().value(QStringLiteral("cursor")).toString();
 		} else {
 			res.uncertain = write && (r.status == 0 ? r.networkError : r.status >= 500);
 			if (r.status == 0 && !r.networkError)
 				res.uncertain = false; // never sent (not signed in)
 			res.error = describeFailure(r);
+			if (r.rateLimited()) {
+				// Not processed; the caller decides whether to send it again.
+				res.rateLimited = true;
+				res.retryAfterMs = r.rateLimitResetMs(QDateTime::currentMSecsSinceEpoch());
+				res.error = QStringLiteral("Twitch's request rate limit was reached. Try again in %1 s.")
+						    .arg((res.retryAfterMs + 999) / 1000);
+			}
 			log::warn("[twitch] helix %s failed (HTTP %d%s)", path.toUtf8().constData(), r.status,
 				  res.uncertain ? ", outcome unknown" : "");
 		}
@@ -344,13 +361,15 @@ void TwitchApi::deleteCustomReward(const QString &broadcasterId, const QString &
 }
 
 void TwitchApi::getRedemptions(const QString &broadcasterId, const QString &rewardId, const QString &status,
-			       ResultCallback done)
+			       const QString &after, ResultCallback done)
 {
 	QUrlQuery q;
 	q.addQueryItem(QStringLiteral("broadcaster_id"), broadcasterId);
 	q.addQueryItem(QStringLiteral("reward_id"), rewardId);
 	q.addQueryItem(QStringLiteral("status"), status.isEmpty() ? QStringLiteral("UNFULFILLED") : status);
 	q.addQueryItem(QStringLiteral("first"), QStringLiteral("50"));
+	if (!after.isEmpty())
+		q.addQueryItem(QStringLiteral("after"), after.left(512));
 	helix(Method::Get, QStringLiteral("/channel_points/custom_rewards/redemptions"), q, {}, std::move(done));
 }
 

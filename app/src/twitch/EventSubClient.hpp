@@ -56,6 +56,10 @@ class EventSubClient final : public QObject {
 public:
 	static constexpr int kDedupeCapacity = 1000;
 	static constexpr int kQueueCapacity = 500;
+	// Subscription requests in flight at once on a new connection. The rest
+	// wait, so a large set of event types never bursts Helix's rate limit.
+	static constexpr int kMaxSubsInFlight = 4;
+	static constexpr int kMaxRateLimitRetries = 3;
 	static constexpr qint64 kMaxMessageAgeSec = 600;
 	static constexpr int kMaxBackoffSec = 60;
 	static constexpr int kWatchdogSlackSec = 5;
@@ -121,6 +125,7 @@ private:
 	bool onReconnect(const QJsonObject &payload, Source source);
 	bool onRevocation(const QJsonObject &payload);
 	void createSubscriptions();
+	void sendNextSubscriptions();
 	void onSubscriptionResult(int generation, const QString &type, const SubscriptionResult &result);
 	QJsonObject conditionFor(const QString &type) const;
 	bool acceptableReconnectUrl(const QUrl &url) const;
@@ -150,6 +155,10 @@ private:
 	int m_pendingSubs = 0;
 	int m_okSubs = 0;
 	int m_transientSubFailures = 0;
+	QStringList m_subQueue;  // types not yet requested on this connection
+	int m_subsInFlight = 0;
+	QHash<QString, int> m_subRateLimited; // rate-limit retries per type
+	QTimer m_subPauseTimer;  // waits for the rate-limit bucket to refill
 
 	QTimer m_watchdog;
 	QTimer m_reconnectTimer;

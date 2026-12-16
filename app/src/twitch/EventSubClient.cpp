@@ -379,6 +379,8 @@ EventSubClient::EventSubClient(TwitchApi *api, QObject *parent)
 	});
 	m_reconnectTimer.setSingleShot(true);
 	connect(&m_reconnectTimer, &QTimer::timeout, this, [this]() { openFresh(true); });
+	m_subPauseTimer.setSingleShot(true);
+	connect(&m_subPauseTimer, &QTimer::timeout, this, [this]() { sendNextSubscriptions(); });
 	m_drainTimer.setSingleShot(true);
 	m_drainTimer.setInterval(0);
 	connect(&m_drainTimer, &QTimer::timeout, this, [this]() { drainQueue(kDrainBatch); });
@@ -488,6 +490,9 @@ void EventSubClient::teardown()
 	m_reconnectTimer.stop();
 	++m_subGeneration; // late subscription results are ignored
 	m_pendingSubs = 0;
+	m_subQueue.clear();
+	m_subsInFlight = 0;
+	m_subPauseTimer.stop();
 	for (WebSocketClient **slot : {&m_current, &m_next}) {
 		if (WebSocketClient *s = *slot) {
 			*slot = nullptr;
@@ -719,7 +724,7 @@ QJsonObject EventSubClient::conditionFor(const QString &type) const
 
 void EventSubClient::createSubscriptions()
 {
-	const int generation = ++m_subGeneration;
+	++m_subGeneration; // results from an earlier attempt are ignored
 	m_active.clear();
 	m_pendingSubs = 0;
 	m_okSubs = 0;
@@ -735,10 +740,24 @@ void EventSubClient::createSubscriptions()
 		return;
 	}
 	setState(EventSubState::Subscribing, QStringLiteral("Subscribing to %1 event type(s)…").arg(types.size()));
+	m_pendingSubs = int(types.size());
+	m_subQueue = types;
+	m_subsInFlight = 0;
+	m_subRateLimited.clear();
+	m_subPauseTimer.stop();
+	sendNextSubscriptions();
+}
+
+void EventSubClient::sendNextSubscriptions()
+{
+	if (!m_api || m_sessionId.isEmpty() || m_subPauseTimer.isActive())
+		return;
+	const int generation = m_subGeneration;
 	const QString sessionId = m_sessionId;
 	QPointer<EventSubClient> self(this);
-	m_pendingSubs = int(types.size());
-	for (const QString &type : types) {
+	while (m_subsInFlight < kMaxSubsInFlight && !m_subQueue.isEmpty()) {
+		const QString type = m_subQueue.takeFirst();
+		++m_subsInFlight;
 		m_api->createEventSubSubscription(
 			type, eventTypeVersion(type), conditionFor(type), sessionId,
 			[self, generation, type](const SubscriptionResult &result) {
@@ -752,7 +771,19 @@ void EventSubClient::onSubscriptionResult(int generation, const QString &type, c
 {
 	if (generation != m_subGeneration)
 		return;
+	m_subsInFlight = std::max(0, m_subsInFlight - 1);
+	if (result.rateLimited && m_subRateLimited.value(type) < kMaxRateLimitRetries) {
+		// Twitch did not process the request: ask again once the bucket refills.
+		m_subRateLimited[type] += 1;
+		m_subQueue.prepend(type);
+		const int wait = std::max(1000, result.retryAfterMs);
+		log::warn("[eventsub] rate limited while subscribing; resuming in %d ms", wait);
+		if (!m_subPauseTimer.isActive() || m_subPauseTimer.remainingTime() < wait)
+			m_subPauseTimer.start(wait);
+		return;
+	}
 	--m_pendingSubs;
+	sendNextSubscriptions();
 	if (result.ok) {
 		++m_okSubs;
 		if (!m_active.contains(type))

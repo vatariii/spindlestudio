@@ -37,7 +37,9 @@ struct SubscriptionResult {
 	int httpStatus = 0;     // 0 = no response (network error or not signed in)
 	bool ok = false;        // created (202) or already existed (409)
 	bool duplicate = false; // 409
-	bool transient = false; // worth retrying later (network, 429, 5xx)
+	bool transient = false; // worth retrying later (network, rate limit, 5xx)
+	bool rateLimited = false; // 429 with an empty request bucket: not processed
+	int retryAfterMs = 0;     // when rateLimited: until the bucket refills
 	QString id;
 	QString status;
 	QString error; // short, safe to show
@@ -50,8 +52,11 @@ struct HelixResult {
 	int httpStatus = 0;
 	bool ok = false;
 	bool uncertain = false;
+	bool rateLimited = false; // 429 with an empty request bucket: not processed
+	int retryAfterMs = 0;     // when rateLimited: until the bucket refills
 	QString error; // short, safe to show
 	QJsonArray data;
+	QString cursor; // pagination.cursor: more results follow when not empty
 	QJsonObject first() const { return data.at(0).toObject(); }
 };
 
@@ -100,8 +105,9 @@ public:
 	void updateCustomReward(const QString &broadcasterId, const QString &rewardId, const QJsonObject &changes,
 				ResultCallback done);
 	void deleteCustomReward(const QString &broadcasterId, const QString &rewardId, ResultCallback done);
+	// One page (up to 50); after = the previous page's cursor (HelixResult::cursor).
 	void getRedemptions(const QString &broadcasterId, const QString &rewardId, const QString &status,
-			    ResultCallback done);
+			    const QString &after, ResultCallback done);
 	// status FULFILLED or CANCELED (refunds the points); at most 50 ids.
 	void updateRedemptions(const QString &broadcasterId, const QString &rewardId, const QStringList &redemptionIds,
 			       const QString &status, ResultCallback done);

@@ -219,6 +219,19 @@ void checkWebSocket(Checker &c)
 		const bool http200 = verifyHandshakeResponse("HTTP/1.1 200 OK\r\nContent-Length: 0", key, &error);
 		c.check(QByteArray::fromBase64(key).size() == 16 && goodOk && !badOk && !http200,
 			QStringLiteral("handshake accepts only a matching Sec-WebSocket-Accept on 101"));
+		// Repeated fields form one list (Stage 4, F-24): a later field must not
+		// hide an earlier one.
+		const QByteArray split = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+					 "Connection: keep-alive\r\nSec-WebSocket-Accept: " +
+					 acceptKeyFor(key);
+		const QByteArray twoAccepts = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+					      "Sec-WebSocket-Accept: AAAAAAAAAAAAAAAAAAAAAAAAAAA=\r\nSec-WebSocket-Accept: " +
+					      acceptKeyFor(key);
+		const QByteArray lateExtension = good + "\r\nSec-WebSocket-Extensions: permessage-deflate\r\n"
+							"Sec-WebSocket-Extensions:";
+		c.check(verifyHandshakeResponse(split, key, &error) && !verifyHandshakeResponse(twoAccepts, key, &error) &&
+				!verifyHandshakeResponse(lateExtension, key, &error),
+			QStringLiteral("repeated handshake headers are combined, not overwritten"));
 	}
 	{
 		const QByteArray req =
@@ -440,6 +453,30 @@ void checkHttpHelpers(Checker &c)
 			!http::isAllowedEndpoint(QUrl(QStringLiteral("http://id.twitch.tv"))) &&
 			!http::isAllowedEndpoint(QUrl(QStringLiteral("ftp://127.0.0.1"))),
 		QStringLiteral("credentials are only sent over https (or http on loopback)"));
+
+	// Stage 4, F-09: an empty request bucket is a rate limit (retry after the
+	// reset); any other 429 is a quota that waiting does not lift.
+	const qint64 now = 1'700'000'000'000;
+	http::Response limited;
+	limited.status = 429;
+	limited.headers = {{"Ratelimit-Limit", "800"}, {"ratelimit-remaining", "0"}, {"Ratelimit-Reset", "1700000005"}};
+	http::Response quota;
+	quota.status = 429;
+	quota.headers = {{"Ratelimit-Remaining", "799"}};
+	http::Response bare;
+	bare.status = 429;
+	c.check(limited.rateLimited() && limited.rateLimitResetMs(now) == 5000 && !quota.rateLimited() &&
+			!bare.rateLimited() && bare.rateLimitResetMs(now, 1234) == 1234,
+		QStringLiteral("429: rate limit (bucket empty, wait for the reset) is told apart from a quota"));
+	http::Response far;
+	far.headers = {{"Ratelimit-Reset", "1700009999"}};
+	http::Response past;
+	past.headers = {{"Ratelimit-Reset", "1600000000"}};
+	c.check(far.rateLimitResetMs(now) == 60000 && past.rateLimitResetMs(now) == 1000,
+		QStringLiteral("rate-limit waits are clamped to 1-60 s"));
+	http::Response repeated;
+	repeated.headers = {{"Vary", "Accept"}, {"vary", "Origin"}};
+	c.check(repeated.header("VARY") == "Accept, Origin", QStringLiteral("repeated reply headers are joined"));
 }
 
 void checkRedaction(Checker &c)

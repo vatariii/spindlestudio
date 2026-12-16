@@ -137,21 +137,28 @@ bool verifyHandshakeResponse(const QByteArray &head, const QByteArray &key, QStr
 	if (parts[1] != "101")
 		return setError(QStringLiteral("The server answered HTTP %1 instead of opening a WebSocket.")
 					.arg(QString::fromLatin1(parts[1].left(3))));
+	// A header that appears more than once is one comma-separated list
+	// (RFC 9110, 5.3), so repeated fields are combined, not overwritten.
 	QHash<QByteArray, QByteArray> headers;
 	for (int i = 1; i < lines.size(); ++i) {
 		const QByteArray line = lines[i].trimmed();
 		const qsizetype colon = line.indexOf(':');
 		if (colon <= 0)
 			continue;
-		headers.insert(line.left(colon).trimmed().toLower(), line.mid(colon + 1).trimmed());
+		const QByteArray name = line.left(colon).trimmed().toLower();
+		const QByteArray value = line.mid(colon + 1).trimmed();
+		QByteArray &slot = headers[name];
+		slot = slot.isEmpty() ? value : slot + ", " + value;
 	}
-	if (headers.value("upgrade").toLower() != "websocket")
+	auto hasToken = [&headers](const char *name, const char *token) {
+		for (const QByteArray &t : headers.value(name).split(','))
+			if (t.trimmed().toLower() == token)
+				return true;
+		return false;
+	};
+	if (!hasToken("upgrade", "websocket"))
 		return setError(QStringLiteral("The server did not upgrade to WebSocket."));
-	bool upgradeToken = false;
-	for (const QByteArray &token : headers.value("connection").split(','))
-		if (token.trimmed().toLower() == "upgrade")
-			upgradeToken = true;
-	if (!upgradeToken)
+	if (!hasToken("connection", "upgrade"))
 		return setError(QStringLiteral("The server did not confirm the connection upgrade."));
 	if (headers.value("sec-websocket-accept") != acceptKeyFor(key))
 		return setError(QStringLiteral("The server's Sec-WebSocket-Accept does not match."));

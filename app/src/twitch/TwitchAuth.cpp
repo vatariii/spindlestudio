@@ -105,6 +105,8 @@ TwitchAuth::~TwitchAuth()
 	// generation bump makes any late completion a no-op.
 	m_flowActive = false;
 	++m_flowGeneration;
+	secrets::wipe(m_accessToken);
+	secrets::wipe(m_refreshToken);
 }
 
 // --- configuration ---------------------------------------------------------
@@ -188,7 +190,9 @@ QNetworkReply *TwitchAuth::postForm(const QString &path, const QByteArray &body)
 {
 	QNetworkRequest req = http::makeRequest(http::join(m_idBase, path));
 	req.setHeader(QNetworkRequest::ContentTypeHeader, QByteArrayLiteral("application/x-www-form-urlencoded"));
-	return m_nam->post(req, body);
+	QNetworkReply *reply = m_nam->post(req, body);
+	http::guard(reply);
+	return reply;
 }
 
 void TwitchAuth::startDeviceFlow(const QStringList &scopes)
@@ -422,6 +426,7 @@ void TwitchAuth::validate(ValidateReason reason)
 	QNetworkRequest req = http::makeRequest(http::join(m_idBase, QStringLiteral("/oauth2/validate")));
 	req.setRawHeader(QByteArrayLiteral("Authorization"), QByteArrayLiteral("OAuth ") + token.toUtf8());
 	QNetworkReply *reply = m_nam->get(req);
+	http::guard(reply);
 	connect(reply, &QNetworkReply::finished, this,
 		[this, reply, reason, token]() { onValidateReply(reply, reason, token); });
 }
@@ -478,8 +483,8 @@ void TwitchAuth::onValidateReply(QNetworkReply *reply, ValidateReason reason, co
 		return;
 	}
 	if (!tokenClient.isEmpty() && !m_clientId.isEmpty() && tokenClient != m_clientId)
-		log::warn("[twitch] the saved sign-in was issued to a different Client ID; it cannot be renewed with the "
-			  "current one");
+		log::warn("[twitch] the saved sign-in was issued to a different Client ID; it is renewed and revoked with "
+			  "the Client ID it was issued to");
 	if (!tokenClient.isEmpty())
 		m_tokenClientId = tokenClient;
 	m_expiresAt = expiresIn > 0 ? nowUtc().addSecs(expiresIn) : QDateTime();
@@ -524,6 +529,7 @@ void TwitchAuth::fetchUser()
 	req.setRawHeader(QByteArrayLiteral("Authorization"), QByteArrayLiteral("Bearer ") + token.toUtf8());
 	req.setRawHeader(QByteArrayLiteral("Client-Id"), apiClientId().toUtf8());
 	QNetworkReply *reply = m_nam->get(req);
+	http::guard(reply);
 	connect(reply, &QNetworkReply::finished, this, [this, reply, token]() {
 		reply->deleteLater();
 		if (token != m_accessToken)
@@ -558,7 +564,10 @@ void TwitchAuth::refreshNow(std::function<void(bool ok)> done)
 			requireSignIn(QStringLiteral("Your Twitch sign-in expired. Sign in again to reconnect."));
 		return;
 	}
-	if (m_clientId.isEmpty()) {
+	// A refresh token is bound to the Client ID it was issued to, which can
+	// differ from the one now entered in Settings.
+	const QString client = apiClientId();
+	if (client.isEmpty()) {
 		finishRefresh(false);
 		setState(ConnectionState::NeedsClientId,
 			 QStringLiteral("Enter the Client ID of your Twitch application to renew the sign-in."));
@@ -570,7 +579,7 @@ void TwitchAuth::refreshNow(std::function<void(bool ok)> done)
 	QNetworkReply *reply = postForm(QStringLiteral("/oauth2/token"),
 					http::formBody({{QStringLiteral("grant_type"), QStringLiteral("refresh_token")},
 							{QStringLiteral("refresh_token"), m_refreshToken},
-							{QStringLiteral("client_id"), m_clientId}}));
+							{QStringLiteral("client_id"), client}}));
 	const QString sentRefresh = m_refreshToken;
 	connect(reply, &QNetworkReply::finished, this, [this, reply, sentRefresh]() {
 		reply->deleteLater();
@@ -704,6 +713,10 @@ void TwitchAuth::setTokens(const QString &access, const QString &refresh)
 {
 	log::registerSecret(access);
 	log::registerSecret(refresh);
+	if (m_accessToken != access)
+		secrets::wipe(m_accessToken);
+	if (m_refreshToken != refresh)
+		secrets::wipe(m_refreshToken);
 	m_accessToken = access;
 	m_refreshToken = refresh;
 }
@@ -711,8 +724,8 @@ void TwitchAuth::setTokens(const QString &access, const QString &refresh)
 void TwitchAuth::clearTokens()
 {
 	// Old tokens stay registered with the log scrubber for the whole process.
-	m_accessToken.clear();
-	m_refreshToken.clear();
+	secrets::wipe(m_accessToken);
+	secrets::wipe(m_refreshToken);
 	m_expiresAt = QDateTime();
 	m_identity.scopes.clear();
 	m_identity.expiresAt = QDateTime();
@@ -724,7 +737,7 @@ void TwitchAuth::loadStored()
 {
 	stopTimers();
 	QString error;
-	const std::optional<QByteArray> blob = secrets::read(m_secretName, &error);
+	std::optional<QByteArray> blob = secrets::read(m_secretName, &error);
 	if (!blob) {
 		if (!error.isEmpty()) {
 			log::error("[twitch] could not read the saved sign-in");
@@ -736,6 +749,7 @@ void TwitchAuth::loadStored()
 		return;
 	}
 	const QJsonObject o = QJsonDocument::fromJson(*blob).object();
+	secrets::wipe(*blob);
 	if (o.isEmpty()) {
 		log::warn("[twitch] the saved sign-in is unreadable and is ignored");
 		settleIdle(QString());
@@ -775,10 +789,12 @@ void TwitchAuth::loadStored()
 void TwitchAuth::signOut(bool revoke)
 {
 	stopDeviceFlow();
-	const QString token = m_accessToken;
-	if (revoke && !token.isEmpty() && !m_clientId.isEmpty()) {
+	QString token = m_accessToken;
+	// Revocation needs the Client ID the token was issued to.
+	const QString client = apiClientId();
+	if (revoke && !token.isEmpty() && !client.isEmpty()) {
 		QNetworkReply *reply = postForm(QStringLiteral("/oauth2/revoke"),
-						http::formBody({{QStringLiteral("client_id"), m_clientId},
+						http::formBody({{QStringLiteral("client_id"), client},
 								{QStringLiteral("token"), token}}));
 		// Best effort: the local sign-out does not wait for it.
 		connect(reply, &QNetworkReply::finished, reply, [reply]() {
@@ -790,6 +806,8 @@ void TwitchAuth::signOut(bool revoke)
 			reply->deleteLater();
 		});
 	}
+	// Drop this copy first so clearTokens() holds the only reference and can zero it.
+	secrets::wipe(token);
 	stopTimers();
 	m_retryTimer.stop();
 	m_retry = Retry::None;
@@ -835,7 +853,10 @@ bool TwitchAuth::persist()
 	o.insert(QStringLiteral("login"), m_identity.login.isEmpty() ? m_previousLogin : m_identity.login);
 	o.insert(QStringLiteral("display_name"), m_identity.displayName);
 	QString error;
-	if (!secrets::write(m_secretName, QJsonDocument(o).toJson(QJsonDocument::Compact), &error)) {
+	QByteArray json = QJsonDocument(o).toJson(QJsonDocument::Compact);
+	const bool written = secrets::write(m_secretName, json, &error);
+	secrets::wipe(json);
+	if (!written) {
 		log::error("[twitch] could not save the sign-in to the Windows Credential Manager");
 		return false;
 	}
