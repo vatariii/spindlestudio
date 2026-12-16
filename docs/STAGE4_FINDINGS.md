@@ -223,7 +223,7 @@ Reference hardware for timings: Intel Core i9-14900F (32 logical processors), NV
 - **Fix:** `app/CMakeLists.txt`, `app/cmake/spindle-studio.manifest.in`, `LICENSES/THIRD_PARTY.md`, `docs/DEPENDENCIES.md`.
 - **Commit:** `684f884`.
 - **Regression:** clean build plus `python -I tests/tools/inventory/license_inventory.py` (see the closeout for the clean-build record).
-- **Evidence:** FileVersion and ProductVersion 0.4.0; manifest 0.4.0.0 (after build 246). {{F16-CLEAN}}
+- **Evidence:** FileVersion and ProductVersion 0.4.0; manifest 0.4.0.0 (after build 246). Clean build: an offline clone of `046b218` (every submodule level from the local pinned checkout, the hash-pinned dependency packages copied, nothing downloaded) configured and built with no errors and no C4 warnings (log 474); its exe says FileVersion and ProductVersion 0.4.0 and stamp `046b218`, not dirty. On that build `s4switches` and `s4quiet` passed (log 475), and the licence inventory mapped every loaded module and every shipped binary to a component listed in `LICENSES/THIRD_PARTY.md` (exit 0).
 - **Residual risk:** `dxil.dll` redistribution terms need the owner's review before a public package (A04).
 - **Status:** fixed and verified; packaging terms deferred to A04.
 
