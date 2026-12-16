@@ -24,6 +24,7 @@
 #pragma once
 
 #include "automation/Automation.hpp"
+#include "core/AsyncFileAppender.hpp"
 #include "events/EventBus.hpp"
 #include "twitch/TwitchApi.hpp"
 
@@ -33,6 +34,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QSet>
+#include <QTimer>
 #include <QVector>
 
 #include <deque>
@@ -100,6 +102,9 @@ public:
 	static constexpr int kRunTimeoutMs = 120000;
 	static constexpr int kTwitchTimeoutMs = 15000;
 	static constexpr int kMaxAuditFileBytes = 512 * 1024;
+	// Per-viewer cooldown clocks kept at most; past it, expired clocks go
+	// first, then the oldest ones.
+	static constexpr int kUserCooldownCapacity = 5000;
 
 	AutomationEngine(Studio *studio, events::EventBus *bus, alerts::AlertEngine *alerts,
 			 twitch::TwitchBroker *broker, RewardsService *rewards, QObject *parent = nullptr);
@@ -110,8 +115,8 @@ public:
 	QVector<Rule> rules() const { return m_rules; }
 	std::optional<Rule> rule(const QString &id) const;
 	// Validates the shape (and that no other rule uses the same command);
-	// saves the rules file. A new rule gets an id.
-	bool saveRule(Rule rule, QString *why);
+	// saves the rules file. A new rule gets an id (savedId returns it).
+	bool saveRule(Rule rule, QString *why, QString *savedId = nullptr);
 	bool removeRule(const QString &id);
 	bool setRuleEnabled(const QString &id, bool enabled, QString *why);
 	// Adds a starter template, disabled. Returns its id.
@@ -134,6 +139,11 @@ public:
 	// Run test: a TEST event for the rule's trigger. Off or Dry run: traced
 	// only. Armed: local actions run, Twitch actions are not sent.
 	bool runTest(const QString &ruleId, QString *why);
+	// Trace: a TEST event for a rule as given (saved or not, for example the
+	// flow editor's unsaved draft), always as a dry run: nothing happens on
+	// stream or on Twitch, even when automation is armed. The steps it would
+	// take are recorded in the Log under the rule's id.
+	bool traceRule(const Rule &rule, QString *why);
 	void cancelAll();
 	int queuedCount() const { return int(m_queue.size()); }
 	bool running() const { return m_current != nullptr; }
@@ -151,6 +161,27 @@ public:
 	// Processes an event as if it came live from Twitch; only with a fixture outlet.
 	void qaProcessLive(events::BusEvent event);
 	void qaReload(); // reads the rules file again, as at start-up
+	int qaUserCooldownCount() const { return int(m_lastUser.size()); }
+	// Writes pending log lines and reads the log file back, as at start-up.
+	void qaReloadAudit();
+	int qaTemporaryCount() const { return int(m_tempVisibility.size()); }
+	// Per-viewer cooldown clocks "l:<rule>:<tag>-<i>", the newest at newestMs
+	// and each earlier one stepMs before it.
+	void qaSeedUserCooldowns(const QString &ruleId, const QString &tag, int count, qint64 newestMs, qint64 stepMs);
+	bool qaHasUserCooldown(const QString &key) const { return m_lastUser.contains(key); }
+	void qaClearUserCooldowns() { m_lastUser.clear(); }
+	// An entry for the automation log, as a run would record it.
+	void qaRecord(AuditEntry entry) { record(std::move(entry)); }
+	// The audit file's writer: paused as a stalled disk would be, and its drops.
+	void qaPauseAuditWriter(bool paused) { m_auditWriter.pauseForTesting(paused); }
+	quint64 qaAuditDropped() const { return m_auditWriter.dropped(); }
+	// Entries lost, not counting loss reports that were dropped themselves.
+	quint64 qaAuditEntriesLost() const { return m_auditWriter.dropped() - m_auditNoticeDrops; }
+
+	// Puts every source a rule showed or hid "for N seconds" back now (unless
+	// the streamer changed it since). Called before the collection is saved
+	// for a switch or for shutdown, so a temporary state is never saved.
+	void revertTemporaryVisibility(const char *why);
 
 signals:
 	void rulesChanged();
@@ -169,6 +200,14 @@ private:
 		bool failed = false;
 		AuditEntry entry;
 		QElapsedTimer clock;
+		// The cooldown clocks this run started, and what they read before, so
+		// a run that never gets to act gives its cooldown back.
+		QString runKey;
+		QString userKey;
+		qint64 startedAt = 0;
+		qint64 previousRun = 0;
+		qint64 previousUser = 0;
+		QString preface; // put before the log note (a trace of unsaved changes)
 	};
 
 	void load();
@@ -177,7 +216,12 @@ private:
 	void consider(const events::BusEvent &event, bool live);
 	bool matches(const Rule &rule, const events::BusEvent &event, QString *skip) const;
 	QString eventKey(const Rule &rule, const events::BusEvent &event) const;
-	void enqueue(const Rule &rule, const events::BusEvent &event, bool dry);
+	// Returns the queued run, or nullptr when the queue refused it (recorded
+	// as dropped).
+	Run *enqueue(const Rule &rule, const events::BusEvent &event, bool dry);
+	void refundCooldown(const Run &run);
+	void pruneUserCooldowns(qint64 now);
+	bool testRun(const Rule &rule, bool traceOnly, const QString &preface, QString *why);
 	void pump();
 	void step();
 	void finish(const QString &outcome, const QString &note);
@@ -187,8 +231,26 @@ private:
 	AuditEntry startEntry(const Rule &rule, const events::BusEvent &event, bool dry) const;
 	void record(AuditEntry entry);
 	void appendAuditFile(const AuditEntry &entry);
+	// Lines the writer had to drop (a stalled disk) are reported in the file
+	// itself, so after a restart the log shows the gap instead of silently
+	// holding fewer entries.
+	void reportAuditLoss();
+	void writeDirtyAudit();
 	void loadAuditTail();
 	TemplateValues valuesFor(const Run &run) const;
+
+	// A source shown or hidden "for N seconds": what to put back, and when.
+	struct TempVisibility {
+		QString scene;
+		qint64 item = 0;
+		bool restoreTo = false; // before the first of overlapping changes
+		bool applied = false;   // what the rule set
+		qint64 deadline = 0;    // ms since epoch
+	};
+	static QString tempKey(const QString &scene, qint64 item);
+	void restoreDueVisibility();
+	void restoreOne(const TempVisibility &t, const char *why);
+	void armTempTimer();
 
 	Studio *m_studio;
 	QPointer<alerts::AlertEngine> m_alerts;
@@ -214,8 +276,19 @@ private:
 	std::deque<QString> m_seenOrder;
 	QSet<QString> m_recentReplies;      // our own replies, ignored as commands
 
+	QHash<QString, TempVisibility> m_tempVisibility; // scene uuid + ":" + item id
+	QTimer m_tempTimer;
+
 	std::deque<AuditEntry> m_audit; // newest first
 	quint64 m_nextAudit = 1;
+	// The newest entry's repeat count changed since it was written; written
+	// again (same id) within 2 s, so the count survives a restart.
+	quint64 m_auditDirtyId = 0;
+	QTimer m_auditDirtyTimer;
+	quint64 m_auditLossReported = 0; // writer drops already reported in the file
+	quint64 m_auditNoticeDrops = 0;  // loss reports that were dropped themselves
+	QTimer m_auditLossTimer;         // reports a loss once the writer catches up
+	AsyncFileAppender m_auditWriter{"spindle-automation-log"};
 };
 
 } // namespace spindle::automation

@@ -18,6 +18,7 @@
 #include <QUuid>
 
 #include <algorithm>
+#include <limits>
 
 namespace spindle::automation {
 
@@ -149,10 +150,26 @@ AutomationEngine::AutomationEngine(Studio *studio, events::EventBus *bus, alerts
 	loadAuditTail();
 	if (bus)
 		connect(bus, &events::EventBus::published, this, &AutomationEngine::onBus);
+	m_tempTimer.setSingleShot(true);
+	connect(&m_tempTimer, &QTimer::timeout, this, &AutomationEngine::restoreDueVisibility);
+	m_auditDirtyTimer.setSingleShot(true);
+	m_auditDirtyTimer.setInterval(2000);
+	connect(&m_auditDirtyTimer, &QTimer::timeout, this, &AutomationEngine::writeDirtyAudit);
+	m_auditLossTimer.setSingleShot(true);
+	m_auditLossTimer.setInterval(1000);
+	connect(&m_auditLossTimer, &QTimer::timeout, this, &AutomationEngine::reportAuditLoss);
+	if (studio) {
+		connect(studio, &Studio::collectionAboutToChange, this,
+			[this]() { revertTemporaryVisibility("the scene collection is switching"); });
+		connect(studio, &Studio::aboutToFinalSave, this,
+			[this]() { revertTemporaryVisibility("Spindle Studio is closing"); });
+	}
 }
 
 AutomationEngine::~AutomationEngine()
 {
+	writeDirtyAudit(); // m_auditWriter drains its queue when destroyed
+	reportAuditLoss();
 	if (g_instance == this)
 		g_instance = nullptr;
 }
@@ -228,7 +245,7 @@ std::optional<Rule> AutomationEngine::rule(const QString &id) const
 	return std::nullopt;
 }
 
-bool AutomationEngine::saveRule(Rule r, QString *why)
+bool AutomationEngine::saveRule(Rule r, QString *why, QString *savedId)
 {
 	auto no = [why](const QString &w) {
 		if (why)
@@ -247,21 +264,23 @@ bool AutomationEngine::saveRule(Rule r, QString *why)
 		for (const Rule &o : m_rules)
 			if (o.id != r.id && o.isCommand() && o.trigger.command == r.trigger.command)
 				return no(QStringLiteral("Another rule already answers !%1.").arg(r.trigger.command));
-	if (r.id.isEmpty()) {
-		if (m_rules.size() >= kMaxRules)
-			return no(QStringLiteral("There are already %1 rules.").arg(kMaxRules));
+	const bool known = !r.id.isEmpty() && std::any_of(m_rules.cbegin(), m_rules.cend(),
+							   [&r](const Rule &x) { return x.id == r.id; });
+	// A new rule, with or without an id of its own (the flow editor gives its
+	// drafts one), counts against the limit.
+	if (!known && m_rules.size() >= kMaxRules)
+		return no(QStringLiteral("There are already %1 rules.").arg(kMaxRules));
+	if (r.id.isEmpty())
 		r.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-		m_rules.append(r);
-	} else {
-		bool found = false;
+	if (known) {
 		for (Rule &x : m_rules)
-			if (x.id == r.id) {
+			if (x.id == r.id)
 				x = r;
-				found = true;
-			}
-		if (!found)
-			m_rules.append(r);
+	} else {
+		m_rules.append(r);
 	}
+	if (savedId)
+		*savedId = r.id;
 	save();
 	emit rulesChanged();
 	return true;
@@ -587,20 +606,83 @@ void AutomationEngine::consider(const events::BusEvent &event, bool live)
 				continue;
 			}
 		}
+		// Nothing is committed until the queue takes the run: a dropped run
+		// leaves the cooldowns and the duplicate check as they were.
+		Run *run = enqueue(r, event, m_mode != Mode::Armed);
+		if (!run)
+			continue;
 		m_seen.insert(key, 1);
 		m_seenOrder.push_back(key);
 		while (int(m_seenOrder.size()) > kSeenCapacity) {
 			m_seen.remove(m_seenOrder.front());
 			m_seenOrder.pop_front();
 		}
-		m_lastRun.insert(scope + r.id, now);
+		run->startedAt = now;
+		run->runKey = scope + r.id;
+		run->previousRun = m_lastRun.value(run->runKey, 0);
+		m_lastRun.insert(run->runKey, now);
 		if (!who.isEmpty()) {
-			m_lastUser.insert(scope + r.id + QLatin1Char(':') + who, now);
-			if (m_lastUser.size() > 5000)
-				m_lastUser.clear(); // bounded; worst case a cooldown restarts
+			run->userKey = scope + r.id + QLatin1Char(':') + who;
+			run->previousUser = m_lastUser.value(run->userKey, 0);
+			m_lastUser.insert(run->userKey, now);
+			if (m_lastUser.size() > kUserCooldownCapacity)
+				pruneUserCooldowns(now);
 		}
-		enqueue(r, event, m_mode != Mode::Armed);
 	}
+}
+
+void AutomationEngine::qaSeedUserCooldowns(const QString &ruleId, const QString &tag, int count, qint64 newestMs,
+					   qint64 stepMs)
+{
+	for (int i = 0; i < count; ++i)
+		m_lastUser.insert(QStringLiteral("l:%1:%2-%3").arg(ruleId, tag).arg(i), newestMs - qint64(count - 1 - i) * stepMs);
+}
+
+void AutomationEngine::refundCooldown(const Run &run)
+{
+	// Only if no later run has restarted the clock since.
+	auto restore = [&run](QHash<QString, qint64> &clocks, const QString &key, qint64 previous) {
+		if (key.isEmpty() || clocks.value(key, -1) != run.startedAt)
+			return;
+		if (previous)
+			clocks.insert(key, previous);
+		else
+			clocks.remove(key);
+	};
+	restore(m_lastRun, run.runKey, run.previousRun);
+	restore(m_lastUser, run.userKey, run.previousUser);
+}
+
+void AutomationEngine::pruneUserCooldowns(qint64 now)
+{
+	// A clock older than the longest per-viewer cooldown can hold nothing back.
+	int longestSec = 0;
+	for (const Rule &r : m_rules)
+		longestSec = std::max(longestSec, r.when.userCooldownSec);
+	const qint64 horizon = now - qint64(longestSec) * 1000;
+	for (auto it = m_lastUser.begin(); it != m_lastUser.end();)
+		it = it.value() < horizon ? m_lastUser.erase(it) : std::next(it);
+	// Still too many live clocks: let the oldest tenth go.
+	const int target = kUserCooldownCapacity - kUserCooldownCapacity / 10;
+	if (m_lastUser.size() <= target)
+		return;
+	QVector<qint64> stamps;
+	stamps.reserve(m_lastUser.size());
+	for (auto it = m_lastUser.cbegin(); it != m_lastUser.cend(); ++it)
+		stamps.append(it.value());
+	const qsizetype drop = m_lastUser.size() - target;
+	std::nth_element(stamps.begin(), stamps.begin() + (drop - 1), stamps.end());
+	const qint64 cutoff = stamps.at(drop - 1);
+	qsizetype removed = 0;
+	for (auto it = m_lastUser.begin(); it != m_lastUser.end() && removed < drop;) {
+		if (it.value() <= cutoff) {
+			it = m_lastUser.erase(it);
+			++removed;
+		} else {
+			++it;
+		}
+	}
+	log::info("[automation] per-viewer cooldowns trimmed to %lld", static_cast<long long>(m_lastUser.size()));
 }
 
 bool AutomationEngine::runTest(const QString &ruleId, QString *why)
@@ -611,7 +693,24 @@ bool AutomationEngine::runTest(const QString &ruleId, QString *why)
 			*why = QStringLiteral("The rule no longer exists.");
 		return false;
 	}
-	const Rule &r = *found;
+	return testRun(*found, false, QString(), why);
+}
+
+bool AutomationEngine::traceRule(const Rule &rule, QString *why)
+{
+	if (rule.id.isEmpty()) {
+		if (why)
+			*why = QStringLiteral("The rule has no id to trace under.");
+		return false;
+	}
+	const auto saved = this->rule(rule.id);
+	const bool unsaved = !saved || toJson(*saved) != toJson(rule);
+	return testRun(rule, true, unsaved ? QStringLiteral("Trace of unsaved changes.") : QStringLiteral("Trace."), why);
+}
+
+bool AutomationEngine::testRun(const Rule &r, bool traceOnly, const QString &preface, QString *why)
+{
+	const bool dry = traceOnly || m_mode != Mode::Armed;
 	const QStringList shape = checkRuleShape(r);
 	if (!shape.isEmpty()) {
 		if (why)
@@ -670,17 +769,98 @@ bool AutomationEngine::runTest(const QString &ruleId, QString *why)
 	if (!skip.isEmpty()) {
 		if (why)
 			*why = skip;
-		AuditEntry entry = startEntry(r, e, m_mode != Mode::Armed);
+		AuditEntry entry = startEntry(r, e, dry);
 		entry.outcome = QStringLiteral("not run");
-		entry.note = skip;
+		entry.note = preface.isEmpty() ? skip : preface + QLatin1Char(' ') + skip;
 		record(entry);
 		return false;
 	}
-	enqueue(r, e, m_mode != Mode::Armed);
+	Run *run = enqueue(r, e, dry);
+	if (!run) {
+		if (why)
+			*why = QStringLiteral("The automation queue is full; the test run was not queued.");
+		return false;
+	}
+	run->preface = preface;
 	return true;
 }
 
 // --- queue and runs ------------------------------------------------------------------------------
+
+// --- temporary visibility ------------------------------------------------------------------------
+
+QString AutomationEngine::tempKey(const QString &scene, qint64 item)
+{
+	return scene + QLatin1Char(':') + QString::number(item);
+}
+
+void AutomationEngine::armTempTimer()
+{
+	if (m_tempVisibility.isEmpty()) {
+		m_tempTimer.stop();
+		return;
+	}
+	qint64 next = std::numeric_limits<qint64>::max();
+	for (const TempVisibility &t : std::as_const(m_tempVisibility))
+		next = std::min(next, t.deadline);
+	const qint64 wait = std::max<qint64>(0, next - QDateTime::currentMSecsSinceEpoch());
+	m_tempTimer.start(int(std::min<qint64>(wait, 24LL * 3600 * 1000)));
+}
+
+void AutomationEngine::restoreOne(const TempVisibility &t, const char *why)
+{
+	engine::BroadcastEngine *eng = m_studio ? m_studio->engine() : nullptr;
+	if (!eng)
+		return;
+	for (const engine::SceneItemInfo &it : eng->sceneItems(t.scene)) {
+		if (it.id != t.item)
+			continue;
+		if (it.visible != t.applied) {
+			// Changed by hand meanwhile: the streamer's choice stands.
+			log::info("[automation] a temporary change was left as the streamer set it (%s)", why);
+			return;
+		}
+		if (it.visible != t.restoreTo)
+			eng->setItemVisible(t.scene, t.item, t.restoreTo);
+		return;
+	}
+	// The source left the scene meanwhile: nothing to put back.
+}
+
+void AutomationEngine::restoreDueVisibility()
+{
+	const qint64 now = QDateTime::currentMSecsSinceEpoch();
+	QVector<TempVisibility> due;
+	engine::BroadcastEngine *eng = m_studio ? m_studio->engine() : nullptr;
+	for (auto it = m_tempVisibility.begin(); it != m_tempVisibility.end();) {
+		if (it->deadline <= now) {
+			due.append(*it);
+			if (eng)
+				eng->holdSavedVisibility(it->scene, it->item, std::nullopt);
+			it = m_tempVisibility.erase(it);
+		} else {
+			++it;
+		}
+	}
+	for (const TempVisibility &t : due)
+		restoreOne(t, "time is up");
+	armTempTimer();
+}
+
+void AutomationEngine::revertTemporaryVisibility(const char *why)
+{
+	if (m_tempVisibility.isEmpty())
+		return;
+	const auto all = m_tempVisibility;
+	m_tempVisibility.clear();
+	if (engine::BroadcastEngine *eng = m_studio ? m_studio->engine() : nullptr)
+		for (const TempVisibility &t : all)
+			eng->holdSavedVisibility(t.scene, t.item, std::nullopt);
+	m_tempTimer.stop();
+	for (const TempVisibility &t : all)
+		restoreOne(t, why);
+	log::info("[automation] %lld temporary source change(s) put back: %s", static_cast<long long>(all.size()), why);
+}
 
 AuditEntry AutomationEngine::startEntry(const Rule &r, const events::BusEvent &event, bool dry) const
 {
@@ -707,7 +887,7 @@ AuditEntry AutomationEngine::startEntry(const Rule &r, const events::BusEvent &e
 	return e;
 }
 
-void AutomationEngine::enqueue(const Rule &rule, const events::BusEvent &event, bool dry)
+AutomationEngine::Run *AutomationEngine::enqueue(const Rule &rule, const events::BusEvent &event, bool dry)
 {
 	int forRule = 0;
 	for (const auto &run : m_queue)
@@ -720,7 +900,7 @@ void AutomationEngine::enqueue(const Rule &rule, const events::BusEvent &event, 
 				 ? QStringLiteral("%1 runs of this rule were already waiting.").arg(kMaxPerRule)
 				 : QStringLiteral("The automation queue was full (%1 waiting).").arg(kMaxQueue);
 		record(e);
-		return;
+		return nullptr;
 	}
 	auto run = std::make_unique<Run>();
 	run->token = m_nextToken++;
@@ -729,9 +909,11 @@ void AutomationEngine::enqueue(const Rule &rule, const events::BusEvent &event, 
 	run->test = event.isTest();
 	run->dry = dry;
 	run->entry = startEntry(rule, event, dry);
+	Run *queued = run.get();
 	m_queue.push_back(std::move(run));
 	emit queueChanged();
 	QTimer::singleShot(0, this, &AutomationEngine::pump);
+	return queued;
 }
 
 void AutomationEngine::pump()
@@ -745,6 +927,8 @@ void AutomationEngine::pump()
 	Run &run = *m_current;
 	const QStringList problems = runtimeProblems(run.rule, run.test || run.dry);
 	if (!problems.isEmpty()) {
+		// Blocked before anything ran: the cooldown is not spent.
+		refundCooldown(run);
 		if (run.dry) {
 			for (const Action &a : run.rule.actions)
 				run.entry.steps.append({describeAction(a), QStringLiteral("would"), QString()});
@@ -855,23 +1039,44 @@ void AutomationEngine::execute(const Action &a)
 		if (!found) {
 			s.result = QStringLiteral("failed");
 			s.detail = QStringLiteral("The source is no longer in that scene.");
-		} else if (before == a.visible) {
-			// Already as asked (libobs reports "no change" as false): done,
-			// and nothing to put back.
-			s.detail = a.visible ? QStringLiteral("Already shown.") : QStringLiteral("Already hidden.");
-		} else if (!eng->setItemVisible(a.sceneUuid, a.itemId, a.visible)) {
-			s.result = QStringLiteral("failed");
-			s.detail = QStringLiteral("The source could not be changed.");
-		} else if (a.durationMs > 0) {
-			// Put back as it was, even if the run is cancelled meanwhile.
-			const QString scene = a.sceneUuid;
-			const qint64 item = a.itemId;
-			QPointer<Studio> studio(m_studio);
-			QTimer::singleShot(a.durationMs, this, [studio, scene, item, before]() {
-				if (studio && studio->engine())
-					studio->engine()->setItemVisible(scene, item, before);
-			});
-			s.detail = QStringLiteral("Put back after %1 s.").arg(a.durationMs / 1000.0, 0, 'g', 3);
+		} else {
+			const QString key = tempKey(a.sceneUuid, a.itemId);
+			const qint64 until = QDateTime::currentMSecsSinceEpoch() + a.durationMs;
+			auto pending = m_tempVisibility.find(key);
+			if (before == a.visible) {
+				// Already as asked (libobs reports "no change" as false). An
+				// earlier "for N seconds" on it lasts until the later end.
+				if (a.durationMs > 0 && pending != m_tempVisibility.end() && pending->applied == a.visible) {
+					pending->deadline = std::max(pending->deadline, until);
+					armTempTimer();
+					s.detail = QStringLiteral("Already %1; kept for %2 s.")
+							   .arg(a.visible ? QStringLiteral("shown") : QStringLiteral("hidden"))
+							   .arg(a.durationMs / 1000.0, 0, 'g', 3);
+				} else {
+					s.detail = a.visible ? QStringLiteral("Already shown.") : QStringLiteral("Already hidden.");
+				}
+			} else if (!eng->setItemVisible(a.sceneUuid, a.itemId, a.visible)) {
+				s.result = QStringLiteral("failed");
+				s.detail = QStringLiteral("The source could not be changed.");
+			} else if (a.durationMs > 0) {
+				// Put back as it was, even if the run is cancelled meanwhile.
+				// Overlapping changes keep the state from before the first.
+				if (pending == m_tempVisibility.end()) {
+					m_tempVisibility.insert(key, TempVisibility{a.sceneUuid, a.itemId, before, a.visible, until});
+					// Saved meanwhile, it is saved as it will be put back.
+					eng->holdSavedVisibility(a.sceneUuid, a.itemId, before);
+				} else {
+					pending->applied = a.visible;
+					pending->deadline = std::max(pending->deadline, until);
+				}
+				armTempTimer();
+				s.detail = QStringLiteral("Put back after %1 s.").arg(a.durationMs / 1000.0, 0, 'g', 3);
+			} else if (pending != m_tempVisibility.end()) {
+				// A lasting change replaces an earlier temporary one.
+				m_tempVisibility.erase(pending);
+				eng->holdSavedVisibility(a.sceneUuid, a.itemId, std::nullopt);
+				armTempTimer();
+			}
 		}
 	} else if (a.type == kActWait) {
 		s.result = QStringLiteral("working");
@@ -1003,6 +1208,8 @@ void AutomationEngine::finish(const QString &outcome, const QString &note)
 			st.result = outcome == QLatin1String("cancelled") ? QStringLiteral("cancelled") : QStringLiteral("failed");
 		}
 	}
+	if (!run->preface.isEmpty())
+		run->entry.note = run->preface + QLatin1Char(' ') + run->entry.note;
 	run->entry.note = run->entry.note.trimmed();
 	// Actions that were not reached are listed, so the log shows the whole rule.
 	for (int i = run->next; i < run->rule.actions.size(); ++i)
@@ -1054,10 +1261,14 @@ void AutomationEngine::record(AuditEntry entry)
 			last.note = entry.note + QStringLiteral(" (×%1)").arg(n);
 			last.trigger = entry.trigger;
 			last.at = entry.at;
+			m_auditDirtyId = last.id;
+			if (!m_auditDirtyTimer.isActive())
+				m_auditDirtyTimer.start();
 			emit auditChanged();
 			return;
 		}
 	}
+	writeDirtyAudit();
 	entry.id = m_nextAudit++;
 	appendAuditFile(entry);
 	m_audit.push_front(entry);
@@ -1079,17 +1290,62 @@ QString AutomationEngine::auditFile() const
 
 void AutomationEngine::appendAuditFile(const AuditEntry &entry)
 {
-	const QString path = auditFile();
-	QDir().mkpath(QFileInfo(path).path());
-	if (QFileInfo(path).size() > kMaxAuditFileBytes) {
-		QFile::remove(path + QStringLiteral(".old"));
-		QFile::rename(path, path + QStringLiteral(".old"));
-	}
-	QFile f(path);
-	if (!f.open(QIODevice::Append | QIODevice::Text))
+	// A loss is reported before the next entry, so the file reads in order.
+	// While the timer runs the writer is known to be behind, and a report
+	// would only be dropped as well: the timer tries again once a second.
+	if (!m_auditLossTimer.isActive())
+		reportAuditLoss();
+	// Written on a background thread: a slow disk never holds up a rule.
+	if (!m_auditWriter.append(auditFile(), QJsonDocument(entryJson(entry)).toJson(QJsonDocument::Compact),
+				  kMaxAuditFileBytes) &&
+	    !m_auditLossTimer.isActive())
+		m_auditLossTimer.start();
+}
+
+void AutomationEngine::reportAuditLoss()
+{
+	const quint64 lost = m_auditWriter.dropped() - m_auditNoticeDrops - m_auditLossReported;
+	if (lost == 0)
 		return;
-	f.write(QJsonDocument(entryJson(entry)).toJson(QJsonDocument::Compact));
-	f.write("\n");
+	AuditEntry n;
+	n.id = m_nextAudit++;
+	n.at = QDateTime::currentDateTimeUtc();
+	n.ruleName = QStringLiteral("Automation log");
+	n.outcome = QStringLiteral("dropped");
+	n.note = lost == 1 ? QStringLiteral("1 earlier log entry was not written: the disk fell behind.")
+			   : QStringLiteral("%1 earlier log entries were not written: the disk fell behind.").arg(lost);
+	// Only in the file: the entries themselves are still listed until a restart.
+	if (m_auditWriter.append(auditFile(), QJsonDocument(entryJson(n)).toJson(QJsonDocument::Compact),
+				 kMaxAuditFileBytes)) {
+		m_auditLossReported += lost;
+		m_auditLossTimer.stop();
+	} else {
+		++m_auditNoticeDrops;
+		m_auditLossTimer.start();
+	}
+}
+
+void AutomationEngine::writeDirtyAudit()
+{
+	m_auditDirtyTimer.stop();
+	if (!m_auditDirtyId)
+		return;
+	const quint64 id = m_auditDirtyId;
+	m_auditDirtyId = 0;
+	for (const AuditEntry &e : m_audit)
+		if (e.id == id) {
+			appendAuditFile(e); // the same id again: the reader keeps the later line
+			return;
+		}
+}
+
+void AutomationEngine::qaReloadAudit()
+{
+	writeDirtyAudit();
+	m_auditWriter.flush();
+	m_audit.clear();
+	loadAuditTail();
+	emit auditChanged();
 }
 
 void AutomationEngine::loadAuditTail()
@@ -1106,6 +1362,13 @@ void AutomationEngine::loadAuditTail()
 			continue;
 		AuditEntry e = entryFromJson(doc.object());
 		m_nextAudit = std::max(m_nextAudit, e.id + 1);
+		// A later line with an id already read updates that entry (a repeat
+		// count that grew after it was first written).
+		auto same = std::find_if(m_audit.begin(), m_audit.end(), [&e](const AuditEntry &a) { return a.id == e.id; });
+		if (same != m_audit.end()) {
+			*same = e;
+			continue;
+		}
 		m_audit.push_front(e);
 		while (int(m_audit.size()) > kAuditCapacity)
 			m_audit.pop_back();
@@ -1115,8 +1378,12 @@ void AutomationEngine::loadAuditTail()
 void AutomationEngine::clearAudit()
 {
 	m_audit.clear();
-	QFile::remove(auditFile());
-	QFile::remove(auditFile() + QStringLiteral(".old"));
+	m_auditDirtyId = 0;
+	m_auditDirtyTimer.stop();
+	// Lines lost before the clear no longer matter.
+	m_auditLossReported = m_auditWriter.dropped() - m_auditNoticeDrops;
+	m_auditLossTimer.stop();
+	m_auditWriter.remove({auditFile(), auditFile() + QStringLiteral(".old")});
 	emit auditChanged();
 }
 

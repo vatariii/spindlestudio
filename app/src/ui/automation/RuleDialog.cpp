@@ -6,6 +6,7 @@
 #include "automation/AutomationEngine.hpp"
 #include "automation/Rewards.hpp"
 #include "ui/Widgets.hpp"
+#include "ui/automation/RuleEditing.hpp"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -42,29 +43,7 @@ void compact(QWidget *w, int width = 120)
 	w->setMinimumWidth(width);
 }
 
-int indexOfData(QComboBox *box, const QVariant &data)
-{
-	for (int i = 0; i < box->count(); ++i)
-		if (box->itemData(i) == data)
-			return i;
-	return -1;
-}
-
-Studio *studio()
-{
-	alerts::AlertEngine *a = alerts::AlertEngine::instance();
-	return a ? a->studio() : nullptr;
-}
-
-TemplateValues sampleValues(const Rule &r)
-{
-	TemplateValues v;
-	v.user = QStringLiteral("Test_Viewer");
-	v.amount = std::max(r.when.minAmount, 12);
-	v.reward = r.trigger.rewardTitle.isEmpty() ? QStringLiteral("Hydrate") : r.trigger.rewardTitle;
-	v.command = r.trigger.command.isEmpty() ? QStringLiteral("hello") : r.trigger.command;
-	return v;
-}
+using ruleedit::indexOfData;
 
 } // namespace
 
@@ -203,14 +182,7 @@ void RuleDialog::buildConditions(QFormLayout *form)
 	form->addRow(m_minAmountLabel, m_minAmount);
 
 	m_role = new QComboBox(this);
-	m_role->addItem(QStringLiteral("Everyone"), QStringLiteral("viewer"));
-	m_role->addItem(QStringLiteral("Subscribers and up"), QStringLiteral("subscriber"));
-	m_role->addItem(QStringLiteral("VIPs and up"), QStringLiteral("vip"));
-	m_role->addItem(QStringLiteral("Moderators and you"), QStringLiteral("moderator"));
-	m_role->addItem(QStringLiteral("Only you"), QStringLiteral("broadcaster"));
-	m_role->setCurrentIndex(std::max(0, indexOfData(m_role, m_rule.when.minRole)));
-	m_role->setToolTip(QStringLiteral("Roles come from Twitch's own badges on the message, never from what a viewer "
-					  "types."));
+	ruleedit::fillRoles(m_role, m_rule.when.minRole);
 	m_role->setAccessibleName(QStringLiteral("Who can use it"));
 	compact(m_role, 200);
 	connect(m_role, &QComboBox::currentIndexChanged, this, [this]() { conditionsEdited(); });
@@ -220,7 +192,7 @@ void RuleDialog::buildConditions(QFormLayout *form)
 	if (!m_command) {
 		m_scene = new QComboBox(this);
 		m_scene->setAccessibleName(QStringLiteral("Only while this scene is on program"));
-		fillScenes(m_scene, m_rule.when.sceneUuid, true);
+		ruleedit::fillScenes(m_scene, m_rule.when.sceneUuid, true, m_rule.when.sceneName);
 		connect(m_scene, &QComboBox::currentIndexChanged, this, [this]() { conditionsEdited(); });
 		form->addRow(formLabel(QStringLiteral("Only on scene"), this), m_scene);
 	}
@@ -256,28 +228,8 @@ void RuleDialog::loadTrigger()
 	m_loading = true;
 	if (m_trigger)
 		m_trigger->setCurrentIndex(std::max(0, indexOfData(m_trigger, m_rule.trigger.kind)));
-	if (m_reward) {
-		m_reward->clear();
-		m_reward->addItem(QStringLiteral("Any reward"), QString());
-		bool found = m_rule.trigger.rewardId.isEmpty();
-		if (m_rewards)
-			for (const Reward &r : m_rewards->rewards()) {
-				m_reward->addItem(QStringLiteral("%1 · %2 points%3")
-							  .arg(r.title)
-							  .arg(r.cost)
-							  .arg(r.manageable ? QStringLiteral(" · Studio's") : QString()),
-						  r.id);
-				found = found || r.id == m_rule.trigger.rewardId;
-			}
-		if (!found)
-			m_reward->addItem(QStringLiteral("%1 (not in the current list)").arg(m_rule.trigger.rewardTitle),
-					  m_rule.trigger.rewardId);
-		m_reward->setCurrentIndex(std::max(0, indexOfData(m_reward, m_rule.trigger.rewardId)));
-		if (m_rewards && !m_rewards->known())
-			m_reward->setToolTip(m_rewards->readBlocker().isEmpty() ? QStringLiteral("Refresh Channel points to list "
-												  "your rewards.")
-										: m_rewards->readBlocker());
-	}
+	if (m_reward)
+		ruleedit::fillRewards(m_reward, m_rewards, m_rule.trigger);
 	m_loading = false;
 	triggerEdited();
 }
@@ -330,7 +282,9 @@ void RuleDialog::conditionsEdited()
 	m_rule.when.minRole = m_rule.isCommand() ? m_role->currentData().toString() : QStringLiteral("viewer");
 	if (m_scene) {
 		m_rule.when.sceneUuid = m_scene->currentData().toString();
-		m_rule.when.sceneName = m_rule.when.sceneUuid.isEmpty() ? QString() : m_scene->currentText();
+		// S4-09: a scene that no longer exists keeps the name the rule
+		// remembers, not the "(missing)" label.
+		m_rule.when.sceneName = m_rule.when.sceneUuid.isEmpty() ? QString() : ruleedit::pickedName(m_scene);
 	}
 	m_rule.when.cooldownSec = m_cooldown->value();
 	m_rule.when.userCooldownSec = m_userCooldown->value();
@@ -443,7 +397,7 @@ QWidget *RuleDialog::buildActions()
 	connect(m_sourceScene, &QComboBox::currentIndexChanged, this, [this]() {
 		if (m_loading)
 			return;
-		fillSources(m_sourceScene->currentData().toString(), 0);
+		ruleedit::fillSources(m_source, m_sourceScene->currentData().toString(), 0);
 		actionEdited();
 	});
 	connect(m_source, &QComboBox::currentIndexChanged, this, [this]() { actionEdited(); });
@@ -488,34 +442,6 @@ QWidget *RuleDialog::buildActions()
 	return box;
 }
 
-void RuleDialog::fillScenes(QComboBox *box, const QString &current, bool anyEntry)
-{
-	const QSignalBlocker block(box);
-	box->clear();
-	if (anyEntry)
-		box->addItem(QStringLiteral("Any scene"), QString());
-	Studio *s = studio();
-	if (s && s->engine())
-		for (const engine::SceneInfo &sc : s->engine()->scenes())
-			box->addItem(sc.name, sc.uuid);
-	if (!current.isEmpty() && indexOfData(box, current) < 0)
-		box->addItem(QStringLiteral("(missing scene)"), current);
-	box->setCurrentIndex(std::max(0, indexOfData(box, current)));
-}
-
-void RuleDialog::fillSources(const QString &sceneUuid, qint64 current)
-{
-	const QSignalBlocker block(m_source);
-	m_source->clear();
-	Studio *s = studio();
-	if (s && s->engine() && !sceneUuid.isEmpty())
-		for (const engine::SceneItemInfo &it : s->engine()->sceneItems(sceneUuid))
-			m_source->addItem(it.name, QVariant::fromValue<qlonglong>(it.id));
-	if (current != 0 && indexOfData(m_source, QVariant::fromValue<qlonglong>(current)) < 0)
-		m_source->addItem(QStringLiteral("(missing source)"), QVariant::fromValue<qlonglong>(current));
-	m_source->setCurrentIndex(std::max(0, indexOfData(m_source, QVariant::fromValue<qlonglong>(current))));
-}
-
 void RuleDialog::refreshActionList()
 {
 	m_loading = true;
@@ -545,11 +471,11 @@ void RuleDialog::selectAction(int index)
 		m_alertKind->setCurrentIndex(std::max(0, indexOfData(m_alertKind, a.alertKind)));
 		m_editors->setCurrentIndex(1);
 	} else if (a.type == kActScene) {
-		fillScenes(m_sceneTarget, a.sceneUuid, false);
+		ruleedit::fillScenes(m_sceneTarget, a.sceneUuid, false, a.sceneName);
 		m_editors->setCurrentIndex(2);
 	} else if (a.type == kActSource) {
-		fillScenes(m_sourceScene, a.sceneUuid, false);
-		fillSources(m_sourceScene->currentData().toString(), a.itemId);
+		ruleedit::fillScenes(m_sourceScene, a.sceneUuid, false, a.sceneName);
+		ruleedit::fillSources(m_source, m_sourceScene->currentData().toString(), a.itemId, a.itemName);
 		m_visibility->setCurrentIndex(a.visible ? 0 : 1);
 		m_showFor->setValue(a.durationMs / 1000);
 		m_editors->setCurrentIndex(3);
@@ -576,16 +502,17 @@ void RuleDialog::actionEdited()
 		a.alertKind = m_alertKind->currentData().toString();
 	} else if (a.type == kActScene) {
 		a.sceneUuid = m_sceneTarget->currentData().toString();
-		a.sceneName = m_sceneTarget->currentText();
+		a.sceneName = ruleedit::pickedName(m_sceneTarget);
 	} else if (a.type == kActSource) {
 		a.sceneUuid = m_sourceScene->currentData().toString();
-		a.sceneName = m_sourceScene->currentText();
+		a.sceneName = ruleedit::pickedName(m_sourceScene);
 		a.itemId = m_source->currentData().toLongLong();
-		a.itemName = m_source->currentText();
+		a.itemName = ruleedit::pickedName(m_source);
 		a.visible = m_visibility->currentData().toBool();
 		a.durationMs = m_showFor->value() * 1000;
 	} else if (a.type == kActWait) {
-		a.durationMs = int(m_wait->value() * 1000);
+		// S4-10: rounded, not truncated (32.3 s was saved as 32299 ms).
+		a.durationMs = qRound(m_wait->value() * 1000);
 	} else if (a.type == kActReply) {
 		a.text = m_actionReply->text();
 	} else if (a.type == kActRedemption) {
@@ -649,15 +576,9 @@ void RuleDialog::validate()
 {
 	if (!m_problems)
 		return;
-	const TemplateValues sample = sampleValues(m_rule);
-	auto preview = [&sample](QLabel *l, const QString &tmpl) {
-		if (!l)
-			return;
-		const QStringList p = checkTemplate(tmpl);
-		l->setText(p.isEmpty() ? QStringLiteral("Preview: %1").arg(renderTemplate(tmpl, sample))
-				       : QStringLiteral("Placeholders: %1. Only names and numbers from Twitch are "
-							"inserted, never what a viewer typed.")
-						 .arg(templatePlaceholders().join(QStringLiteral(" "))));
+	auto preview = [this](QLabel *l, const QString &tmpl) {
+		if (l)
+			l->setText(ruleedit::templatePreview(tmpl, m_rule));
 	};
 	if (m_command)
 		preview(m_replyPreview, m_rule.actions.first().text);

@@ -50,8 +50,6 @@ private:
 	void addAction(const QString &type);
 	void moveAction(int delta);
 	void removeAction();
-	void fillScenes(QComboBox *box, const QString &current, bool anyEntry);
-	void fillSources(const QString &sceneUuid, qint64 current);
 	void validate();
 	void accept() override;
 

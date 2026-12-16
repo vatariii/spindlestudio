@@ -19,6 +19,11 @@
 // repeated automatically; Recheck reads the list again.
 //
 // Mapping is by the reward's immutable id, never its title.
+//
+// Redemptions made while Studio was not connected are read from Twitch
+// (unfulfilled ones of Studio's own rewards, page by page) after each
+// refresh and each EventSub reconnect. They only fill the inbox: nothing is
+// run or resolved because of them. A failed read is retried with back-off.
 #pragma once
 
 #include "twitch/TwitchApi.hpp"
@@ -28,7 +33,9 @@
 #include <QJsonObject>
 #include <QObject>
 #include <QPointer>
+#include <QSet>
 #include <QString>
+#include <QTimer>
 #include <QVector>
 
 #include <deque>
@@ -73,6 +80,7 @@ struct Redemption {
 	QString work;          // "", "working", "failed", "uncertain"
 	QString note;          // last outcome, plain text
 	bool test = false;
+	bool backlog = false;  // read from Twitch's list, not received live
 };
 
 // The Helix calls, behind an interface so QA can use a recorded fixture that
@@ -90,6 +98,16 @@ public:
 	virtual void updateReward(const QString &rewardId, const QJsonObject &changes, Done done) = 0;
 	virtual void updateRedemption(const QString &rewardId, const QString &redemptionId, const QString &status,
 				      Done done) = 0;
+	// One page of a reward's unfulfilled redemptions. The default (a backend
+	// without the call) reports none.
+	virtual void listUnfulfilled(const QString &rewardId, const QString &after, Done done)
+	{
+		Q_UNUSED(rewardId);
+		Q_UNUSED(after);
+		twitch::HelixResult none;
+		none.ok = true;
+		done(none);
+	}
 };
 
 std::unique_ptr<RewardsBackend> makeHelixBackend(twitch::TwitchBroker *broker);
@@ -99,6 +117,8 @@ class RewardsService final : public QObject {
 
 public:
 	static constexpr int kInboxCapacity = 200;
+	static constexpr int kMaxBacklogPages = 10; // per reward, 50 each
+	static constexpr int kMaxBackoffMs = 60000;
 	using Done = std::function<void(bool ok, bool uncertain, const QString &message)>;
 
 	RewardsService(twitch::TwitchBroker *broker, events::EventBus *bus, QObject *parent = nullptr);
@@ -140,6 +160,10 @@ public:
 	std::optional<Redemption> redemption(const QString &id) const;
 	int unresolvedCount() const;
 	void clearInbox();
+	// Reads redemptions that are waiting on Twitch into the inbox (see above).
+	void hydrateInbox();
+	bool hydrating() const { return m_hydrating; }
+	int backlogAdded() const { return m_backlogAdded; }
 
 signals:
 	void rewardsChanged();
@@ -153,6 +177,11 @@ private:
 			  Done done);
 	Redemption *find(const QString &id);
 	static Reward fromJson(const QJsonObject &o);
+	void refreshFailed(const twitch::HelixResult &result);
+	void fetchBacklog(int generation, QStringList rewards, QString after, int pages, QVector<Redemption> found);
+	// complete: every page was read (a failure leaves the back-off growing).
+	void finishBacklog(const QVector<Redemption> &found, bool complete);
+	void scheduleRetry(const char *what);
 
 	QPointer<twitch::TwitchBroker> m_broker;
 	std::unique_ptr<RewardsBackend> m_backend;
@@ -163,6 +192,14 @@ private:
 	QDateTime m_refreshedAt;
 	std::deque<Redemption> m_inbox; // newest first
 	bool m_refreshQueued = false;
+	bool m_hydrating = false;
+	bool m_hydrateQueued = false;
+	int m_hydrateGeneration = 0;
+	int m_backlogAdded = 0;
+	QSet<QString> m_settled; // redemptions Twitch reported resolved (bounded)
+	QTimer m_retryTimer;
+	int m_backoffMs = 2000;
+	bool m_eventSubLive = false;
 };
 
 } // namespace spindle::automation

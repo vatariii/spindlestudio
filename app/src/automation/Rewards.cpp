@@ -62,6 +62,11 @@ public:
 		m_broker->api()->updateRedemptions(m_broker->identity().id, rewardId, {redemptionId}, status,
 						   std::move(done));
 	}
+	void listUnfulfilled(const QString &rewardId, const QString &after, Done done) override
+	{
+		m_broker->api()->getRedemptions(m_broker->identity().id, rewardId, QStringLiteral("UNFULFILLED"), after,
+						std::move(done));
+	}
 
 private:
 	QPointer<twitch::TwitchBroker> m_broker;
@@ -77,6 +82,13 @@ QString outcome(const twitch::HelixResult &r)
 	return r.error.isEmpty() ? QStringLiteral("Twitch refused (HTTP %1).").arg(r.httpStatus) : r.error;
 }
 
+// A read that may work if asked again later: no answer, a rate limit or a
+// server error. A refusal (permission, not found) stays until something changes.
+bool worthRetrying(const twitch::HelixResult &r)
+{
+	return r.rateLimited || r.httpStatus == 0 || r.httpStatus == 429 || r.httpStatus >= 500;
+}
+
 } // namespace
 
 std::unique_ptr<RewardsBackend> makeHelixBackend(twitch::TwitchBroker *broker)
@@ -90,12 +102,24 @@ RewardsService::RewardsService(twitch::TwitchBroker *broker, events::EventBus *b
 	g_instance = this;
 	if (bus)
 		connect(bus, &events::EventBus::published, this, &RewardsService::onBus);
+	m_retryTimer.setSingleShot(true);
+	connect(&m_retryTimer, &QTimer::timeout, this, &RewardsService::refresh);
 	if (broker) {
 		// A new sign-in or new permissions: the list may now be readable.
 		connect(broker, &twitch::TwitchBroker::identityChanged, this, [this]() {
+			m_settled.clear();
 			if (readBlocker().isEmpty())
 				refresh();
 		});
+		// EventSub (re)connected: redemptions made while it was away are only
+		// on Twitch's list.
+		connect(broker, &twitch::TwitchBroker::eventSubStateChanged, this,
+			[this](twitch::EventSubState state, const QString &) {
+				const bool live = state == twitch::EventSubState::Live;
+				if (live && !m_eventSubLive && m_known && readBlocker().isEmpty())
+					QTimer::singleShot(1000, this, &RewardsService::hydrateInbox);
+				m_eventSubLive = live;
+			});
 	}
 }
 
@@ -116,6 +140,13 @@ void RewardsService::setBackend(std::unique_ptr<RewardsBackend> backend)
 	m_rewards.clear();
 	m_known = false;
 	m_error.clear();
+	// Retries and reads in flight belonged to the old backend.
+	m_retryTimer.stop();
+	m_backoffMs = 2000;
+	++m_hydrateGeneration;
+	m_hydrating = false;
+	m_hydrateQueued = false;
+	m_refreshQueued = false;
 	emit rewardsChanged();
 }
 
@@ -206,9 +237,7 @@ void RewardsService::refresh()
 		if (!self)
 			return;
 		if (!all.ok) {
-			self->m_refreshing = false;
-			self->m_error = outcome(all);
-			emit self->rewardsChanged();
+			self->refreshFailed(all);
 			return;
 		}
 		QVector<Reward> list;
@@ -224,7 +253,12 @@ void RewardsService::refresh()
 				self->m_error = QStringLiteral("Rewards listed, but Twitch did not say which ones Spindle "
 							       "Studio may change: %1")
 							.arg(outcome(mine));
+				if (worthRetrying(mine))
+					self->scheduleRetry("which rewards are manageable");
 			} else {
+				// The back-off is reset once the waiting redemptions have been
+				// read as well (finishBacklog): a backlog that keeps failing
+				// must not be retried every 2 s because the list succeeds.
 				self->m_error.clear();
 				QSet<QString> ids;
 				for (const QJsonValue &v : mine.data)
@@ -248,9 +282,138 @@ void RewardsService::refresh()
 			if (self->m_refreshQueued) {
 				self->m_refreshQueued = false;
 				QTimer::singleShot(0, self, &RewardsService::refresh);
+			} else if (mine.ok) {
+				self->hydrateInbox();
 			}
 		});
 	});
+}
+
+void RewardsService::refreshFailed(const twitch::HelixResult &result)
+{
+	m_refreshing = false;
+	m_error = outcome(result);
+	// A refresh asked for meanwhile is not lost: it runs with the retry.
+	const bool queued = m_refreshQueued;
+	m_refreshQueued = false;
+	if (worthRetrying(result))
+		scheduleRetry("the reward list");
+	else if (queued)
+		QTimer::singleShot(0, this, &RewardsService::refresh);
+	emit rewardsChanged();
+}
+
+void RewardsService::scheduleRetry(const char *what)
+{
+	if (m_retryTimer.isActive())
+		return;
+	log::warn("[rewards] could not read %s; trying again in %d s", what, m_backoffMs / 1000);
+	m_retryTimer.start(m_backoffMs);
+	m_backoffMs = std::min(m_backoffMs * 2, kMaxBackoffMs);
+}
+
+void RewardsService::hydrateInbox()
+{
+	if (!m_known || !readBlocker().isEmpty())
+		return;
+	if (m_hydrating) {
+		m_hydrateQueued = true;
+		return;
+	}
+	// Only Studio's own rewards: Twitch lists redemptions of a reward only to
+	// the app that created it. Rewards that skip the queue have none waiting.
+	QStringList ids;
+	for (const Reward &r : m_rewards)
+		if (r.manageable && !r.skipQueue)
+			ids << r.id;
+	if (ids.isEmpty()) {
+		m_backoffMs = 2000; // nothing to read: the refresh was the whole round
+		return;
+	}
+	m_hydrating = true;
+	fetchBacklog(++m_hydrateGeneration, ids, QString(), 0, {});
+}
+
+void RewardsService::fetchBacklog(int generation, QStringList rewards, QString after, int pages,
+				  QVector<Redemption> found)
+{
+	if (rewards.isEmpty()) {
+		finishBacklog(found, true);
+		return;
+	}
+	const QString rewardId = rewards.first();
+	QPointer<RewardsService> self(this);
+	m_backend->listUnfulfilled(rewardId, after, [self, generation, rewards, pages, found](
+							      const twitch::HelixResult &res) mutable {
+		if (!self || generation != self->m_hydrateGeneration)
+			return;
+		if (!res.ok) {
+			self->m_hydrating = false;
+			log::warn("[rewards] waiting redemptions could not be read: %s", outcome(res).toUtf8().constData());
+			if (worthRetrying(res))
+				self->scheduleRetry("the waiting redemptions");
+			// What was read so far still counts.
+			self->finishBacklog(found, false);
+			return;
+		}
+		for (const QJsonValue &v : res.data) {
+			const QJsonObject o = v.toObject();
+			Redemption d;
+			d.id = o.value(QStringLiteral("id")).toString().left(80);
+			const QJsonObject reward = o.value(QStringLiteral("reward")).toObject();
+			d.rewardId = reward.value(QStringLiteral("id")).toString().left(80);
+			d.rewardTitle = reward.value(QStringLiteral("title")).toString().simplified().left(45);
+			d.cost = reward.value(QStringLiteral("cost")).toInt();
+			d.user = o.value(QStringLiteral("user_name")).toString().left(60);
+			if (d.user.isEmpty())
+				d.user = o.value(QStringLiteral("user_login")).toString().left(60);
+			d.input = o.value(QStringLiteral("user_input")).toString().left(500);
+			d.at = QDateTime::fromString(o.value(QStringLiteral("redeemed_at")).toString(), Qt::ISODate);
+			d.status = o.value(QStringLiteral("status")).toString().toLower();
+			d.backlog = true;
+			d.note = QStringLiteral("Waiting on Twitch from before Spindle Studio connected.");
+			if (!d.id.isEmpty() && d.rewardId == rewards.first())
+				found.append(d);
+		}
+		QString next = res.cursor;
+		if (next.isEmpty() || pages + 1 >= kMaxBacklogPages || res.data.isEmpty()) {
+			rewards.removeFirst();
+			next.clear();
+			pages = 0;
+		} else {
+			++pages;
+		}
+		self->fetchBacklog(generation, rewards, next, pages, found);
+	});
+}
+
+void RewardsService::finishBacklog(const QVector<Redemption> &found, bool complete)
+{
+	m_hydrating = false;
+	if (complete)
+		m_backoffMs = 2000;
+	int added = 0;
+	for (const Redemption &d : found) {
+		// Already in the inbox (EventSub was first), or resolved since the
+		// page was read: the newer word wins.
+		if (find(d.id) || m_settled.contains(d.id) || d.status != QLatin1String("unfulfilled"))
+			continue;
+		m_inbox.push_back(d);
+		++added;
+	}
+	if (added) {
+		std::stable_sort(m_inbox.begin(), m_inbox.end(),
+				 [](const Redemption &a, const Redemption &b) { return a.at > b.at; });
+		while (int(m_inbox.size()) > kInboxCapacity)
+			m_inbox.pop_back();
+		m_backlogAdded += added;
+		log::info("[rewards] %d waiting redemption(s) read from Twitch", added);
+		emit inboxChanged();
+	}
+	if (m_hydrateQueued) {
+		m_hydrateQueued = false;
+		QTimer::singleShot(0, this, &RewardsService::hydrateInbox);
+	}
 }
 
 bool RewardsService::updateReward(const QString &rewardId, const QJsonObject &changes, const QString &what,
@@ -453,6 +616,8 @@ int RewardsService::unresolvedCount() const
 
 void RewardsService::clearInbox()
 {
+	++m_hydrateGeneration; // a read in flight no longer fills the cleared inbox
+	m_hydrating = false;
 	m_inbox.clear();
 	emit inboxChanged();
 }
@@ -479,6 +644,11 @@ void RewardsService::onBus(const events::BusEvent &event)
 			m_inbox.pop_back();
 		emit inboxChanged();
 	} else if (event.kind == events::Kind::RedemptionUpdated) {
+		if (!event.isTest() && !t.groupId.isEmpty() && t.status != QLatin1String("unfulfilled")) {
+			if (m_settled.size() > 2000)
+				m_settled.clear(); // bounded; only guards a read that is in flight
+			m_settled.insert(t.groupId);
+		}
 		if (Redemption *d = find(t.groupId)) {
 			if (!t.status.isEmpty())
 				d->status = t.status;

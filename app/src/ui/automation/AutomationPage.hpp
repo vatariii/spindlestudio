@@ -28,6 +28,8 @@ class TwitchBroker;
 
 namespace spindle::ui {
 
+class RuleFlow;
+
 class AutomationPage final : public QFrame {
 	Q_OBJECT
 
@@ -37,6 +39,12 @@ public:
 
 	// "rules", "commands", "points" or "log".
 	void showTab(const QString &key);
+	// Rules as a Flow (cards, the default) or a List (table and dialog).
+	// Leaving the Flow with unsaved changes asks first; false when the owner
+	// kept editing.
+	bool setRulesView(bool flow);
+	bool rulesFlowView() const { return m_flowMode; }
+	RuleFlow *ruleFlow() const { return m_flow; }
 
 signals:
 	void openConnectionsRequested();
@@ -65,6 +73,7 @@ private:
 	void deleteRule(const QString &id);
 	void ruleToggled(QTreeWidgetItem *item, int column);
 	QString selectedRule(QTreeWidget *tree) const;
+	QString currentRule() const; // the rule the Rules tab's buttons act on
 	QString ruleStatus(const automation::Rule &rule, QString *tone, QString *tooltip) const;
 
 	QString selectedReward() const;
@@ -102,6 +111,10 @@ private:
 	QPushButton *m_testRule = nullptr;
 	QPushButton *m_deleteRule = nullptr;
 	QLabel *m_rulesNote = nullptr;
+	RuleFlow *m_flow = nullptr;
+	QPushButton *m_listView = nullptr;
+	QPushButton *m_flowView = nullptr;
+	bool m_flowMode = true;
 
 	// commands
 	QStackedWidget *m_commandsStack = nullptr;

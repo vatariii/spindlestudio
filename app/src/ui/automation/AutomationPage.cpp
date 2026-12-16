@@ -8,7 +8,10 @@
 #include "twitch/TwitchBroker.hpp"
 #include "ui/Theme.hpp"
 #include "ui/Widgets.hpp"
+#include "ui/Icons.hpp"
 #include "ui/automation/RuleDialog.hpp"
+#include "ui/automation/RuleEditing.hpp"
+#include "ui/automation/RuleFlow.hpp"
 
 #include <QButtonGroup>
 #include <QComboBox>
@@ -252,6 +255,7 @@ AutomationPage::AutomationPage(AutomationEngine *engine, RewardsService *rewards
 		b->setObjectName(QStringLiteral("AutomationMode") + modeKey(mode));
 		b->setProperty("toggle", true);
 		b->setCheckable(true);
+		holdCheckedWidth(b);
 		b->setFocusPolicy(Qt::StrongFocus);
 		b->setToolTip(tip);
 		b->setAccessibleName(QStringLiteral("Automation mode: %1").arg(text));
@@ -387,8 +391,37 @@ QWidget *AutomationPage::buildRulesTab()
 
 	QHBoxLayout *row = nullptr;
 	cv->addWidget(toolbar(card, &row));
+	// Flow (cards) or List (table): the same rules, the same saved model.
+	auto *viewGroup = new QButtonGroup(card);
+	viewGroup->setExclusive(true);
+	auto viewButton = [&](const QString &text, const QString &iconName, const QString &tip, const QString &name) {
+		auto *b = new QPushButton(icon(iconName), text, card);
+		b->setObjectName(name);
+		b->setProperty("toggle", true);
+		b->setCheckable(true);
+		holdCheckedWidth(b);
+		b->setToolTip(tip);
+		b->setAccessibleName(QStringLiteral("Show rules as a %1").arg(text.toLower()));
+		viewGroup->addButton(b);
+		row->addWidget(b);
+		return b;
+	};
+	m_flowView = viewButton(QStringLiteral("Flow"), QStringLiteral("route"),
+				QStringLiteral("Each rule as its steps: edit, reorder and trace them in place"),
+				QStringLiteral("AutomationFlowView"));
+	m_listView = viewButton(QStringLiteral("List"), QStringLiteral("list"),
+				QStringLiteral("One line per rule, edited in a dialog; easier with a screen reader"),
+				QStringLiteral("AutomationListView"));
+	connect(m_flowView, &QPushButton::clicked, this, [this]() { setRulesView(true); });
+	connect(m_listView, &QPushButton::clicked, this, [this]() { setRulesView(false); });
+	row->addSpacing(8);
 	auto *newRule = button(QStringLiteral("New rule…"), QStringLiteral("primary"), card);
-	connect(newRule, &QPushButton::clicked, this, [this]() { editRule(QString(), false); });
+	connect(newRule, &QPushButton::clicked, this, [this]() {
+		if (m_flowMode)
+			m_flow->newRule();
+		else
+			editRule(QString(), false);
+	});
 	row->addWidget(newRule);
 	m_starterButton = new QToolButton(card);
 	m_starterButton->setText(QStringLiteral("Add a starter"));
@@ -409,11 +442,22 @@ QWidget *AutomationPage::buildRulesTab()
 							       : QStringLiteral("There are already %1 rules.").arg(kMaxRules));
 				return;
 			}
-			m_rulesNote->setText(QStringLiteral("Added \"%1\", turned off. Check it with Edit, then turn it on.").arg(title));
+			if (m_flowMode) {
+				m_rulesNote->setText(m_flow->openRule(id)
+							     ? QStringLiteral("Added \"%1\", turned off. Its steps are below: "
+									      "change what you need, save, then turn it on.")
+								       .arg(title)
+							     : QStringLiteral("Added \"%1\", turned off. It is in the list on "
+									      "the left.")
+								       .arg(title));
+			} else {
+				m_rulesNote->setText(
+					QStringLiteral("Added \"%1\", turned off. Check it with Edit, then turn it on.").arg(title));
+				for (int i = 0; i < m_rulesTree->topLevelItemCount(); ++i)
+					if (m_rulesTree->topLevelItem(i)->data(0, kIdRole).toString() == id)
+						m_rulesTree->setCurrentItem(m_rulesTree->topLevelItem(i));
+			}
 			m_rulesNote->show();
-			for (int i = 0; i < m_rulesTree->topLevelItemCount(); ++i)
-				if (m_rulesTree->topLevelItem(i)->data(0, kIdRole).toString() == id)
-					m_rulesTree->setCurrentItem(m_rulesTree->topLevelItem(i));
 		});
 	}
 	menu->setToolTipsVisible(true);
@@ -425,8 +469,8 @@ QWidget *AutomationPage::buildRulesTab()
 	m_testRule->setToolTip(QStringLiteral("Sends a TEST event to this rule only. TEST events never write to Twitch."));
 	m_deleteRule = button(QStringLiteral("Delete"), QStringLiteral("danger"), card);
 	connect(m_editRule, &QPushButton::clicked, this, [this]() { editRule(selectedRule(m_rulesTree), false); });
-	connect(m_testRule, &QPushButton::clicked, this, [this]() { testRule(selectedRule(m_rulesTree)); });
-	connect(m_deleteRule, &QPushButton::clicked, this, [this]() { deleteRule(selectedRule(m_rulesTree)); });
+	connect(m_testRule, &QPushButton::clicked, this, [this]() { testRule(currentRule()); });
+	connect(m_deleteRule, &QPushButton::clicked, this, [this]() { deleteRule(currentRule()); });
 	row->addWidget(m_editRule);
 	row->addWidget(m_testRule);
 	row->addWidget(m_deleteRule);
@@ -453,7 +497,17 @@ QWidget *AutomationPage::buildRulesTab()
 	m_rulesStack->addWidget(emptyState(QStringLiteral("No rules yet.\nAdd a starter or make a new rule. Rules are "
 							  "saved turned off until you turn them on."),
 					   m_rulesStack));
+	m_flow = new RuleFlow(m_engine, m_rewards, m_rulesStack);
+	m_flow->setStatusProvider(
+		[this](const Rule &r, QString *tone, QString *tip) { return ruleStatus(r, tone, tip); });
+	connect(m_flow, &RuleFlow::currentChanged, this, &AutomationPage::updateRuleButtons);
+	m_rulesStack->addWidget(m_flow);
 	cv->addWidget(m_rulesStack, 1);
+	Studio *st = ruleedit::studio();
+	m_flowMode = !st || st->settings().workspace.automationView != QLatin1String("list");
+	m_flowView->setChecked(m_flowMode);
+	m_listView->setChecked(!m_flowMode);
+	m_editRule->setVisible(!m_flowMode);
 	v->addWidget(card, 1);
 	return page;
 }
@@ -832,8 +886,10 @@ void AutomationPage::refreshRules()
 			m_rulesTree->setCurrentItem(it);
 	}
 	m_filling = false;
-	m_rulesStack->setCurrentIndex(count == 0 ? 1 : 0);
+	m_rulesStack->setCurrentIndex(m_flowMode ? 2 : (count == 0 ? 1 : 0));
 	m_starterButton->setEnabled(!m_engine->readOnly());
+	if (m_flow)
+		m_flow->refreshStatus(); // scenes, sources and alerts change what a rule lacks
 	updateRuleButtons();
 }
 
@@ -1053,9 +1109,13 @@ void AutomationPage::refreshLog()
 
 void AutomationPage::updateRuleButtons()
 {
-	const bool rule = !selectedRule(m_rulesTree).isEmpty();
+	const bool rule = !currentRule().isEmpty();
 	m_editRule->setEnabled(rule && !m_engine->readOnly());
 	m_testRule->setEnabled(rule);
+	m_testRule->setToolTip(m_flowMode ? QStringLiteral("Sends a TEST event to the saved rule (Trace tries unsaved "
+							   "changes). TEST events never write to Twitch.")
+					  : QStringLiteral("Sends a TEST event to this rule only. TEST events never write "
+							   "to Twitch."));
 	m_deleteRule->setEnabled(rule && !m_engine->readOnly());
 	const bool cmd = !selectedRule(m_commandsTree).isEmpty();
 	m_editCommand->setEnabled(cmd && !m_engine->readOnly());
@@ -1176,6 +1236,51 @@ void AutomationPage::chooseMode(Mode mode)
 	refreshHeader();
 }
 
+QString AutomationPage::currentRule() const
+{
+	if (m_flowMode && m_flow)
+		return m_flow->isNew() ? QString() : m_flow->currentId();
+	return selectedRule(m_rulesTree);
+}
+
+bool AutomationPage::setRulesView(bool flow)
+{
+	if (flow != m_flowMode) {
+		if (!flow) {
+			// Leaving the Flow: unsaved changes are settled first.
+			if (!m_flow->settleChanges()) {
+				m_flowView->setChecked(true);
+				return false;
+			}
+			const QString id = m_flow->isNew() ? QString() : m_flow->currentId();
+			m_flowMode = false;
+			refreshRules();
+			for (int i = 0; i < m_rulesTree->topLevelItemCount(); ++i)
+				if (m_rulesTree->topLevelItem(i)->data(0, kIdRole).toString() == id)
+					m_rulesTree->setCurrentItem(m_rulesTree->topLevelItem(i));
+		} else {
+			const QString id = selectedRule(m_rulesTree);
+			m_flowMode = true;
+			refreshRules();
+			if (!id.isEmpty())
+				m_flow->openRule(id);
+		}
+		if (Studio *st = ruleedit::studio()) {
+			const QString view = flow ? QStringLiteral("flow") : QStringLiteral("list");
+			if (st->settings().workspace.automationView != view) {
+				st->settings().workspace.automationView = view;
+				st->saveSettings();
+			}
+		}
+	}
+	m_flowView->setChecked(m_flowMode);
+	m_listView->setChecked(!m_flowMode);
+	m_editRule->setVisible(!m_flowMode);
+	m_rulesNote->hide();
+	updateRuleButtons();
+	return true;
+}
+
 QString AutomationPage::selectedRule(QTreeWidget *tree) const
 {
 	const QList<QTreeWidgetItem *> sel = tree ? tree->selectedItems() : QList<QTreeWidgetItem *>();
@@ -1237,10 +1342,28 @@ void AutomationPage::deleteRule(const QString &id)
 	const auto r = m_engine->rule(id);
 	if (!r)
 		return;
+	const bool inFlow = m_flowMode && m_flow && m_flow->currentId() == id && !r->isCommand();
+	const bool unsaved = inFlow && m_flow->isDirty();
 	if (!confirm(this, r->isCommand() ? QStringLiteral("Delete command") : QStringLiteral("Delete rule"),
-		     QStringLiteral("Delete \"%1\"? Its log entries stay.").arg(r->name), QStringLiteral("Delete")))
+		     QStringLiteral("Delete \"%1\"?%2 Its log entries stay.")
+			     .arg(r->name, unsaved ? QStringLiteral(" Your unsaved changes to it go too.") : QString()),
+		     QStringLiteral("Delete")))
 		return;
+	// In the Flow, the rule after it opens next (or the one before).
+	QString next;
+	if (inFlow) {
+		QStringList ids;
+		for (const Rule &x : m_engine->rules())
+			if (!x.isCommand())
+				ids << x.id;
+		const int at = int(ids.indexOf(id));
+		if (at >= 0)
+			next = at + 1 < ids.size() ? ids.at(at + 1) : (at > 0 ? ids.at(at - 1) : QString());
+		m_flow->closeRule();
+	}
 	m_engine->removeRule(id);
+	if (!next.isEmpty())
+		m_flow->openRule(next);
 }
 
 void AutomationPage::ruleToggled(QTreeWidgetItem *item, int column)
