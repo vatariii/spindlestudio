@@ -435,10 +435,10 @@ void QaRunner::stepCreatorSoak()
 			const std::vector<Sample> &ss = st->samples;
 			// Warm-up covers filling the chat history and Activity (about 100 s) and the
 			// first visit of every page (one cycle is 240 s); 40 % of the run, at most 480 s.
-			// Over a long run the process heaps and the graphics driver keep settling for
-			// a while after the app's own stores are full (a one-time fill of their pools,
-			// about 30 MB here, flat after roughly 40 minutes), so a run of 30 minutes or
-			// more is judged on its second half, with tighter limits.
+			// Over a long run, memory outside the process heaps (graphics driver, Qt)
+			// keeps settling after the app's own stores are full: about 45 MB, level after
+			// roughly 70 minutes in a 2-hour run. So a run of 30 minutes or more is judged
+			// on its second half, with tighter limits.
 			const bool longRun = seconds >= 1800;
 			const double warmup = longRun ? seconds * 0.5 : std::clamp(seconds * 0.4, 20.0, 480.0);
 			const double growthLimit = longRun ? 12.0 : 24.0;
