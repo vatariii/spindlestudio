@@ -1,0 +1,32 @@
+Spindle Studio QA — tag s2-run1 — 2026-12-15T12:24:38
+[PASS] baseline (0 ms): Engine running with 2 scene(s)
+[PASS] secrets (71 ms): Credential Manager write/read/delete in the isolated QA namespace; value never in settings or log
+[PASS] redaction (43 ms): Secrets and secret-shaped values scrubbed from the log and the diagnostics export
+[PASS] twitch (1249 ms): Twitch broker offline checks: self-tests, fake events in Activity, EventSub de-duplication and age check, no tokens in settings
+[PASS] music (3413 ms): Music self-tests pass; Music page reads now playing and the Spindle queue read-only and stops reading when hidden
+[PASS] assets (2872 ms): Assets self-tests pass; a generated folder is indexed; the library lives in the app's own configuration
+[PASS] filters (4 ms): RNNoise, gate, EQ, compressor, limiter and gain added, reordered, bypassed and removed
+[PASS] test-pattern (2385 ms): Test pattern moves (3.33% of sampled preview pixels changed in 0.7 s)
+[PASS] transitions (15068 ms): 7 transition type(s) switched scenes
+[PASS] media (3644 ms): Looping MP4 and alpha WebM playing in one scene
+[SKIP] browser-source (0 ms): No browserUrl in the script
+[PASS] golive-sheet (1798 ms): Go Live sheet: needs a key, never shows it, says it is public, discloses Enhanced Broadcasting as not used, defaults to "Not now"; cancelled, stream stayed idle
+[PASS] stream-fail (2461 ms): Bad address and missing key refused; closed port failed visibly without showing Live
+[PASS] stream-local (14438 ms): Connecting → live → (listener killed) reconnecting → live → ended; both listener files written
+[PASS] stream-vod (8194 ms): Twitch service with VOD track (track 2) streamed to a local listener
+[PASS] record-av1 (12169 ms): Recorded Spindle 2026-12-15 12-23-52.mp4 with NVIDIA NVENC AV1
+[PASS] scene-crud (406 ms): create, duplicate, rename, reorder and delete changed engine state
+[PASS] scene-switch (930 ms): Switched program scene and back
+[PASS] audio (2514 ms): Meter live (peak -20.0 dBFS); mute, volume and track routing applied
+[PASS] settings (1354 ms): Invalid input refused; video reset to 1280x720@30 and restored
+[PASS] record (8624 ms): Recorded Spindle 2026-12-15 12-24-08.mp4 (10 MB)
+[PASS] error-path (2842 ms): Invalid folder refused with a visible error; next recording succeeded
+[PASS] migration (649 ms): Discovered, imported a copy (remote page held for review), loaded it, preserved nested scenes, groups and unknown data, A→B→A identical, rolled back
+[PASS] perf-sample (10109 ms): Idle preview held 60 fps (min 60), render max 3.156 ms
+[PASS] maximized (6732 ms): 6 pages captured maximised at 2560x1369
+[PASS] persist-write (26 ms): Wrote persistence markers; they are checked after a restart
+passed 25, failed 0, skipped 1, total 108419 ms
+Spindle Studio QA — tag s2-run2 — 2026-12-15T12:24:44
+[PASS] baseline (0 ms): Engine running with 2 scene(s)
+[PASS] persist-verify (12 ms): Scene, transform, transition and workspace values survived a restart
+passed 2, failed 0, skipped 0, total 2814 ms

@@ -1,0 +1,4 @@
+Spindle Studio QA — tag s3-run2 — 2026-12-15T12:14:07
+[PASS] baseline (0 ms): Engine running with 7 scene(s)
+[PASS] star-persist (4314 ms): Star stinger, second stinger and override survived the restart
+passed 2, failed 0, skipped 0, total 7107 ms

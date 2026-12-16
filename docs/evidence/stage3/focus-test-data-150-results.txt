@@ -1,0 +1,8 @@
+Spindle Studio QA — tag s3-focus — 2026-12-15T12:22:38
+[PASS] baseline (0 ms): Engine running with 2 scene(s)
+[PASS] chat (4404 ms): Chat lines, deletion, pause, bounded history and load
+[PASS] alertsync (37928 ms): Sync calibration recorded: one-file clip and alert, each started long after and right after loading
+[PASS] automation (28793 ms): Starters off, dry run traced only, validation and allowlist held, roles, thresholds, cooldowns, replay and queue limits applied, TEST never wrote to Twitch, fixture-live sends were single and never retried, redemptions completed only after success, foreign rewards read-only, restart never armed
+[PASS] insights (29298 ms): Real readings matched Windows, absent ones showed as unavailable, the history stayed bounded, a recording and a loopback test stream became sessions, history was kept only after it was turned on, and exports went only to the chosen file
+[PASS] pages (19406 ms): Captured 14 pages; no placeholder pages
+passed 6, failed 0, skipped 0, total 123248 ms

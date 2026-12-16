@@ -1,0 +1,5 @@
+Spindle Studio QA — tag s2-focus — 2026-12-15T19:13:14
+[PASS] baseline (0 ms): Engine running with 2 scene(s)
+[PASS] twitch-auth (10354 ms): Twitch sign-in: 11 mock checks passed
+[PASS] twitch (1211 ms): Twitch broker offline checks: self-tests, fake events in Activity, EventSub de-duplication and age check, no tokens in settings
+passed 3, failed 0, skipped 0, total 14510 ms

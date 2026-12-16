@@ -1,0 +1,4 @@
+Spindle Studio QA — tag s3-run1 — 2026-12-15T12:13:57
+[PASS] baseline (0 ms): Engine running with 2 scene(s)
+[PASS] star-migration (11537 ms): Star stinger restored from OBS, switched with alpha and a hidden cut; second stinger coexists
+passed 2, failed 0, skipped 0, total 14346 ms

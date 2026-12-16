@@ -1,0 +1,411 @@
+{
+  "star": {
+    "ownerFilesUnchanged": {
+      "files": 13,
+      "changed": 0,
+      "ok": true
+    },
+    "starRecording": {
+      "video": "h264 1920x1080",
+      "seconds": 7.701,
+      "rmsPer100ms": [
+        -24.073883,
+        -24.025083,
+        -24.114848,
+        -24.018074,
+        -24.098893,
+        -24.073863,
+        -24.068674,
+        -24.129381,
+        -24.046181,
+        -24.132708,
+        -24.102044,
+        -24.06779,
+        -24.064649,
+        -24.06922,
+        -24.084275,
+        -24.119041,
+        -24.115632,
+        -24.023472,
+        -24.138239,
+        -24.015449,
+        -24.553054,
+        -25.549121,
+        -26.613008,
+        -27.818745,
+        -29.38185,
+        -31.070822,
+        -33.264696,
+        -36.175123,
+        -40.545682,
+        -49.25166,
+        -53.228698,
+        -45.025729,
+        -40.718221,
+        -37.863171,
+        -35.721332,
+        -33.987013,
+        -32.537463,
+        -31.313177,
+        -30.234966,
+        -29.268604,
+        -28.402132,
+        -27.606557,
+        -26.890689,
+        -26.217597,
+        -25.5954,
+        -25.029184,
+        -24.481486,
+        -24.104148,
+        -24.088399,
+        -24.09708,
+        -24.094636,
+        -24.091874,
+        -24.089138,
+        -24.089813,
+        -24.264831,
+        -26.290981,
+        -29.65231,
+        -35.08362,
+        -47.545316,
+        -44.951125,
+        -38.789765,
+        -35.198564,
+        -32.64838,
+        -30.669091,
+        -29.07631,
+        -27.716956,
+        -26.541643,
+        -25.509873,
+        -24.593535,
+        -24.088866,
+        -24.092992,
+        -24.087059,
+        -24.086724,
+        -24.09315,
+        -24.085572,
+        -24.084279,
+        -25.0651
+      ],
+      "minRmsDb": -53.228698,
+      "ok": true
+    }
+  },
+  "focusOwnerFolders": {
+    "ownerFilesUnchanged": {
+      "files": 60,
+      "changed": 0,
+      "ok": true
+    },
+    "alertRecording": {
+      "size": "1920x1080",
+      "fps": 60,
+      "auditionProgramMaxChangedPx": 0,
+      "auditionProgramMaxRmsDb": -200,
+      "pictureStartAfterTestMs": 536,
+      "soundStartAfterTestMs": 536,
+      "soundFitCorrelation": 0.993,
+      "syncErrorMs": 0,
+      "ok": true
+    },
+    "alertSync": {
+      "fps": 60,
+      "boxEdges": 10,
+      "toneEdges": 10,
+      "plainFileToneMinusBoxMs": -40.5,
+      "alertToneMinusBoxMs": -30,
+      "segments": [
+        {
+          "label": "file, loaded long before",
+          "how": "file-early",
+          "boxAfterMarkMs": [
+            1100,
+            2600
+          ],
+          "toneAfterMarkMs": [
+            1055,
+            2555
+          ],
+          "toneMinusBoxMs": [
+            -45,
+            -45
+          ],
+          "ok": true
+        },
+        {
+          "label": "alert, first play",
+          "how": "alert",
+          "boxAfterMarkMs": [
+            1542,
+            3042
+          ],
+          "toneAfterMarkMs": [
+            1514,
+            3014
+          ],
+          "toneMinusBoxMs": [
+            -28.3,
+            -28.3
+          ],
+          "ok": true
+        },
+        {
+          "label": "file, loaded 0.3 s before",
+          "how": "file-late",
+          "boxAfterMarkMs": [
+            1103,
+            2603
+          ],
+          "toneAfterMarkMs": [
+            1055,
+            2555
+          ],
+          "toneMinusBoxMs": [
+            -48.3,
+            -48.3
+          ],
+          "ok": true
+        },
+        {
+          "label": "alert, second play",
+          "how": "alert",
+          "boxAfterMarkMs": [
+            1548,
+            3048
+          ],
+          "toneAfterMarkMs": [
+            1516,
+            3016
+          ],
+          "toneMinusBoxMs": [
+            -31.7,
+            -31.7
+          ],
+          "ok": true
+        },
+        {
+          "label": "file, loaded long before (again)",
+          "how": "file-early",
+          "boxAfterMarkMs": [
+            1112,
+            2612
+          ],
+          "toneAfterMarkMs": [
+            1084,
+            2584
+          ],
+          "toneMinusBoxMs": [
+            -28.3,
+            -28.3
+          ],
+          "ok": true
+        }
+      ],
+      "ok": true
+    }
+  },
+  "testData100": {
+    "ownerFilesUnchanged": {
+      "files": 13,
+      "changed": 0,
+      "ok": true
+    },
+    "alertSync": {
+      "fps": 60,
+      "boxEdges": 10,
+      "toneEdges": 10,
+      "plainFileToneMinusBoxMs": -48.3,
+      "alertToneMinusBoxMs": -31.6,
+      "segments": [
+        {
+          "label": "file, loaded long before",
+          "how": "file-early",
+          "boxAfterMarkMs": [
+            1111,
+            2611
+          ],
+          "toneAfterMarkMs": [
+            1059,
+            2559
+          ],
+          "toneMinusBoxMs": [
+            -51.7,
+            -51.7
+          ],
+          "ok": true
+        },
+        {
+          "label": "alert, first play",
+          "how": "alert",
+          "boxAfterMarkMs": [
+            1528,
+            3028
+          ],
+          "toneAfterMarkMs": [
+            1500,
+            3000
+          ],
+          "toneMinusBoxMs": [
+            -28.3,
+            -28.3
+          ],
+          "ok": true
+        },
+        {
+          "label": "file, loaded 0.3 s before",
+          "how": "file-late",
+          "boxAfterMarkMs": [
+            1103,
+            2603
+          ],
+          "toneAfterMarkMs": [
+            1058,
+            2558
+          ],
+          "toneMinusBoxMs": [
+            -45,
+            -45
+          ],
+          "ok": true
+        },
+        {
+          "label": "alert, second play",
+          "how": "alert",
+          "boxAfterMarkMs": [
+            1542,
+            3042
+          ],
+          "toneAfterMarkMs": [
+            1507,
+            3007
+          ],
+          "toneMinusBoxMs": [
+            -35,
+            -35
+          ],
+          "ok": true
+        },
+        {
+          "label": "file, loaded long before (again)",
+          "how": "file-early",
+          "boxAfterMarkMs": [
+            1113,
+            2613
+          ],
+          "toneAfterMarkMs": [
+            1065,
+            2565
+          ],
+          "toneMinusBoxMs": [
+            -48.3,
+            -48.3
+          ],
+          "ok": true
+        }
+      ],
+      "ok": true
+    }
+  },
+  "testData150": {
+    "ownerFilesUnchanged": {
+      "files": 13,
+      "changed": 0,
+      "ok": true
+    },
+    "alertSync": {
+      "fps": 60,
+      "boxEdges": 10,
+      "toneEdges": 10,
+      "plainFileToneMinusBoxMs": -49.4,
+      "alertToneMinusBoxMs": -26.7,
+      "segments": [
+        {
+          "label": "file, loaded long before",
+          "how": "file-early",
+          "boxAfterMarkMs": [
+            1138,
+            2638
+          ],
+          "toneAfterMarkMs": [
+            1100,
+            2600
+          ],
+          "toneMinusBoxMs": [
+            -38.3,
+            -38.3
+          ],
+          "ok": true
+        },
+        {
+          "label": "alert, first play",
+          "how": "alert",
+          "boxAfterMarkMs": [
+            1590,
+            3090
+          ],
+          "toneAfterMarkMs": [
+            1568,
+            3068
+          ],
+          "toneMinusBoxMs": [
+            -21.7,
+            -21.7
+          ],
+          "ok": true
+        },
+        {
+          "label": "file, loaded 0.3 s before",
+          "how": "file-late",
+          "boxAfterMarkMs": [
+            1137,
+            2637
+          ],
+          "toneAfterMarkMs": [
+            1082,
+            2582
+          ],
+          "toneMinusBoxMs": [
+            -55,
+            -55
+          ],
+          "ok": true
+        },
+        {
+          "label": "alert, second play",
+          "how": "alert",
+          "boxAfterMarkMs": [
+            1559,
+            3059
+          ],
+          "toneAfterMarkMs": [
+            1527,
+            3027
+          ],
+          "toneMinusBoxMs": [
+            -31.7,
+            -31.7
+          ],
+          "ok": true
+        },
+        {
+          "label": "file, loaded long before (again)",
+          "how": "file-early",
+          "boxAfterMarkMs": [
+            1125,
+            2625
+          ],
+          "toneAfterMarkMs": [
+            1070,
+            2570
+          ],
+          "toneMinusBoxMs": [
+            -55,
+            -55
+          ],
+          "ok": true
+        }
+      ],
+      "ok": true
+    }
+  }
+}

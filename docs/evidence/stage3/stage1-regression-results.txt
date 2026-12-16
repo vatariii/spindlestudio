@@ -1,0 +1,18 @@
+Spindle Studio QA — tag run1-100 — 2026-12-15T18:51:39
+[PASS] baseline (1 ms): Engine running with 2 scene(s)
+[PASS] screens (7636 ms): 9 screenshot(s); preview region shows rendered content
+[PASS] scene-crud (423 ms): create, duplicate, rename, reorder and delete changed engine state
+[PASS] scene-switch (952 ms): Switched program scene and back
+[PASS] visibility-transform (608 ms): Visibility, lock, transform, crop and order changed engine state
+[PASS] audio (2498 ms): Meter live (peak -20.0 dBFS); mute, volume and track routing applied
+[PASS] settings (1378 ms): Invalid input refused; video reset to 1280x720@30 and restored
+[PASS] record (10570 ms): Recorded Spindle 2026-12-15 18-51-14.mp4 (12 MB)
+[PASS] error-path (2852 ms): Invalid folder refused with a visible error; next recording succeeded
+[PASS] migration (835 ms): Discovered, imported a copy (remote page held for review), loaded it, preserved nested scenes, groups and unknown data, A→B→A identical, rolled back
+[PASS] perf-sample (10112 ms): Idle preview held 60 fps (min 59.02), render max 2.071 ms
+[PASS] persist-write (26 ms): Wrote persistence markers; they are checked after a restart
+passed 12, failed 0, skipped 0, total 42282 ms
+Spindle Studio QA — tag run2-restart — 2026-12-15T18:51:45
+[PASS] baseline (0 ms): Engine running with 2 scene(s)
+[PASS] persist-verify (15 ms): Scene, transform, transition and workspace values survived a restart
+passed 2, failed 0, skipped 0, total 2870 ms
