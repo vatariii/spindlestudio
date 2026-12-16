@@ -3,6 +3,7 @@
 
 #include "music/GsmtcReader.hpp"
 #include "music/NowPlayingTypes.hpp"
+#include "music/SpindleControl.hpp"
 #include "music/SpindleQueue.hpp"
 
 #include <QCoreApplication>
@@ -11,6 +12,8 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QTimeZone>
 #include <QTimer>
 #include <QUuid>
@@ -390,6 +393,26 @@ void testRequestMapping(Checks &c)
 	s.provider = QStringLiteral("fake_player");
 	const bool titled = s.providerName() == QStringLiteral("Fake Player");
 	c.check(synthetic && titled, QStringLiteral("Spindle mapping: provider names follow Spindle's display_name()"));
+
+	// Spindle 0.9.0's control snapshot: each item names its own service, and
+	// only Apple Music requests can be re-checked; an older owner names none.
+	const ControlSnapshot cs = ControlSnapshot::fromJson(QJsonObject{
+		{QStringLiteral("revision"), 3},
+		{QStringLiteral("provider"), QStringLiteral("Spotify")},
+		{QStringLiteral("items"),
+		 QJsonArray{QJsonObject{{QStringLiteral("id"), QStringLiteral("r1")},
+					{QStringLiteral("state"), QStringLiteral("uncertain")},
+					{QStringLiteral("provider"), QStringLiteral("apple_music")}},
+			    QJsonObject{{QStringLiteral("id"), QStringLiteral("r2")},
+					{QStringLiteral("state"), QStringLiteral("uncertain")},
+					{QStringLiteral("provider"), QStringLiteral("spotify")}},
+			    QJsonObject{{QStringLiteral("id"), QStringLiteral("r3")},
+					{QStringLiteral("state"), QStringLiteral("uncertain")}}}}});
+	const bool mixed = cs.items.size() == 3 && cs.provider == QStringLiteral("Spotify") &&
+			   cs.items[0].providerName() == QStringLiteral("Apple Music") && cs.items[0].canRetry() &&
+			   cs.items[1].providerName() == QStringLiteral("Spotify") && !cs.items[1].canRetry() &&
+			   cs.items[2].providerName().isEmpty() && cs.items[2].canRetry();
+	c.check(mixed, QStringLiteral("Spindle control: each item's own service; re-check offered for Apple Music only"));
 
 	SpindleRequest t;
 	t.status = QStringLiteral("verifying");

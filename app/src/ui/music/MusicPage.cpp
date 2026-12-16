@@ -10,6 +10,7 @@
 #include "ui/Theme.hpp"
 #include "ui/Widgets.hpp"
 
+#include <QScrollArea>
 #include <QScrollBar>
 #include <QComboBox>
 #include <QDialog>
@@ -34,6 +35,7 @@
 #include <QPushButton>
 #include <QShowEvent>
 #include <QSignalBlocker>
+#include <QTabWidget>
 #include <QToolButton>
 #include <QVBoxLayout>
 
@@ -166,39 +168,67 @@ void clearLayout(QVBoxLayout *lay)
 
 MusicPage::MusicPage(Studio *studio, music::NowPlayingService *nowPlaying, music::SpindleQueue *queue,
 		     music::SpindleControl *control, QWidget *parent)
-	: QScrollArea(parent),
+	: QWidget(parent),
 	  m_studio(studio),
 	  m_nowPlaying(nowPlaying),
 	  m_queue(queue),
 	  m_control(control)
 {
-	setWidgetResizable(true);
-	setFrameShape(QFrame::NoFrame);
-	// The Tonearm audition is a native child window; Qt's scroll blit can
-	// leave stale pixels around it, so repaint the viewport after a scroll.
-	connect(verticalScrollBar(), &QScrollBar::valueChanged, this, [this]() { viewport()->update(); });
-	auto *content = new QWidget(this);
+	// Each tab scrolls on its own; the page does not. The page was a scroll area with
+	// both bars off: it sized its content by the tabs' preferred height (the subtitle
+	// wraps, so the layout has a height for width), and on a short window the bottom of
+	// the tabs was cut off with no way to reach it.
+	QWidget *content = this;
 	auto *lay = new QVBoxLayout(content);
-	lay->setContentsMargins(28, 24, 28, 24);
-	lay->setSpacing(16);
+	lay->setContentsMargins(28, 24, 28, 0);
+	lay->setSpacing(12);
 	auto *head = new QHBoxLayout;
 	head->setSpacing(12);
 	head->addWidget(label(QStringLiteral("Music"), "PageTitle", content));
-	head->addWidget(label(QStringLiteral("What is playing, Spindle's song requests and the Tonearm overlay. Read on "
-					     "this PC; only Tonearm's animated artwork, if you allow it, uses the internet."),
-			      "Muted", content),
-			1, Qt::AlignBottom);
+	auto *subtitle = label(QStringLiteral("What is playing, Spindle's song requests and the Tonearm overlay. Read on "
+					      "this PC; only Tonearm's animated artwork, if you allow it, uses the internet."),
+			       "Muted", content);
+	subtitle->setWordWrap(true);
+	head->addWidget(subtitle, 1, Qt::AlignBottom);
 	lay->addLayout(head);
+
+	m_tabs = new QTabWidget(content);
+	m_tabs->setObjectName(QStringLiteral("MusicTabs"));
+	m_tabs->setDocumentMode(true);
+	m_tabs->setAccessibleName(QStringLiteral("Music sections"));
+
+	auto *playing = new QWidget;
+	auto *playingLay = new QVBoxLayout(playing);
+	playingLay->setContentsMargins(0, 12, 12, 24);
+	playingLay->setSpacing(16);
 	auto *top = new QHBoxLayout;
 	top->setSpacing(14);
-	top->addWidget(buildNowPlaying(content), 3);
-	top->addWidget(buildCompanion(content), 2);
-	lay->addLayout(top);
-	lay->addWidget(buildQueue(content));
-	lay->addWidget(buildOverlay(content));
-	lay->addWidget(buildRouting(content));
-	lay->addStretch(1);
-	setWidget(content);
+	top->addWidget(buildNowPlaying(playing), 3);
+	top->addWidget(buildCompanion(playing), 2);
+	playingLay->addLayout(top);
+	playingLay->addWidget(buildQueue(playing));
+	playingLay->addWidget(buildRouting(playing));
+	playingLay->addStretch(1);
+	m_playingTab = tabScroll(playing);
+	m_playingTab->setProperty("tabKey", QStringLiteral("playing"));
+	m_tabs->addTab(m_playingTab, QStringLiteral("Now playing"));
+
+	auto *tonearm = new QWidget;
+	auto *tonearmLay = new QVBoxLayout(tonearm);
+	tonearmLay->setContentsMargins(0, 12, 12, 24);
+	tonearmLay->setSpacing(16);
+	tonearmLay->addWidget(buildOverlay(tonearm));
+	tonearmLay->addStretch(1);
+	m_tonearmTab = tabScroll(tonearm);
+	m_tonearmTab->setProperty("tabKey", QStringLiteral("tonearm"));
+	// The Tonearm audition is a native child window; Qt's scroll blit can
+	// leave stale pixels around it, so repaint the viewport after a scroll.
+	connect(m_tonearmTab->verticalScrollBar(), &QScrollBar::valueChanged, this,
+		[this]() { m_tonearmTab->viewport()->update(); });
+	m_tabs->addTab(m_tonearmTab, QStringLiteral("Tonearm"));
+	m_tabs->setTabToolTip(1, QStringLiteral("The Tonearm Now Playing overlay: audition, apply and add to a scene."));
+	connect(m_tabs, &QTabWidget::currentChanged, this, [this]() { updateTonearmActive(); });
+	lay->addWidget(m_tabs, 1);
 
 	m_progressTimer.setInterval(500);
 	m_progressTimer.setTimerType(Qt::CoarseTimer);
@@ -270,17 +300,51 @@ MusicPage::MusicPage(Studio *studio, music::NowPlayingService *nowPlaying, music
 
 // --- visibility ----------------------------------------------------------------
 
+QScrollArea *MusicPage::tabScroll(QWidget *content)
+{
+	auto *scroll = new QScrollArea;
+	scroll->setObjectName(QStringLiteral("MusicTabScroll"));
+	scroll->setWidgetResizable(true);
+	scroll->setFrameShape(QFrame::NoFrame);
+	scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+	scroll->setStyleSheet(QStringLiteral("QScrollArea#MusicTabScroll, QScrollArea#MusicTabScroll > QWidget > QWidget "
+					     "{ background: transparent; }"));
+	scroll->setWidget(content);
+	return scroll;
+}
+
+void MusicPage::showTab(const QString &key)
+{
+	if (!m_tabs)
+		return;
+	for (int i = 0; i < m_tabs->count(); ++i)
+		if (m_tabs->widget(i)->property("tabKey").toString() == key) {
+			m_tabs->setCurrentIndex(i);
+			return;
+		}
+}
+
+QString MusicPage::currentTab() const
+{
+	return m_tabs && m_tabs->currentWidget() ? m_tabs->currentWidget()->property("tabKey").toString() : QString();
+}
+
+void MusicPage::updateTonearmActive()
+{
+	if (m_tonearm)
+		m_tonearm->setActive(isVisible() && m_tabs && m_tabs->currentWidget() == m_tonearmTab);
+}
+
 void MusicPage::showEvent(QShowEvent *event)
 {
-	QScrollArea::showEvent(event);
+	QWidget::showEvent(event);
 	if (m_nowPlaying)
 		m_nowPlaying->setWanted(this, true);
 	if (m_queue)
 		m_queue->setWanted(this, true);
 	if (m_control)
 		m_control->setWanted(this, true);
-	if (m_tonearm)
-		m_tonearm->setActive(true);
+	updateTonearmActive();
 	refreshNowPlaying();
 	refreshCompanion();
 	refreshQueue();
@@ -288,7 +352,7 @@ void MusicPage::showEvent(QShowEvent *event)
 
 void MusicPage::hideEvent(QHideEvent *event)
 {
-	QScrollArea::hideEvent(event);
+	QWidget::hideEvent(event);
 	m_progressTimer.stop();
 	if (m_tonearm)
 		m_tonearm->setActive(false);
@@ -386,9 +450,11 @@ QWidget *MusicPage::buildNowPlaying(QWidget *parent)
 	transport->addWidget(m_playPause);
 	transport->addWidget(m_next);
 	transport->addSpacing(8);
+	// Wraps beside the buttons: unwrapped, this sentence set the whole tab's
+	// minimum width and cut off the queue card on a compact window.
 	m_controlsHint = label(QString(), "Hint", m_npTrack);
-	transport->addWidget(m_controlsHint);
-	transport->addStretch(1);
+	m_controlsHint->setWordWrap(true);
+	transport->addWidget(m_controlsHint, 1);
 	info->addLayout(transport);
 	info->addStretch(1);
 	row->addLayout(info, 1);
@@ -605,7 +671,7 @@ void MusicPage::refreshQueue()
 		for (const music::ControlItem &item : cs.items) {
 			if (item.active()) {
 				++active;
-				m_queueListLay->addWidget(controlRow(item, m_queueList));
+				m_queueListLay->addWidget(controlRow(item, cs.provider, m_queueList));
 			}
 		}
 		for (int k = cs.items.size() - 1; k >= 0 && recent < kRecentRows; --k) {
@@ -868,8 +934,16 @@ QWidget *MusicPage::buildCompanion(QWidget *parent)
 	m_runChip->setToolTip(QStringLiteral("Detected from Spindle's single-instance pipe on this PC, without "
 					     "connecting to it. Any running Spindle counts, including a test copy."));
 	m_controlChip = chip(QString(), QString(), c);
+	m_controlRetry = button(QStringLiteral("Try again"), QStringLiteral("ghost"), c);
+	m_controlRetry->setToolTip(QStringLiteral("Open Spindle's control pipe again and repeat the account check."));
+	m_controlRetry->hide();
+	connect(m_controlRetry, &QPushButton::clicked, this, [this]() {
+		if (m_control)
+			m_control->reconnectNow();
+	});
 	head->addWidget(m_runChip);
 	head->addWidget(m_controlChip);
+	head->addWidget(m_controlRetry);
 	body->addLayout(head);
 	m_companionDetail = wrapped(QString(), "Muted", c);
 	body->addWidget(m_companionDetail);
@@ -954,6 +1028,7 @@ void MusicPage::refreshCompanion()
 	}
 	m_controlChip->setText(m_control ? m_control->stateText() : QStringLiteral("Read-only"));
 	setTone(m_controlChip, tone);
+	m_controlRetry->setVisible(m_control && state == State::Refused);
 	QString detail;
 	if (!m_control || state == State::Unavailable || state == State::Off || state == State::Connecting)
 		detail = QStringLiteral("Spindle is not offering control right now, so the queue below is read-only and "
@@ -1010,7 +1085,7 @@ void MusicPage::refreshCompanion()
 		m_lastResult->hide();
 }
 
-QWidget *MusicPage::controlRow(const music::ControlItem &r, QWidget *parent)
+QWidget *MusicPage::controlRow(const music::ControlItem &r, const QString &currentService, QWidget *parent)
 {
 	auto *row = new QFrame(parent);
 	row->setObjectName(QStringLiteral("SpindleControlRow"));
@@ -1032,6 +1107,10 @@ QWidget *MusicPage::controlRow(const music::ControlItem &r, QWidget *parent)
 	const QString when = ago(r.createdAt);
 	if (!when.isEmpty())
 		meta << QStringLiteral("requested %1").arg(when);
+	// A request taken under another music service than the one in use now.
+	const QString service = r.providerName();
+	if (!service.isEmpty() && service != currentService)
+		meta << service;
 	auto *sub = elidedLabel(meta.join(QStringLiteral(" · ")), row);
 	sub->setObjectName(QStringLiteral("Muted"));
 	text->addWidget(title);
@@ -1065,14 +1144,18 @@ QWidget *MusicPage::controlRow(const music::ControlItem &r, QWidget *parent)
 	add(QStringLiteral("Cancel request"), QStringLiteral("request.cancel"), r.canCancel());
 	add(QStringLiteral("Remove from Spindle's list…"), QStringLiteral("request.remove"),
 	    r.canRemove() && !r.canCancel());
-	add(QStringLiteral("Re-check delivery"), QStringLiteral("request.retry"), r.canRetry());
+	const bool otherService = !r.provider.isEmpty() && r.provider != QLatin1String("apple_music");
+	add(otherService ? QStringLiteral("Re-check delivery (Apple Music requests only)")
+			 : QStringLiteral("Re-check delivery"),
+	    QStringLiteral("request.retry"), r.canRetry());
 	add(QStringLiteral("It is in the player"), QStringLiteral("resolve.delivered"), r.canResolve());
 	add(QStringLiteral("It is not in the player"), QStringLiteral("resolve.not_delivered"), r.canResolve());
 	add(QStringLiteral("Mark played"), QStringLiteral("request.markPlayed"), r.canMarkPlayed());
 	more->setMenu(menu);
 	more->setEnabled(m_control && m_control->canChange());
 	h->addWidget(more);
-	row->setToolTip(r.stateDetail());
+	row->setToolTip(service.isEmpty() ? r.stateDetail()
+					  : r.stateDetail() + QStringLiteral("\nMusic service: %1").arg(service));
 	return row;
 }
 

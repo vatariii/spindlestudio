@@ -43,6 +43,16 @@ public:
 	void setSilent(bool silent) { m_silent = silent; }
 	// Delivery step length.
 	void setStepMs(int ms) { m_stepMs = ms; }
+	// Stage 4 protocol checks: hold back only the session.open or only the
+	// session.renew answers, shorten the lease, end the lease as if it had
+	// lapsed, and write raw bytes to every client.
+	void setSilentOpen(bool silent) { m_silentOpen = silent; }
+	void setSilentRenew(bool silent) { m_silentRenew = silent; }
+	void setLeaseSeconds(int seconds) { m_leaseSeconds = seconds; }
+	void revokeLease() { m_leaseHolder.clear(); }
+	void sendRaw(const QByteArray &bytes);
+	int renewConflicts() const { return m_renewConflicts; }
+	int opensAnswered() const { return m_opensAnswered; }
 
 	QString epoch() const { return m_epoch; }
 	qint64 revision() const { return m_revision; }
@@ -93,6 +103,11 @@ private:
 	int m_queueMax = 25;
 	QString m_policy = QStringLiteral("allow");
 	bool m_silent = false;
+	bool m_silentOpen = false;
+	bool m_silentRenew = false;
+	int m_leaseSeconds = 30;
+	int m_renewConflicts = 0;
+	int m_opensAnswered = 0;
 	int m_stepMs = 300;
 	int m_changes = 0;
 	int m_duplicates = 0;

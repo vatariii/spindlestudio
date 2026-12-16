@@ -97,6 +97,10 @@ struct SpindleRequest {
 	bool confirmedInPlayingNext() const;
 };
 
+// A music service's name as Spindle shows it (providers/session.py
+// display_name()): "apple_music" is "Apple Music", "fake_player" "Fake Player".
+QString providerDisplayName(const QString &providerId);
+
 struct SpindleQueueSnapshot {
 	enum class Status {
 		NotInstalled,       // no database file at the path

@@ -155,17 +155,22 @@ bool SpindleRequest::isActive() const
 	       status == QLatin1String("queued");
 }
 
-QString SpindleRequest::providerName() const
+QString providerDisplayName(const QString &providerId)
 {
 	// Spindle's providers/session.py display_name().
-	if (isApple(provider))
+	if (isApple(providerId))
 		return QStringLiteral("Apple Music");
-	if (provider == QLatin1String("synthetic"))
+	if (providerId == QLatin1String("synthetic"))
 		return QStringLiteral("Synthetic test provider");
-	QStringList words = provider.split(QLatin1Char('_'), Qt::SkipEmptyParts);
+	QStringList words = providerId.split(QLatin1Char('_'), Qt::SkipEmptyParts);
 	for (QString &w : words)
 		w = w.left(1).toUpper() + w.mid(1).toLower();
 	return words.join(QLatin1Char(' '));
+}
+
+QString SpindleRequest::providerName() const
+{
+	return providerDisplayName(provider);
 }
 
 SpindleRequest::State SpindleRequest::state() const

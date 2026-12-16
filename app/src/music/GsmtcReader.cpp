@@ -868,8 +868,16 @@ GsmtcReader::~GsmtcReader()
 
 void GsmtcReader::start()
 {
-	if (d->thread.joinable())
-		return;
+	if (d->thread.joinable()) {
+		{
+			std::lock_guard<std::mutex> lock(d->signal->mutex);
+			if (!d->signal->stop)
+				return; // already running
+		}
+		// The last run was asked to stop and is ending (its Windows call
+		// was cancelled): wait for it before starting again.
+		d->thread.join();
+	}
 	{
 		std::lock_guard<std::mutex> lock(d->signal->mutex);
 		d->signal->stop = false;
@@ -887,9 +895,19 @@ void GsmtcReader::stop()
 {
 	if (!d->thread.joinable())
 		return;
+	requestStop();
+	d->thread.join();
+}
+
+void GsmtcReader::requestStop()
+{
+	if (!d->thread.joinable())
+		return;
 	winrt::agile_ref<wf::IAsyncInfo> inflight;
 	{
 		std::lock_guard<std::mutex> lock(d->signal->mutex);
+		if (d->signal->stop)
+			return; // asked already; the call in flight was cancelled then
 		d->signal->stop = true;
 		inflight = d->signal->inflight;
 	}
@@ -902,12 +920,14 @@ void GsmtcReader::stop()
 			info.Cancel();
 	} catch (...) {
 	}
-	d->thread.join();
 }
 
 bool GsmtcReader::running() const
 {
-	return d->thread.joinable();
+	if (!d->thread.joinable())
+		return false;
+	std::lock_guard<std::mutex> lock(d->signal->mutex);
+	return !d->signal->stop;
 }
 
 void GsmtcReader::sendCommand(GsmtcCommand command, const std::wstring &appId)

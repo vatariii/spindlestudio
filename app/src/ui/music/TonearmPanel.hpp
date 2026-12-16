@@ -15,6 +15,8 @@
 // The copy exists only while the Music page is visible (setActive).
 #pragma once
 
+#include "engine/EngineTypes.hpp"
+
 #include <QJsonObject>
 #include <QPointer>
 #include <QTimer>
@@ -50,10 +52,20 @@ public:
 	~TonearmPanel() override;
 
 	static const char *typeId();
-	static QStringList presetIds();
-	static QStringList layoutIds();
-	// Tonearm's default canvas size for a preset and layout (style.cpp).
+	// Tonearm's own preset and layout lists (value, label), read from the
+	// loaded plugin when the panel is made; Tonearm 0.4.2's when it is not
+	// loaded or answers with nothing.
+	const QVector<engine::PropertyChoice> &presets() const { return m_presetChoices; }
+	const QVector<engine::PropertyChoice> &layouts() const { return m_layoutChoices; }
+	QStringList presetIds() const;
+	QStringList layoutIds() const;
+	bool inventoryFromPlugin() const { return m_inventoryLive; }
+	// Tonearm 0.4.2's default canvas size for a preset and layout (style.cpp);
+	// invalid for one it did not have (Tonearm then sets the size itself).
 	static QSize defaultSize(const QString &preset, const QString &layout);
+	// The presets and layouts Tonearm 0.4.2 had.
+	static QStringList knownPresetIds();
+	static QStringList knownLayoutIds();
 
 	// Creates the audition copy (true) or destroys it (false).
 	void setActive(bool active);
@@ -82,11 +94,18 @@ public:
 signals:
 	void pendingChanged(bool pending);
 
+public:
+	// Side by side needs both columns' minimum width; narrower than that the
+	// panel only needs the wider of the two (the controls go underneath).
+	QSize minimumSizeHint() const override;
+
 protected:
 	void showEvent(QShowEvent *event) override;
+	void resizeEvent(QResizeEvent *event) override;
 
 private:
 	QWidget *buildControls(QWidget *parent);
+	void fitColumns();
 	void refreshTargets();
 	void selectTarget(const QString &uuid);
 	void recreateAudition();
@@ -116,6 +135,8 @@ private:
 	QComboBox *m_targetCombo = nullptr;
 	QLabel *m_targetLabel = nullptr;
 	QVBoxLayout *m_auditionHost = nullptr;
+	QVBoxLayout *m_leftColumn = nullptr;
+	QWidget *m_controls = nullptr;
 	QLabel *m_auditionEmpty = nullptr;
 	QLabel *m_statusChip = nullptr;
 	QLabel *m_status = nullptr;
@@ -128,6 +149,10 @@ private:
 
 	QButtonGroup *m_presets = nullptr;
 	QButtonGroup *m_layouts = nullptr;
+	QVector<engine::PropertyChoice> m_presetChoices;
+	QVector<engine::PropertyChoice> m_layoutChoices;
+	bool m_inventoryLive = false;
+	void loadInventory();
 	QLabel *m_sizeNote = nullptr;
 	QCheckBox *m_showArtwork = nullptr;
 	QCheckBox *m_showAlbum = nullptr;

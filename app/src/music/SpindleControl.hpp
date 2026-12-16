@@ -7,21 +7,28 @@
 // to Spindle's database and never runs a second chat bot.
 //
 // Transport: a named pipe on this PC only, \\.\pipe\Vatari.Spindle.control.v1.<session id>.
-// Before anything is sent, the client checks that the process serving the
-// pipe runs in this Windows session under this Windows account
-// (GetNamedPipeServerProcessId, ProcessIdToSessionId, the token's user SID);
-// a pipe owned by anyone else is closed unread.
+// The client opens the pipe itself with SECURITY_IDENTIFICATION, so the
+// server can identify this process but never act as it. Before a byte is
+// read or written, it checks that the process serving the pipe runs in this
+// Windows session under this Windows account (GetNamedPipeServerProcessId,
+// ProcessIdToSessionId, the token's user SID); a pipe owned by anyone else is
+// closed unread and not retried until the user asks (reconnectNow()).
 //
 // Messages are single-line JSON objects (UTF-8, newline-terminated, at most
-// 64 KiB). Every request carries version, requestId, an idempotencyKey (for
+// 64 KiB). A change that would not fit is refused before anything is sent;
+// an incoming message that is too long or not a JSON object is a protocol
+// violation and closes the connection. Every request carries version, requestId, an idempotencyKey (for
 // changes), action, expectedRevision (for changes that depend on what the
 // user saw) and payload. Every reply carries requestId, result (accepted,
 // rejected, unavailable, conflict or uncertain), revision, reason and,
 // usually, a snapshot of the queue.
 //
 // Control needs a lease: session.open grants one owner at a time; a second
-// client is told "conflict" and stays read-only. The lease is renewed every
-// 10 s and expires after 30 s without renewal.
+// client is told "conflict" and stays read-only. session.open must be
+// answered within 5 s or the connection is dropped and retried. The lease is
+// renewed every 10 s and expires after 30 s without renewal: a refused
+// renewal asks for the lease again, and a lease that runs out unanswered
+// drops the connection.
 //
 // No reply within 5 s, or a dropped connection with a change in flight, is
 // reported as "uncertain": the change may or may not have happened. The same
@@ -66,6 +73,10 @@ struct ControlItem {
 	bool notSent = false;
 	bool streamer = false; // the streamer's own request
 	QDateTime createdAt;
+	// The request's own music service ("apple_music", "spotify"). Spindle 0.9.0
+	// can hold requests of more than one; an owner from before sends none.
+	QString provider;
+	QString providerName() const; // empty when the owner did not say
 
 	bool delivered() const { return state == QLatin1String("in_player"); }
 	bool active() const;
@@ -92,7 +103,7 @@ struct ControlSnapshot {
 	int queueMin = 0, queueMax = 200;
 	QString contentPolicy = QStringLiteral("allow"); // allow, clean, block
 	bool contentPolicySupported = true; // false: the owner has no such setting
-	QString provider;
+	QString provider; // the music service Spindle uses now, by name
 	QVector<ControlItem> items; // active first, in queue order; then recent
 	bool itemsTruncated = false; // the owner left items out to fit one message
 	QJsonObject raw;
@@ -167,6 +178,14 @@ public:
 	// Server identity checks (also used by tests).
 	static bool serverIsSameUserAndSession(quintptr pipeHandle, QString *why);
 
+	// QA: renew more often than every 10 s so lease checks finish quickly.
+	void setRenewIntervalForTesting(int ms) { m_renew.setInterval(ms); }
+
+	// Counters for QA and diagnostics.
+	int handshakeTimeouts() const { return m_handshakeTimeouts; }
+	int leaseLosses() const { return m_leaseLosses; }
+	int protocolViolations() const { return m_violations; }
+
 signals:
 	void stateChanged(State state);
 	void snapshotChanged();
@@ -185,11 +204,21 @@ private:
 	void onDisconnected();
 	void onReadyRead();
 	void handleMessage(const QJsonObject &msg);
-	void writeMessage(const QJsonObject &msg);
+	// One newline-terminated line, or empty when it would exceed 64 KiB.
+	static QByteArray encode(const QJsonObject &msg);
+	bool writeMessage(const QJsonObject &msg);
+	bool writeLine(const QByteArray &line);
 	void failPending(const QString &reason);
 	void checkTimeouts();
 	void scheduleRetry();
 	void openSession();
+	void onOpenTimeout();
+	void sendRenew();
+	void leaseLost(const QString &why);
+	void protocolViolation(const char *what);
+	void resetSession();
+	void dropSocket();
+	QString fullPipePath() const;
 
 	QString m_pipeName;
 	QLocalSocket *m_socket = nullptr;
@@ -200,6 +229,14 @@ private:
 	QString m_epoch;
 	int m_restarts = 0;
 	QString m_openRequest;
+	QDateTime m_openSentAt;
+	QString m_renewRequest;
+	QDateTime m_renewSentAt;
+	QDateTime m_leaseValidUntil;
+	int m_leaseSeconds = 30;
+	int m_handshakeTimeouts = 0;
+	int m_leaseLosses = 0;
+	int m_violations = 0;
 	ControlSnapshot m_snapshot;
 	ControlReply m_lastReply;
 	QHash<QString, Pending> m_pending;
@@ -207,6 +244,7 @@ private:
 	QTimer m_retry;
 	QTimer m_renew;
 	QTimer m_timeouts;
+	QTimer m_openTimer;
 	int m_backoffMs = 2000;
 };
 

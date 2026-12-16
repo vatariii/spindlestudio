@@ -15,7 +15,6 @@ namespace spindle::music {
 namespace {
 
 constexpr int kIdempotencyCache = 256;
-constexpr int kLeaseSeconds = 30;
 
 QString newId()
 {
@@ -135,9 +134,16 @@ void SpindleFakeOwner::onReadyRead(QLocalSocket *socket)
 		const QJsonDocument doc = QJsonDocument::fromJson(line);
 		if (!doc.isObject())
 			continue;
-		const QJsonObject answer = handle(socket, doc.object());
-		if (!m_silent && !answer.isEmpty())
+		const QJsonObject msg = doc.object();
+		const QString action = msg.value(QStringLiteral("action")).toString();
+		const QJsonObject answer = handle(socket, msg);
+		const bool held = m_silent || (m_silentOpen && action == QLatin1String("session.open")) ||
+				  (m_silentRenew && action == QLatin1String("session.renew"));
+		if (!held && !answer.isEmpty()) {
+			if (action == QLatin1String("session.open"))
+				++m_opensAnswered;
 			send(socket, answer);
+		}
 		if (!m_clients.contains(socket))
 			return;
 	}
@@ -191,23 +197,26 @@ QJsonObject SpindleFakeOwner::handle(QLocalSocket *socket, const QJsonObject &ms
 		client.leaseId = newId();
 		client.subscribed = p.value(QStringLiteral("subscribe")).toBool();
 		m_leaseHolder = client.leaseId;
-		m_leaseExpires = now.addSecs(kLeaseSeconds);
+		m_leaseExpires = now.addSecs(m_leaseSeconds);
 		return reply(msg, QStringLiteral("accepted"), QString(),
 			     QJsonObject{{QStringLiteral("leaseId"), client.leaseId},
 					 {QStringLiteral("sessionEpoch"), m_epoch},
-					 {QStringLiteral("leaseSeconds"), kLeaseSeconds}});
+					 {QStringLiteral("leaseSeconds"), m_leaseSeconds}});
 	}
 	if (action == QLatin1String("queue.snapshot"))
 		return reply(msg, QStringLiteral("accepted"), QString());
 
 	const QString lease = msg.value(QStringLiteral("leaseId")).toString();
 	if (action == QLatin1String("session.renew") || action == QLatin1String("session.close")) {
-		if (lease.isEmpty() || lease != m_leaseHolder)
+		if (lease.isEmpty() || lease != m_leaseHolder) {
+			if (action == QLatin1String("session.renew"))
+				++m_renewConflicts;
 			return reply(msg, QStringLiteral("conflict"), QStringLiteral("The lease is not held."));
+		}
 		if (action == QLatin1String("session.close"))
 			m_leaseHolder.clear();
 		else
-			m_leaseExpires = now.addSecs(kLeaseSeconds);
+			m_leaseExpires = now.addSecs(m_leaseSeconds);
 		return reply(msg, QStringLiteral("accepted"), QString());
 	}
 
@@ -429,6 +438,14 @@ void SpindleFakeOwner::send(QLocalSocket *socket, const QJsonObject &msg)
 	line.append('\n');
 	socket->write(line);
 	socket->flush();
+}
+
+void SpindleFakeOwner::sendRaw(const QByteArray &bytes)
+{
+	for (auto it = m_clients.begin(); it != m_clients.end(); ++it) {
+		it.key()->write(bytes);
+		it.key()->flush();
+	}
 }
 
 void SpindleFakeOwner::broadcast()

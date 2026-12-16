@@ -14,19 +14,26 @@
 //    (TonearmPanel); the live overlay changes only on Apply.
 //  * Audio routing: where music sources and tracks are set.
 //
+// The page has two tabs, each scrolling on its own when the window is short:
+// "Now playing" (the track, Spindle's companion state, the request queue and
+// routing) and "Tonearm" (the overlay workstation). The page itself never
+// scrolls, so there is no scroll area inside another one.
+//
 // Nothing polls while the page is hidden: the progress clock stops, Spindle's
 // queue is no longer checked, the control connection is released and the
 // Tonearm audition copy is destroyed.
 #pragma once
 
-#include <QScrollArea>
 #include <QString>
 #include <QTimer>
+#include <QWidget>
 
 #include <cstdint>
 
 class QComboBox;
 class QLabel;
+class QScrollArea;
+class QTabWidget;
 class QProgressBar;
 class QPushButton;
 class QToolButton;
@@ -49,7 +56,7 @@ namespace spindle::ui {
 
 class TonearmPanel;
 
-class MusicPage final : public QScrollArea {
+class MusicPage final : public QWidget {
 	Q_OBJECT
 
 public:
@@ -58,6 +65,10 @@ public:
 		  music::SpindleControl *control, QWidget *parent = nullptr);
 
 	TonearmPanel *tonearm() const { return m_tonearm; }
+
+	// Tab keys: "playing" and "tonearm". Unknown keys are ignored.
+	void showTab(const QString &key);
+	QString currentTab() const;
 
 signals:
 	// Asks the main window to show another page (key "audio").
@@ -73,6 +84,9 @@ private:
 	QWidget *buildCompanion(QWidget *parent);
 	QWidget *buildOverlay(QWidget *parent);
 	QWidget *buildRouting(QWidget *parent);
+	QScrollArea *tabScroll(QWidget *content);
+	// The Tonearm audition copy exists only while its tab is in view.
+	void updateTonearmActive();
 
 	void refreshNowPlaying();
 	void refreshProgress();
@@ -83,7 +97,8 @@ private:
 	QWidget *queueRow(const music::SpindleRequest &request, QWidget *parent) const;
 	QWidget *recentRow(const music::SpindleRequest &request, QWidget *parent) const;
 
-	QWidget *controlRow(const music::ControlItem &item, QWidget *parent);
+	// currentService: the service Spindle uses now; a request of another one says so.
+	QWidget *controlRow(const music::ControlItem &item, const QString &currentService, QWidget *parent);
 	void refreshCompanion();
 	void runAction(const music::ControlItem &item, const QString &action);
 	void addRequest();
@@ -130,6 +145,7 @@ private:
 
 	// Spindle companion and control
 	QLabel *m_controlChip = nullptr;
+	QPushButton *m_controlRetry = nullptr; // only after a refused pipe, which is not retried on its own
 	QLabel *m_companionDetail = nullptr;
 	QPushButton *m_requestsToggle = nullptr;
 	QPushButton *m_limits = nullptr;
@@ -141,6 +157,10 @@ private:
 
 	// Tonearm
 	TonearmPanel *m_tonearm = nullptr;
+
+	QTabWidget *m_tabs = nullptr;
+	QScrollArea *m_playingTab = nullptr;
+	QScrollArea *m_tonearmTab = nullptr;
 };
 
 } // namespace spindle::ui

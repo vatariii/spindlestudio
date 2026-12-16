@@ -61,7 +61,9 @@ void NowPlayingService::start()
 
 void NowPlayingService::stop()
 {
-	m_reader->stop();
+	// The reader winds down on its own thread; the UI never waits for
+	// Windows here (the destructor and the next start() join it).
+	m_reader->requestStop();
 }
 
 void NowPlayingService::setWanted(const void *viewer, bool wanted)

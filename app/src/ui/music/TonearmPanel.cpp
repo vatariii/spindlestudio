@@ -21,9 +21,13 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QResizeEvent>
 #include <QShowEvent>
 #include <QSignalBlocker>
 #include <QVBoxLayout>
+
+#include <algorithm>
+#include <iterator>
 
 namespace spindle::ui {
 
@@ -34,7 +38,9 @@ struct Choice {
 	const char *label;
 };
 
-// Tonearm 0.4.2 ids (src/core/style.cpp presetList, layouts).
+// Tonearm 0.4.2's ids (src/core/style.cpp presetList, layouts): what the panel
+// offers when Tonearm is not loaded, and the labels used when its own are not
+// translated. The panel otherwise takes the lists from the plugin.
 const Choice kPresets[] = {
 	{"glass", "Glass"},         {"minimal", "Minimal"}, {"neon", "Neon"},           {"editorial", "Editorial"},
 	{"turntable", "Turntable"}, {"apex", "Apex"},       {"halo", "Halo"},           {"frequency", "Frequency"},
@@ -111,7 +117,7 @@ const char *TonearmPanel::typeId()
 	return "tonearm_now_playing";
 }
 
-QStringList TonearmPanel::presetIds()
+QStringList TonearmPanel::knownPresetIds()
 {
 	QStringList ids;
 	for (const Choice &c : kPresets)
@@ -119,7 +125,7 @@ QStringList TonearmPanel::presetIds()
 	return ids;
 }
 
-QStringList TonearmPanel::layoutIds()
+QStringList TonearmPanel::knownLayoutIds()
 {
 	QStringList ids;
 	for (const Choice &c : kLayouts)
@@ -127,9 +133,59 @@ QStringList TonearmPanel::layoutIds()
 	return ids;
 }
 
+QStringList TonearmPanel::presetIds() const
+{
+	QStringList ids;
+	for (const engine::PropertyChoice &c : m_presetChoices)
+		ids << c.value;
+	return ids;
+}
+
+QStringList TonearmPanel::layoutIds() const
+{
+	QStringList ids;
+	for (const engine::PropertyChoice &c : m_layoutChoices)
+		ids << c.value;
+	return ids;
+}
+
+void TonearmPanel::loadInventory()
+{
+	// A label Tonearm could not translate comes back as its key
+	// ("Preset.glass"): the built-in word, or the id, reads better.
+	auto read = [this](const char *key, const Choice *known, size_t knownCount, const char *keyPrefix) {
+		QVector<engine::PropertyChoice> out;
+		const QVector<engine::PropertyChoice> live =
+			m_studio && m_studio->engine()
+				? m_studio->engine()->sourceTypeChoices(QString::fromLatin1(typeId()), QString::fromLatin1(key))
+				: QVector<engine::PropertyChoice>();
+		for (engine::PropertyChoice c : live) {
+			if (c.label.isEmpty() || c.label.startsWith(QLatin1String(keyPrefix))) {
+				c.label = c.value.left(1).toUpper() + c.value.mid(1);
+				for (size_t i = 0; i < knownCount; i++)
+					if (c.value == QLatin1String(known[i].id))
+						c.label = QString::fromUtf8(known[i].label);
+			}
+			out.append(c);
+		}
+		return out;
+	};
+	m_presetChoices = read("preset", kPresets, std::size(kPresets), "Preset.");
+	m_layoutChoices = read("layout", kLayouts, std::size(kLayouts), "Layout.");
+	m_inventoryLive = !m_presetChoices.isEmpty() && !m_layoutChoices.isEmpty();
+	if (!m_inventoryLive) {
+		m_presetChoices.clear();
+		m_layoutChoices.clear();
+		for (const Choice &c : kPresets)
+			m_presetChoices.append({QString::fromLatin1(c.id), QString::fromUtf8(c.label)});
+		for (const Choice &c : kLayouts)
+			m_layoutChoices.append({QString::fromLatin1(c.id), QString::fromUtf8(c.label)});
+	}
+}
+
 QSize TonearmPanel::defaultSize(const QString &preset, const QString &layout)
 {
-	const int li = layoutIds().indexOf(layout);
+	const int li = knownLayoutIds().indexOf(layout);
 	for (const SizeRow &r : kSizes)
 		if (preset == QLatin1String(r.preset) && li >= 0)
 			return QSize(r.w[li], r.h[li]);
@@ -141,6 +197,7 @@ TonearmPanel::TonearmPanel(Studio *studio, music::NowPlayingService *nowPlaying,
 	  m_studio(studio),
 	  m_nowPlaying(nowPlaying)
 {
+	loadInventory();
 	auto *lay = new QHBoxLayout(this);
 	lay->setContentsMargins(0, 0, 0, 0);
 	lay->setSpacing(20);
@@ -196,9 +253,11 @@ TonearmPanel::TonearmPanel(Studio *studio, music::NowPlayingService *nowPlaying,
 	m_error->hide();
 	left->addWidget(m_error);
 	left->addStretch(1);
+	m_leftColumn = left;
 	lay->addLayout(left, 5);
 
-	lay->addWidget(buildControls(this), 4);
+	m_controls = buildControls(this);
+	lay->addWidget(m_controls, 4);
 
 	m_resync.setSingleShot(true);
 	// Tonearm rewrites the look keys on its next video tick after a preset
@@ -278,6 +337,39 @@ void TonearmPanel::showEvent(QShowEvent *event)
 
 // --- controls ------------------------------------------------------------------------
 
+QSize TonearmPanel::minimumSizeHint() const
+{
+	QSize size = QWidget::minimumSizeHint();
+	if (m_leftColumn && m_controls)
+		size.setWidth(std::max(m_leftColumn->minimumSize().width(), m_controls->minimumSizeHint().width()));
+	return size;
+}
+
+void TonearmPanel::resizeEvent(QResizeEvent *event)
+{
+	QWidget::resizeEvent(event);
+	fitColumns();
+}
+
+// The audition and the controls sit side by side when both fit. On a narrower
+// window the controls move under the audition (the tab scrolls), instead of
+// running past the edge where the tab cannot scroll sideways.
+void TonearmPanel::fitColumns()
+{
+	auto *box = qobject_cast<QBoxLayout *>(layout());
+	if (!box || !m_leftColumn || !m_controls)
+		return;
+	const int need = m_leftColumn->minimumSize().width() + box->spacing() + m_controls->minimumSizeHint().width();
+	const bool sideBySide = width() >= need;
+	const QBoxLayout::Direction direction = sideBySide ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom;
+	if (box->direction() == direction)
+		return;
+	box->setDirection(direction);
+	box->setStretch(0, sideBySide ? 5 : 0);
+	box->setStretch(1, sideBySide ? 4 : 1);
+	updateGeometry();
+}
+
 QWidget *TonearmPanel::buildControls(QWidget *parent)
 {
 	auto *w = new QWidget(parent);
@@ -292,12 +384,13 @@ QWidget *TonearmPanel::buildControls(QWidget *parent)
 	m_presets = new QButtonGroup(w);
 	m_presets->setExclusive(true);
 	int i = 0;
-	for (const Choice &p : kPresets) {
-		auto *b = new QPushButton(QString::fromLatin1(p.label), w);
+	for (const engine::PropertyChoice &p : m_presetChoices) {
+		auto *b = new QPushButton(p.label, w);
 		b->setCheckable(true);
 		b->setProperty("toggle", true);
-		b->setProperty("id", QString::fromLatin1(p.id));
-		b->setAccessibleName(QStringLiteral("Preset %1").arg(QString::fromLatin1(p.label)));
+		holdCheckedWidth(b);
+		b->setProperty("id", p.value);
+		b->setAccessibleName(QStringLiteral("Preset %1").arg(p.label));
 		m_presets->addButton(b, i);
 		grid->addWidget(b, i / 5, i % 5);
 		++i;
@@ -310,12 +403,13 @@ QWidget *TonearmPanel::buildControls(QWidget *parent)
 	m_layouts = new QButtonGroup(w);
 	m_layouts->setExclusive(true);
 	i = 0;
-	for (const Choice &l : kLayouts) {
-		auto *b = new QPushButton(QString::fromLatin1(l.label), w);
+	for (const engine::PropertyChoice &l : m_layoutChoices) {
+		auto *b = new QPushButton(l.label, w);
 		b->setCheckable(true);
 		b->setProperty("toggle", true);
-		b->setProperty("id", QString::fromLatin1(l.id));
-		b->setAccessibleName(QStringLiteral("Layout %1").arg(QString::fromLatin1(l.label)));
+		holdCheckedWidth(b);
+		b->setProperty("id", l.value);
+		b->setAccessibleName(QStringLiteral("Layout %1").arg(l.label));
 		m_layouts->addButton(b, i++);
 		layouts->addWidget(b);
 	}
@@ -325,10 +419,12 @@ QWidget *TonearmPanel::buildControls(QWidget *parent)
 	v->addWidget(m_sizeNote);
 
 	connect(m_presets, &QButtonGroup::idClicked, this, [this](int id) {
-		change(QJsonObject{{QStringLiteral("preset"), QString::fromLatin1(kPresets[id].id)}});
+		if (id >= 0 && id < m_presetChoices.size())
+			change(QJsonObject{{QStringLiteral("preset"), m_presetChoices.at(id).value}});
 	});
 	connect(m_layouts, &QButtonGroup::idClicked, this, [this](int id) {
-		change(QJsonObject{{QStringLiteral("layout"), QString::fromLatin1(kLayouts[id].id)}});
+		if (id >= 0 && id < m_layoutChoices.size())
+			change(QJsonObject{{QStringLiteral("layout"), m_layoutChoices.at(id).value}});
 	});
 
 	// Content.
@@ -773,12 +869,17 @@ void TonearmPanel::syncControls()
 		m_freqSource->setCurrentIndex(fi);
 	}
 	const QSize size = defaultSize(preset, layout);
-	m_sizeNote->setText(QStringLiteral("Default size for this preset and layout: %1 × %2 px. A new preset rewrites "
-					   "colours, fonts and text size; a new layout also resets the size%3.")
-				    .arg(size.width())
-				    .arg(size.height())
-				    .arg(layout == QLatin1String("compact") ? QStringLiteral(" and hides album and time")
-									    : QString()));
+	const QString compactNote =
+		layout == QLatin1String("compact") ? QStringLiteral(" and hides album and time") : QString();
+	m_sizeNote->setText(size.isValid()
+				    ? QStringLiteral("Default size for this preset and layout: %1 × %2 px. A new preset "
+						     "rewrites colours, fonts and text size; a new layout also resets the size%3.")
+					      .arg(size.width())
+					      .arg(size.height())
+					      .arg(compactNote)
+				    : QStringLiteral("Tonearm sets the default size for this preset and layout. A new preset "
+						     "rewrites colours, fonts and text size; a new layout also resets the size%1.")
+					      .arg(compactNote));
 	m_syncing = false;
 	updateVisibility();
 	updateStatus();
