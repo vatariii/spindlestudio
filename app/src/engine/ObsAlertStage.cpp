@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
 
 namespace spindle::engine {
 
@@ -22,13 +23,13 @@ constexpr const char *kLevelFilterName = "Studio alert level";
 
 // The per-event level of a program alert. It is a gain filter Studio manages,
 // so the source's own volume stays the user's mixer fader and is never reset
-// by an alert. Returns false when no gain filter is available.
+// by an alert. Returns false when the level cannot be applied that way.
 bool setAlertLevel(obs_source_t *source, double linear)
 {
 	if (!source)
 		return true;
 	if (!obs_source_get_display_name(kGainType))
-		return false; // libobs would create an unusable placeholder for an unknown type
+		return linear >= 0.999; // full level needs no filter; libobs would create a placeholder
 	OBSSourceAutoRelease filter = obs_source_get_filter_by_name(source, kLevelFilterName);
 	if (filter && !isManagedFilter(filter))
 		filter = nullptr; // a filter of the user's that happens to share the name
@@ -134,6 +135,80 @@ bool isText(obs_sceneitem_t *item)
 	obs_source_t *s = item ? obs_sceneitem_get_source(item) : nullptr;
 	const char *id = s ? obs_source_get_unversioned_id(s) : nullptr;
 	return id && (strcmp(id, "text_gdiplus") == 0 || strcmp(id, "text_ft2_source") == 0);
+}
+
+// A media source has opened its file and decoded its first frames: the
+// media thread's next timestamp is past zero (it is zero until then, and
+// again for the moment a rewind takes). Reading it does not touch the
+// demuxer, which the media thread may still be opening.
+bool firstFramesDecoded(obs_source_t *source)
+{
+	return source && obs_source_media_get_time(source) > 0;
+}
+
+void setItemsVisible(obs_scene_t *scene, int64_t video, int64_t audio, int64_t caption, bool showAudio,
+		     bool showCaption)
+{
+	struct Change {
+		int64_t video, audio, caption;
+		bool showAudio, showCaption;
+	} change{video, audio, caption, showAudio, showCaption};
+	// One scene lock for the three: no render or audio mix sees a partial change.
+	obs_scene_atomic_update(
+		scene,
+		[](void *param, obs_scene_t *s) {
+			const auto *c = static_cast<const Change *>(param);
+			obs_sceneitem_t *v = obs_scene_find_sceneitem_by_id(s, c->video);
+			obs_sceneitem_t *a = obs_scene_find_sceneitem_by_id(s, c->audio);
+			obs_sceneitem_t *t = obs_scene_find_sceneitem_by_id(s, c->caption);
+			if (v)
+				obs_sceneitem_set_visible(v, true);
+			if (a)
+				obs_sceneitem_set_visible(a, c->showAudio);
+			if (t)
+				obs_sceneitem_set_visible(t, c->showCaption);
+		},
+		&change);
+}
+
+// A program start, run by the graphics thread after a frame's render and
+// before the next frame's source tick (see the header).
+struct ProgramStart {
+	std::shared_ptr<ObsAlertStage::StartGate> gate;
+	uint64_t generation = 0;
+	OBSWeakSource scene;
+	int64_t video = 0;
+	int64_t audio = 0;
+	int64_t caption = 0;
+	bool sound = false;
+	bool showCaption = false;
+};
+
+void runProgramStart(void *param)
+{
+	std::unique_ptr<ProgramStart> start(static_cast<ProgramStart *>(param));
+	std::lock_guard<std::mutex> lock(start->gate->mutex);
+	if (start->gate->generation != start->generation)
+		return; // stopped before the graphics thread got to it
+	OBSSourceAutoRelease src = obs_weak_source_get_source(start->scene);
+	if (!src || obs_source_removed(src))
+		return;
+	obs_scene_t *scene = obs_scene_from_source(src);
+	if (!scene)
+		return;
+	if (start->sound) {
+		OBSSceneItem item = obs_scene_find_sceneitem_by_id(scene, start->audio);
+		obs_source_t *sound = item ? obs_sceneitem_get_source(item) : nullptr;
+		const char *id = sound ? obs_source_get_unversioned_id(sound) : nullptr;
+		if (id && strcmp(id, kMediaType) == 0) {
+			// Clears the source's audio timing (libobs 33: setting the flag
+			// resets timing and buffered audio); the flag itself only acts on
+			// unbuffered sources, and is put back at once.
+			obs_source_set_async_decoupled(sound, true);
+			obs_source_set_async_decoupled(sound, false);
+		}
+	}
+	setItemsVisible(scene, start->video, start->audio, start->caption, start->sound, start->showCaption);
 }
 
 obs_sceneitem_t *addPrivate(obs_scene_t *scene, const char *typeId, const char *name, obs_data_t *settings)
@@ -313,14 +388,18 @@ bool ObsAlertStage::load(const AlertCue &cue, QString *error)
 			*error = QStringLiteral("The alert scene is missing its picture, sound or caption layer.");
 		return false;
 	}
-	if (cue.videoFile.isEmpty() || !QFileInfo(cue.videoFile).isFile()) {
+	// The caller checked the files on a worker thread (AlertEngine); a file
+	// that disappears since then fails to open, and ready() never comes.
+	if (cue.videoFile.isEmpty()) {
 		if (error)
 			*error = QStringLiteral("The alert picture file is missing.");
 		return false;
 	}
-	if (!cue.audioFile.isEmpty() && !QFileInfo(cue.audioFile).isFile()) {
+	const double volume = std::clamp(cue.volume, 0.0, 1.0);
+	if (!m_private && volume < 0.999 && !obs_source_get_display_name(kGainType)) {
 		if (error)
-			*error = QStringLiteral("The alert sound file is missing.");
+			*error = QStringLiteral("The alert volume needs the gain filter, which is not in this build. Studio "
+						"does not change your mixer fader instead, so the alert was not played.");
 		return false;
 	}
 	stop();
@@ -337,11 +416,16 @@ bool ObsAlertStage::load(const AlertCue &cue, QString *error)
 		clearMediaFile(audio);
 	if (!m_private)
 		applyMixerVisibility(items, !m_hasAudioFile);
-	const double volume = std::clamp(cue.volume, 0.0, 1.0);
-	if (m_private || !setAlertLevel(video, volume) || !setAlertLevel(audio, volume)) {
-		// The private audition has no mixer fader of its own to keep.
+	if (m_private) {
+		// The private audition's sources are its own: no mixer fader to keep.
 		obs_source_set_volume(video, float(volume));
 		obs_source_set_volume(audio, float(volume));
+	} else if (!setAlertLevel(video, volume) || !setAlertLevel(audio, volume)) {
+		m_loaded = false;
+		if (error)
+			*error = QStringLiteral("The alert volume could not be set without changing your mixer fader, so the "
+						"alert was not played.");
+		return false;
 	}
 	applyMute(items);
 
@@ -358,8 +442,48 @@ bool ObsAlertStage::load(const AlertCue &cue, QString *error)
 
 	applyTransform(items.video, cue.videoTransform);
 	applyTransform(items.caption, cue.captionTransform);
+	obs_video_info ovi = {};
+	if (obs_get_video_info(&ovi) && ovi.fps_num > 0)
+		m_settleMs = std::clamp(int(2000ll * ovi.fps_den / ovi.fps_num) + 5, 40, 250);
 	m_loaded = true;
+	m_loadedAt.start();
+	m_inactiveFor.invalidate();
 	return true;
+}
+
+bool ObsAlertStage::ready() const
+{
+	if (!m_loaded)
+		return false;
+	const Items items = resolve();
+	if (!items.ok())
+		return false;
+	obs_source_t *video = obs_sceneitem_get_source(items.video);
+	obs_source_t *audio = obs_sceneitem_get_source(items.audio);
+	if (!m_private) {
+		// Showing the items must activate both sources again (that is what
+		// restarts them), so libobs must have deactivated them since the last
+		// alert: they are seen inactive for two frames, which a video tick
+		// falls in. (A hidden layer with sound is deactivated when the audio
+		// mix reaches the moment it was hidden.)
+		if (obs_source_active(video) || (m_hasAudioFile && obs_source_active(audio))) {
+			m_inactiveFor.invalidate();
+			return false;
+		}
+		if (!m_inactiveFor.isValid())
+			m_inactiveFor.start();
+		if (m_inactiveFor.elapsed() < m_settleMs)
+			return false;
+	}
+	const bool opened = firstFramesDecoded(video) && (!m_hasAudioFile || firstFramesDecoded(audio));
+	if (opened)
+		return true;
+	// A clip whose first timestamps are not positive never reports that:
+	// after a while, the file being open (its length known) is enough.
+	if (m_loadedAt.elapsed() < 400)
+		return false;
+	return obs_source_media_get_duration(video) > 0 &&
+	       (!m_hasAudioFile || obs_source_media_get_duration(audio) > 0);
 }
 
 bool ObsAlertStage::play(QString *error)
@@ -384,31 +508,49 @@ bool ObsAlertStage::play(QString *error)
 			*error = QStringLiteral("The alert stage was busy; it has been stopped.");
 		return false;
 	}
-	stop();
 	m_playing = true;
-	obs_sceneitem_set_visible(items.video, true);
-	if (m_hasAudioFile)
-		obs_sceneitem_set_visible(items.audio, true);
-	if (m_hasCaption)
-		obs_sceneitem_set_visible(items.caption, true);
 	if (m_private) {
-		// Never activated, so restart both clips by hand (same video tick).
+		// Never activated, so restart both clips by hand, right after showing them.
+		setItemsVisible(items.scene, m_videoId, m_audioId, m_captionId, m_hasAudioFile, m_hasCaption);
 		obs_source_media_restart(obs_sceneitem_get_source(items.video));
 		if (m_hasAudioFile)
 			obs_source_media_restart(obs_sceneitem_get_source(items.audio));
+		return true;
 	}
+	auto *start = new ProgramStart;
+	start->gate = m_gate;
+	{
+		std::lock_guard<std::mutex> lock(m_gate->mutex);
+		start->generation = m_gate->generation;
+	}
+	start->scene = m_sceneWeak;
+	start->video = m_videoId;
+	start->audio = m_audioId;
+	start->caption = m_captionId;
+	start->sound = m_hasAudioFile;
+	start->showCaption = m_hasCaption;
+	obs_queue_task(OBS_TASK_GRAPHICS, runProgramStart, start, false);
 	return true;
 }
 
 void ObsAlertStage::stop()
 {
 	m_playing = false;
+	// Under the gate: a queued start either ran before this or will see the
+	// new generation and do nothing.
+	std::lock_guard<std::mutex> lock(m_gate->mutex);
+	++m_gate->generation;
 	const Items items = resolve();
-	for (obs_sceneitem_t *item : {items.video.Get(), items.audio.Get(), items.caption.Get()}) {
-		if (!item)
-			continue;
-		obs_sceneitem_set_visible(item, false);
-	}
+	if (items.scene)
+		obs_scene_atomic_update(
+			items.scene,
+			[](void *param, obs_scene_t *) {
+				const auto *it = static_cast<const Items *>(param);
+				for (obs_sceneitem_t *item : {it->video.Get(), it->audio.Get(), it->caption.Get()})
+					if (item)
+						obs_sceneitem_set_visible(item, false);
+			},
+			const_cast<Items *>(&items));
 	for (obs_sceneitem_t *item : {items.video.Get(), items.audio.Get()}) {
 		obs_source_t *s = item ? obs_sceneitem_get_source(item) : nullptr;
 		if (s && obs_source_media_get_state(s) == OBS_MEDIA_STATE_PLAYING)

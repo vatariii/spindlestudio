@@ -5,12 +5,14 @@
 // GPL-2.0-or-later. See NOTICE.
 #include "engine/ObsPreview.hpp"
 
+#include "engine/NativeClip.hpp"
 #include "engine/ObsEngine.hpp"
 
 #include <graphics/graphics.h>
 #include <graphics/matrix4.h>
 #include <graphics/vec3.h>
 #include <graphics/vec4.h>
+#include <util/platform.h>
 
 #include <QKeyEvent>
 #include <QMouseEvent>
@@ -65,9 +67,40 @@ bool drawSelected(obs_scene_t *, obs_sceneitem_t *item, void *param)
 	return true;
 }
 
+std::atomic<quint64> g_resizes{0};
+std::atomic<quint64> g_moves{0};
+std::atomic<quint64> g_draws{0};
+std::atomic<quint64> g_slowDraws{0};
+std::atomic<quint64> g_drawNs{0};
+
+// Counts one draw callback and its duration when it goes out of scope.
+struct DrawTimer {
+	const uint64_t start = os_gettime_ns();
+	~DrawTimer()
+	{
+		const uint64_t ns = os_gettime_ns() - start;
+		g_draws.fetch_add(1, std::memory_order_relaxed);
+		g_drawNs.fetch_add(ns, std::memory_order_relaxed);
+		if (ns > 2000000)
+			g_slowDraws.fetch_add(1, std::memory_order_relaxed);
+	}
+};
+
 } // namespace
 
-ObsPreview::ObsPreview(ObsEngine *engine, QWidget *parent) : QWidget(parent), m_engine(engine)
+ObsPreview::Churn ObsPreview::churn()
+{
+	Churn c;
+	c.resizes = g_resizes.load(std::memory_order_relaxed);
+	c.moves = g_moves.load(std::memory_order_relaxed);
+	c.draws = g_draws.load(std::memory_order_relaxed);
+	c.slowDraws = g_slowDraws.load(std::memory_order_relaxed);
+	c.drawMsTotal = double(g_drawNs.load(std::memory_order_relaxed)) / 1e6;
+	return c;
+}
+
+ObsPreview::ObsPreview(ObsEngine *engine, QWidget *parent, Role role)
+	: QWidget(parent), m_engine(engine), m_role(role)
 {
 	setAttribute(Qt::WA_PaintOnScreen);
 	setAttribute(Qt::WA_StaticContents);
@@ -75,6 +108,8 @@ ObsPreview::ObsPreview(ObsEngine *engine, QWidget *parent) : QWidget(parent), m_
 	setAttribute(Qt::WA_OpaquePaintEvent);
 	setAttribute(Qt::WA_DontCreateNativeAncestors);
 	setAttribute(Qt::WA_NativeWindow);
+	// A native window over alien ancestors: keep it inside what they show.
+	new NativeClip(this);
 	setFocusPolicy(Qt::StrongFocus);
 	setMouseTracking(false);
 	setMinimumSize(160, 90);
@@ -102,8 +137,23 @@ ObsPreview::ObsPreview(ObsEngine *engine, QWidget *parent) : QWidget(parent), m_
 		w->installEventFilter(this);
 	}
 
-	connect(engine, &BroadcastEngine::currentSceneChanged, this, &ObsPreview::setScene);
-	setScene(engine->currentSceneUuid());
+	if (m_role == Role::StudioPreview) {
+		setAccessibleName(QStringLiteral("Preview"));
+		setAccessibleDescription(QStringLiteral("Studio Mode preview: the scene you are preparing. It is not "
+							"on the stream or the recording until you transition. Click a "
+							"source to select it, drag to move it, arrow keys nudge the "
+							"selection, Escape clears it."));
+		connect(engine, &BroadcastEngine::previewSceneChanged, this, &ObsPreview::setScene);
+		setScene(engine->previewSceneUuid());
+	} else {
+		connect(engine, &BroadcastEngine::currentSceneChanged, this, &ObsPreview::setScene);
+		connect(engine, &BroadcastEngine::studioModeChanged, this, [this](bool on) {
+			m_editable.store(!on);
+			m_dragItem = nullptr;
+		});
+		m_editable.store(!engine->studioMode());
+		setScene(engine->currentSceneUuid());
+	}
 }
 
 ObsPreview::~ObsPreview()
@@ -166,6 +216,22 @@ void ObsPreview::setScene(const QString &uuid)
 	m_dragItem = nullptr;
 }
 
+OBSScene ObsPreview::sceneRef() const
+{
+	OBSSource source;
+	{
+		std::lock_guard<std::mutex> lock(m_sceneMutex);
+		source = OBSGetStrongRef(m_scene);
+	}
+	return source ? OBSScene(obs_scene_from_source(source)) : OBSScene();
+}
+
+QString ObsPreview::sceneUuid() const
+{
+	OBSScene scene = sceneRef();
+	return scene ? QString::fromUtf8(obs_source_get_uuid(obs_scene_get_source(scene))) : QString();
+}
+
 ObsPreview::Layout ObsPreview::layoutFor(uint32_t cx, uint32_t cy, uint32_t baseW, uint32_t baseH) const
 {
 	Layout l;
@@ -189,6 +255,7 @@ ObsPreview::Layout ObsPreview::layoutFor(uint32_t cx, uint32_t cy, uint32_t base
 
 void ObsPreview::draw(void *param, uint32_t cx, uint32_t cy)
 {
+	const DrawTimer timer;
 	auto *self = static_cast<ObsPreview *>(param);
 	if (!self->m_enabled.load())
 		return;
@@ -204,22 +271,42 @@ void ObsPreview::draw(void *param, uint32_t cx, uint32_t cy)
 	gs_set_viewport(int(l.x), int(l.y), int(l.w), int(l.h));
 	gs_ortho(0.0f, float(ovi.base_width), 0.0f, float(ovi.base_height), -100.0f, 100.0f);
 
-	obs_render_main_texture_src_color_only();
+	OBSSource scene;
+	{
+		std::lock_guard<std::mutex> lock(self->m_sceneMutex);
+		scene = OBSGetStrongRef(self->m_scene);
+	}
 
 	gs_effect_t *solid = obs_get_base_effect(OBS_EFFECT_SOLID);
 	gs_technique_t *tech = gs_effect_get_technique(solid, "Solid");
+
+	if (self->m_role == Role::StudioPreview) {
+		// The scene itself over a black backdrop, as the output composites it
+		// (OBSBasic::RenderMain in Preview/Program mode). Nothing here reaches
+		// an output.
+		gs_eparam_t *color = gs_effect_get_param_by_name(solid, "color");
+		struct vec4 black;
+		vec4_set(&black, 0.0f, 0.0f, 0.0f, 1.0f);
+		gs_effect_set_vec4(color, &black);
+		gs_technique_begin(tech);
+		gs_technique_begin_pass(tech, 0);
+		gs_draw_sprite(nullptr, 0, ovi.base_width, ovi.base_height);
+		gs_technique_end_pass(tech);
+		gs_technique_end(tech);
+		if (scene)
+			obs_source_video_render(scene);
+		gs_load_vertexbuffer(nullptr);
+	} else {
+		obs_render_main_texture_src_color_only();
+	}
+
 	gs_blend_state_push();
 	gs_enable_blending(true);
 	gs_blend_function(GS_BLEND_SRCALPHA, GS_BLEND_INVSRCALPHA);
 	gs_technique_begin(tech);
 	gs_technique_begin_pass(tech, 0);
 
-	OBSSource scene;
-	{
-		std::lock_guard<std::mutex> lock(self->m_sceneMutex);
-		scene = OBSGetStrongRef(self->m_scene);
-	}
-	if (scene) {
+	if (scene && self->m_editable.load()) {
 		DrawCtx ctx{solid};
 		obs_scene_enum_items(obs_scene_from_source(scene), drawSelected, &ctx);
 	}
@@ -256,6 +343,7 @@ void ObsPreview::resizeEvent(QResizeEvent *event)
 	createDisplay();
 	if (m_display && isVisible()) {
 		const QSize size = pixelSize();
+		g_resizes.fetch_add(1, std::memory_order_relaxed);
 		obs_display_resize(m_display, uint32_t(std::max(1, size.width())), uint32_t(std::max(1, size.height())));
 	}
 }
@@ -263,8 +351,10 @@ void ObsPreview::resizeEvent(QResizeEvent *event)
 void ObsPreview::moveEvent(QMoveEvent *event)
 {
 	QWidget::moveEvent(event);
-	if (m_display)
+	if (m_display) {
+		g_moves.fetch_add(1, std::memory_order_relaxed);
 		obs_display_update_color_space(m_display);
+	}
 }
 
 void ObsPreview::showEvent(QShowEvent *event)
@@ -308,7 +398,7 @@ bool ObsPreview::canvasPoint(const QPointF &widgetPos, float *x, float *y) const
 
 OBSSceneItem ObsPreview::hitTest(float x, float y) const
 {
-	OBSScene scene = m_engine->currentSceneRef();
+	OBSScene scene = sceneRef();
 	if (!scene)
 		return OBSSceneItem();
 	struct Ctx {
@@ -347,13 +437,13 @@ void ObsPreview::mousePressEvent(QMouseEvent *event)
 		m_panStartY = m_panY.load();
 		return;
 	}
-	if (event->button() != Qt::LeftButton)
+	if (event->button() != Qt::LeftButton || !m_editable.load())
 		return;
 	float x = 0, y = 0;
 	if (!canvasPoint(event->position(), &x, &y))
 		return;
 	OBSSceneItem item = hitTest(x, y);
-	m_engine->notifySelectionFromPreview(item ? obs_sceneitem_get_id(item) : 0);
+	m_engine->notifySelectionFromPreview(sceneUuid(), item ? obs_sceneitem_get_id(item) : 0);
 	m_dragItem = nullptr;
 	if (item && !obs_sceneitem_locked(item)) {
 		m_dragItem = item;
@@ -395,9 +485,9 @@ void ObsPreview::mouseReleaseEvent(QMouseEvent *event)
 
 void ObsPreview::nudge(float dx, float dy)
 {
-	OBSScene scene = m_engine->currentSceneRef();
+	OBSScene scene = sceneRef();
 	const int64_t id = m_engine->selectedItem();
-	if (!scene || !id)
+	if (!scene || !id || !m_editable.load())
 		return;
 	obs_sceneitem_t *item = obs_scene_find_sceneitem_by_id(scene, id);
 	if (!item || obs_sceneitem_locked(item))
@@ -426,7 +516,8 @@ void ObsPreview::keyPressEvent(QKeyEvent *event)
 		nudge(0.0f, step);
 		return;
 	case Qt::Key_Escape:
-		m_engine->notifySelectionFromPreview(0);
+		if (m_editable.load())
+			m_engine->notifySelectionFromPreview(sceneUuid(), 0);
 		return;
 	default:
 		QWidget::keyPressEvent(event);

@@ -6,6 +6,8 @@
 #include "engine/ObsAudition.hpp"
 
 #include "engine/ObsEngine.hpp"
+#include "engine/ObsBrowserEvents.hpp"
+#include "engine/NativeClip.hpp"
 
 #include <graphics/graphics.h>
 #include <graphics/vec4.h>
@@ -54,6 +56,8 @@ ObsAudition::ObsAudition(obs_source_t *source, QWidget *parent) : QWidget(parent
 	setAttribute(Qt::WA_OpaquePaintEvent);
 	setAttribute(Qt::WA_DontCreateNativeAncestors);
 	setAttribute(Qt::WA_NativeWindow);
+	// A native window over alien ancestors: keep it inside what they show.
+	new NativeClip(this);
 	setMinimumSize(200, 112);
 	setAccessibleName(QStringLiteral("Overlay audition"));
 	setAccessibleDescription(QStringLiteral("A private copy of the overlay. Not part of the program output."));
@@ -148,6 +152,7 @@ bool ObsAudition::updateSettings(const QString &patchJson, QString *error)
 			*error = QStringLiteral("The settings are not valid JSON.");
 		return false;
 	}
+	browser::clampBeforeUpdate(m_source, patch);
 	obs_source_update(m_source, patch);
 	return true;
 }

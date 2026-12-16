@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "engine/ObsPropertiesDialog.hpp"
+#include "engine/ObsBrowserEvents.hpp"
 
 #include <obs.hpp>
 #include <properties-view.hpp>
@@ -42,7 +43,9 @@ public:
 		m_view = new OBSPropertiesView(
 			current.Get(), source, reinterpret_cast<PropertiesReloadCallback>(obs_source_properties),
 			[](void *obj, obs_data_t *, obs_data_t *settings) {
-				obs_source_update(static_cast<obs_source_t *>(obj), settings);
+				auto *src = static_cast<obs_source_t *>(obj);
+				browser::clampBeforeUpdate(src, settings);
+				obs_source_update(src, settings);
 			});
 		m_view->setMinimumHeight(240);
 		layout->addWidget(m_view, 1);

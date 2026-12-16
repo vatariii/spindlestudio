@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "engine/ObsBrowserEvents.hpp"
 
+#include "core/Log.hpp"
 #include "engine/ObsAudition.hpp"
 #include "engine/ObsEngine.hpp"
 
@@ -16,15 +17,30 @@ namespace spindle::engine {
 
 namespace browser {
 
-namespace {
-
 bool isBrowserSource(obs_source_t *source)
 {
 	const char *id = source ? obs_source_get_unversioned_id(source) : nullptr;
 	return id && std::strcmp(id, "browser_source") == 0;
 }
 
-} // namespace
+bool clampControlLevel(obs_data_t *settings, const char *sourceName)
+{
+	if (!settings || !obs_data_has_user_value(settings, "webpage_control_level"))
+		return false;
+	const long long level = obs_data_get_int(settings, "webpage_control_level");
+	if (level <= 1)
+		return false;
+	obs_data_set_int(settings, "spindle_original_webpage_control_level", level);
+	obs_data_set_int(settings, "webpage_control_level", 1);
+	log::warn("[browser] \"%s\": page control level %lld reduced to 1 (read status only)", sourceName ? sourceName : "",
+		  level);
+	return true;
+}
+
+bool clampBeforeUpdate(obs_source_t *source, obs_data_t *settings)
+{
+	return isBrowserSource(source) && clampControlLevel(settings, obs_source_get_name(source));
+}
 
 bool isValidEventName(const QString &eventName)
 {

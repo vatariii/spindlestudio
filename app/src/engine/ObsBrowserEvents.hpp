@@ -28,4 +28,15 @@ bool dispatch(obs_source_t *source, const QString &eventName, const QString &jso
 // current page" button). False when the source is not a browser source.
 bool reload(obs_source_t *source);
 
+bool isBrowserSource(obs_source_t *source);
+// Page control above level 1 ("read OBS status") lets a page call frontend
+// functions Spindle Studio does not provide. Lowers webpage_control_level in
+// these settings (or this settings patch) to 1 and keeps the original value
+// next to it. True when it lowered something.
+bool clampControlLevel(obs_data_t *settings, const char *sourceName);
+// The same, for settings about to be applied to source: a no-op unless it is
+// a browser source. Call it before obs_source_update, so the page never runs
+// with the higher level even for one frame.
+bool clampBeforeUpdate(obs_source_t *source, obs_data_t *settings);
+
 } // namespace spindle::engine::browser

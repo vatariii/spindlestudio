@@ -7,6 +7,7 @@
 #pragma once
 
 #include "engine/BroadcastEngine.hpp"
+#include "engine/ObsAudioFloor.hpp"
 
 #include <obs.hpp>
 
@@ -16,10 +17,12 @@
 #include <QPointer>
 #include <QSet>
 
+#include <functional>
 #include <memory>
 #include <vector>
 
 struct os_cpu_usage_info;
+struct profiler_name_store;
 
 namespace spindle::engine {
 
@@ -42,6 +45,10 @@ public:
 	explicit ObsEngine(const QString &moduleConfigDir, QObject *parent = nullptr);
 	~ObsEngine() override;
 
+	// QA only: the free space recording checks and Insights see, in bytes
+	// (-1: Windows could not tell). enabled=false returns to the real drive.
+	static void qaOverrideFreeSpace(bool enabled, qint64 bytes = 0);
+
 	// Before start(): obs-browser reads this when its module loads.
 	void setBrowserHardwareAcceleration(bool enabled) { m_browserHwAccel = enabled; }
 
@@ -60,6 +67,8 @@ public:
 	bool saveCollection(const QString &file, const QString &name, QString *error) override;
 	void clearCollection() override;
 	QVector<MissingAsset> missingAssets() const override { return m_missing; }
+	void rescanMissingAssets() override;
+	bool relinkMissingFile(const MissingAsset &asset, const QString &newPath, QString *error) override;
 	QVector<PreservedData> preservedData() const override;
 
 	QVector<SceneInfo> scenes() const override;
@@ -76,11 +85,13 @@ public:
 	QVector<SourceTypeInfo> sourceTypes() const override;
 	bool isSourceTypeAvailable(const QString &typeId) const override;
 	QStringList registeredTypeIds() const override;
+	QVector<PropertyChoice> sourceTypeChoices(const QString &typeId, const QString &key) const override;
 	int64_t addSource(const QString &sceneUuid, const QString &typeId, const QString &name,
 			  const QString &settingsJson, QString *error) override;
 	int64_t addExistingScene(const QString &sceneUuid, const QString &nestedSceneUuid, QString *error) override;
 	bool removeItem(const QString &sceneUuid, int64_t itemId) override;
 	bool setItemVisible(const QString &sceneUuid, int64_t itemId, bool visible) override;
+	void holdSavedVisibility(const QString &sceneUuid, int64_t itemId, std::optional<bool> visible) override;
 	bool setItemLocked(const QString &sceneUuid, int64_t itemId, bool locked) override;
 	bool moveItem(const QString &sceneUuid, int64_t itemId, int delta) override;
 	bool itemTransform(const QString &sceneUuid, int64_t itemId, ItemTransform *out) const override;
@@ -128,6 +139,9 @@ public:
 	bool setVolumeDb(const QString &sourceUuid, float db) override;
 	bool setMonitoring(const QString &sourceUuid, bool enabled, QString *reason) override;
 	bool setMixers(const QString &sourceUuid, uint32_t mixers) override;
+	bool setSyncOffsetMs(const QString &sourceUuid, int ms) override;
+	bool setForceMono(const QString &sourceUuid, bool mono) override;
+	bool setBalance(const QString &sourceUuid, float balance) override;
 	QVector<DeviceInfo> audioDevices(bool input) const override;
 	QVector<DeviceInfo> monitoringDevices() const override;
 	QString globalAudioDevice(const QString &role) const override;
@@ -164,10 +178,17 @@ public:
 				   QString *error) override;
 	bool sourceOnProgram(const QString &sourceUuid) const override;
 
+	bool studioMode() const override { return m_studioMode; }
+	void setStudioMode(bool on) override;
+	QString previewSceneUuid() const override;
+	bool setPreviewScene(const QString &uuid) override;
+	bool transitionToProgram(bool cut, QString *error) override;
+	PreviewView *createStudioPreview(QWidget *parent) override;
+
 	// Adapter-internal helpers used by ObsPreview (main thread only).
 	OBSScene currentSceneRef() const;
 	void notifyItemTransformChanged(int64_t itemId);
-	void notifySelectionFromPreview(int64_t itemId);
+	void notifySelectionFromPreview(const QString &sceneUuid, int64_t itemId);
 
 private:
 	bool loadModules(QString *error);
@@ -195,7 +216,15 @@ private:
 	void rebuildAudioMeters();
 	void releaseRecording();
 	void setRecordingPhase(OutputPhase phase, const QString &error = QString());
-	void refreshMissingAssets();
+	bool refreshMissingAssets(); // true when the list changed; UI thread, after a graphics fence only
+	void requestMissingScan();
+	void finishMissingScan();
+	// Keeps libobs' 1 ms timer while an output runs, hidden window or not.
+	void updateFramePacing();
+	// Runs fn on this thread once the graphics thread has completed `frames`
+	// task round trips (so source updates requested before the call have
+	// been applied), or after a fallback delay when no frames are rendering.
+	void afterGraphicsFrames(int frames, std::function<void()> fn);
 	void ensureCurrentSceneValid();
 	void addSceneRef(obs_source_t *scene);
 	void dropSceneRef(obs_source_t *scene);
@@ -264,9 +293,22 @@ private:
 	OBSWeakSource m_currentScene;
 	int64_t m_selectedItem = 0;
 
+	// Studio Mode (ObsStudioMode.cpp). The preview scene is held strongly and
+	// counted as showing (obs_source_inc_showing), as the OBS Studio frontend
+	// does, so its sources render while previewed; it is never active.
+	bool m_studioMode = false;
+	OBSSource m_previewScene;
+	bool m_forceCut = false; // the next program switch cuts (transitionToProgram)
+	void setPreviewSource(obs_source_t *scene);
+	void ensurePreviewSceneValid();
+	OBSSource sceneSourceByUuid(const QString &uuid) const;
+
 	// Collection keys Spindle does not interpret (modules, transitions,
 	// projectors, canvases, ...) are carried through unchanged on save.
 	OBSDataAutoRelease m_collectionExtras;
+	// Saved visibility of items under a temporary change: scene or group
+	// uuid + "#" + item id -> the state to save (holdSavedVisibility).
+	QHash<QString, bool> m_visibilityHolds;
 
 	struct SceneSignals {
 		std::vector<OBSSignal> connections;
@@ -281,6 +323,13 @@ private:
 	QHash<QString, std::shared_ptr<std::vector<OBSSignal>>> m_audioSignals;
 
 	QVector<MissingAsset> m_missing;
+	// Files relinked whose source has not applied the new path yet (it does
+	// so on its next video tick); the list is rescanned until they are gone.
+	QVector<MissingAsset> m_relinkPending;
+	int m_relinkRescanTries = 0;
+	bool m_missingScanQueued = false;
+	bool m_preciseTimerHeld = false; // updateFramePacing()
+	quint64 m_missingScanGeneration = 0;
 
 	// Opaque carry-through of data libobs cannot instantiate (see
 	// PreservedData). Raw JSON is kept exactly as loaded.
@@ -329,6 +378,16 @@ private:
 	QElapsedTimer m_streamClock;
 
 	os_cpu_usage_info *m_cpuInfo = nullptr;
+	// libobs's frame timings, kept as OBS Studio keeps them and written to
+	// the log at shutdown (render time and time between frames of the
+	// graphics thread, the video and audio threads).
+	profiler_name_store *m_profilerNames = nullptr;
+	QElapsedTimer m_cpuTimer;
+	double m_cpuPercent = -1.0;
+
+	// Held from start until libobs has taken the floor (S4-04).
+	std::unique_ptr<ObsAudioFloor> m_audioFloor;
+	void settleAudioFloor(int attempt);
 	QElapsedTimer m_diskTimer;
 	uint64_t m_diskFree = 0;
 	bool m_diskKnown = false;

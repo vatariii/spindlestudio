@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// Spindle Studio engine contract, version 1.4.
+// Spindle Studio engine contract; the version is kContractMajor.kContractMinor below.
 //
 // These plain value types are the ONLY data that crosses the boundary between
 // the UI / creator services and a broadcast engine adapter. They intentionally
@@ -20,12 +20,33 @@
 namespace spindle::engine {
 
 inline constexpr int kContractMajor = 1;
-inline constexpr int kContractMinor = 9; // 1.1: registeredTypeIds(); 1.2: preservedData(); 1.3: streaming;
+inline constexpr int kContractMinor = 15; // 1.1: registeredTypeIds(); 1.2: preservedData(); 1.3: streaming;
                                           // 1.4: filters, source settings, shared sources, stream scaling;
                                           // 1.5: AudioLevels::inputPeakDb; 1.6: createAudition();
                                           // 1.7: named transitions, per-scene transition overrides;
                                           // 1.8: browser events and reload (dispatchBrowserEvent);
-                                          // 1.9: alert stages (media cue playback), sourceOnProgram()
+                                          // 1.9: alert stages (media cue playback), sourceOnProgram();
+                                          // 1.10: AlertStage::ready() (bounded readiness before play)
+                                          // 1.11: per-source sync offset, mono downmix and balance
+                                          // 1.12: sourceTypeChoices() (a type's own list choices)
+                                          // 1.13: Studio Mode (preview scene, transitionToProgram,
+                                          //       createStudioPreview, editSceneUuid)
+                                          // 1.14: missing media owners (MissingAsset::owner, sourceUuid,
+                                          //       filterName), relinkMissingFile, rescanMissingAssets
+                                          // 1.15: holdSavedVisibility (a save keeps the state a
+                                          //       temporary visibility change is to end on)
+
+// One choice a source type offers for a list setting: the value stored in the
+// settings and the type's own (translated) label for it.
+struct PropertyChoice {
+	QString value;
+	QString label;
+};
+
+// Sync offset range accepted by setSyncOffsetMs (the range OBS Studio's
+// Advanced Audio Properties offer).
+inline constexpr int kSyncOffsetMinMs = -950;
+inline constexpr int kSyncOffsetMaxMs = 20000;
 
 enum class EngineHealth { Stopped, Starting, Ready, Degraded, Failed };
 
@@ -47,6 +68,9 @@ struct AudioConfig {
 	QString channelSetup = QStringLiteral("Stereo"); // Mono | Stereo
 	QString monitoringDeviceId = QStringLiteral("default");
 	QString monitoringDeviceName = QStringLiteral("Default");
+	// Audio libobs keeps in reserve from the start, in milliseconds (rounded to
+	// whole mix ticks; 0: none, as in OBS Studio). See ObsAudioFloor.cpp.
+	int bufferFloorMs = 64;
 };
 
 struct RecordingConfig {
@@ -98,7 +122,7 @@ struct StreamConfig {
 };
 
 struct ProfileConfig {
-	QString name = QStringLiteral("Spindle Test");
+	QString name = QStringLiteral("Default");
 	VideoConfig video;
 	AudioConfig audio;
 	RecordingConfig recording;
@@ -221,6 +245,11 @@ struct AudioChannelInfo {
 	bool monitoring = false;
 	uint32_t mixers = 0x1;
 	bool global = false;
+	// Contract 1.11. Saved with the collection as libobs saves them.
+	int syncOffsetMs = 0;   // added delay; negative plays the sound earlier
+	bool forceMono = false; // downmixed to mono before mixing
+	float balance = 0.5f;   // 0 left, 0.5 centre, 1 right; acts on stereo input only
+	bool stereoInput = false; // the source currently delivers stereo
 };
 
 // Levels in dBFS from the libobs volume meter. peak and magnitude are after
@@ -288,9 +317,21 @@ struct TransitionInfo {
 	bool mediaMissing = false;
 };
 
+// A media file a source, filter or transition of the open collection refers
+// to but that is not on disk. (Owner fields: contract 1.14.)
 struct MissingAsset {
-	QString sourceName;
+	enum class Owner { Source, Filter, Transition };
+	QString sourceName; // the source (or scene) the file belongs to; the transition's name for a transition
 	QString path;
+	Owner owner = Owner::Source;
+	QString sourceUuid; // that source or scene; empty for a transition
+	QString filterName; // the filter on that source that needs the file; empty otherwise
+
+	bool sameFile(const MissingAsset &o) const
+	{
+		return owner == o.owner && sourceUuid == o.sourceUuid && filterName == o.filterName &&
+		       sourceName == o.sourceName && path == o.path;
+	}
 };
 
 // Collection data whose type this build cannot load (a plugin that is not

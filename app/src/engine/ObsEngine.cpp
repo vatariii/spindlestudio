@@ -14,12 +14,14 @@
 #include "engine/ObsAudioMeter.hpp"
 #include "engine/ObsPreview.hpp"
 #include "engine/ObsPropertiesDialog.hpp"
+#include "engine/ObsBrowserEvents.hpp"
 
 #include <obs-audio-controls.h>
 #include <obs-missing-files.h>
 #include <graphics/vec2.h>
 #include <media-io/video-io.h>
 #include <util/platform.h>
+#include <util/profiler.h>
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -31,14 +33,80 @@
 #include <QTimer>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
+#include <limits>
 
 #include <windows.h>
 
 namespace spindle::engine {
 
+QString BroadcastEngine::stopOutputsFirstText() const
+{
+	const StreamPhase sp = streamingStatus().phase;
+	const bool streaming = sp != StreamPhase::Idle && sp != StreamPhase::Failed;
+	const OutputPhase rp = recordingStatus().phase;
+	const bool recording = rp != OutputPhase::Inactive && rp != OutputPhase::Failed;
+	if (streaming && recording)
+		return QStringLiteral("Stop streaming and recording");
+	if (streaming)
+		return QStringLiteral("Stop streaming");
+	if (recording)
+		return QStringLiteral("Stop recording");
+	return outputsActive() ? QStringLiteral("Stop streaming and recording") : QString();
+}
+
 namespace {
+
+// Recording needs at least this much free space to start.
+constexpr qint64 kMinRecordFreeBytes = 512LL * 1024 * 1024;
+
+std::atomic<bool> g_qaFreeSpaceOn{false};
+std::atomic<qint64> g_qaFreeSpace{0};
+
+// Bytes this user may still write on the drive holding path; -1 when Windows
+// cannot tell. (libobs' os_get_free_disk_space answers 0 for both a full
+// drive and an error, so a full drive used to pass the check.)
+qint64 freeBytesFor(const QString &path)
+{
+	if (g_qaFreeSpaceOn.load())
+		return g_qaFreeSpace.load();
+	ULARGE_INTEGER avail{};
+	const QString native = QDir::toNativeSeparators(path);
+	if (!GetDiskFreeSpaceExW(reinterpret_cast<const wchar_t *>(native.utf16()), &avail, nullptr, nullptr))
+		return -1;
+	return qint64(std::min<quint64>(avail.QuadPart, quint64(std::numeric_limits<qint64>::max())));
+}
+} // namespace
+
+void ObsEngine::qaOverrideFreeSpace(bool enabled, qint64 bytes)
+{
+	g_qaFreeSpace.store(bytes);
+	g_qaFreeSpaceOn.store(enabled);
+}
+
+namespace {
+
+// A saved scene or group with each held item's visibility set to the state
+// its temporary change is to end on (holdSavedVisibility).
+void applyVisibilityHolds(obs_data_t *sceneData, const char *uuid, const QHash<QString, bool> &holds)
+{
+	OBSDataAutoRelease settings = obs_data_get_obj(sceneData, "settings");
+	if (!settings)
+		return;
+	OBSDataArrayAutoRelease items = obs_data_get_array(settings, "items");
+	if (!items)
+		return;
+	const QString prefix = QString::fromUtf8(uuid ? uuid : "") + QLatin1Char('#');
+	const size_t count = obs_data_array_count(items);
+	for (size_t i = 0; i < count; ++i) {
+		OBSDataAutoRelease item = obs_data_array_item(items, i);
+		const auto held = holds.constFind(prefix + QString::number(obs_data_get_int(item, "id")));
+		if (held != holds.constEnd())
+			obs_data_set_bool(item, "visible", held.value());
+	}
+}
 
 // Core modules Spindle Studio loads. Everything else that ships in the
 // upstream build (frontend-tools, obs-websocket, obs-vst, decklink/aja output
@@ -243,6 +311,15 @@ ObsEngine::ObsEngine(const QString &moduleConfigDir, QObject *parent)
 	  m_moduleConfigDir(moduleConfigDir)
 {
 	qRegisterMetaType<spindle::engine::OutputStatus>();
+	// Anything that can add, remove or repoint a file is followed by a
+	// (fenced, coalesced) missing-media scan.
+	auto scan = [this]() { requestMissingScan(); };
+	connect(this, &BroadcastEngine::sceneItemsChanged, this, scan);
+	connect(this, &BroadcastEngine::filtersChanged, this, scan);
+	connect(this, &BroadcastEngine::transitionsChanged, this, scan);
+	auto pacing = [this]() { updateFramePacing(); };
+	connect(this, &BroadcastEngine::recordingStatusChanged, this, pacing);
+	connect(this, &BroadcastEngine::streamingStatusChanged, this, pacing);
 }
 
 ObsEngine::~ObsEngine()
@@ -267,7 +344,15 @@ bool ObsEngine::start(const ProfileConfig &profile, QString *error)
 
 	m_health = EngineHealth::Starting;
 
-	if (!obs_startup("en-US", QDir::toNativeSeparators(m_moduleConfigDir).toUtf8().constData(), nullptr)) {
+	// The same timings OBS Studio records (and prints at exit), so the two
+	// can be compared from their logs.
+	profiler_start();
+	m_profilerNames = profiler_name_store_create();
+	if (!obs_startup("en-US", QDir::toNativeSeparators(m_moduleConfigDir).toUtf8().constData(), m_profilerNames)) {
+		profiler_stop();
+		profiler_free();
+		profiler_name_store_free(m_profilerNames);
+		m_profilerNames = nullptr;
 		m_health = EngineHealth::Failed;
 		if (error)
 			*error = QStringLiteral("libobs failed to start.");
@@ -284,6 +369,13 @@ bool ObsEngine::start(const ProfileConfig &profile, QString *error)
 			*error = QStringLiteral("Audio subsystem failed to initialise.");
 		return false;
 	}
+	// A minimum of audio buffering from the start, so a media sound is never
+	// mixed a tick late (S4-04; ObsAudioFloor.cpp).
+	m_audioFloor = ObsAudioFloor::start(profile.audio.bufferFloorMs, ai.samples_per_sec, int(ai.speakers));
+	if (m_audioFloor)
+		settleAudioFloor(0);
+	else
+		log::info("[engine] no audio buffering floor: libobs adds buffering only when a source runs late");
 
 	int rc = resetVideo(profile.video);
 	if (rc != OBS_VIDEO_SUCCESS) {
@@ -566,10 +658,73 @@ void ObsEngine::applyTransition(const TransitionConfig &transition)
 	emit transitionsChanged();
 }
 
+// libobs asks Windows for a 1 ms timer (timeBeginPeriod in its DllMain) and
+// paces the video thread with Sleep. Windows 11 ignores that request while
+// none of the process's windows is visible (minimized, fully covered, on
+// another virtual desktop), so every Sleep then lasts a whole 15.6 ms tick:
+// frame intervals scatter (8 % within 2 % of 16.7 ms at 60 fps, against
+// 99 % with the timer) and a preview present that waits in the driver can
+// hold the graphics thread for 14 ms. A broadcast must not depend on whether
+// its window is on screen, so while an output starts, runs or stops the
+// process opts out of that throttling; otherwise Windows decides again, which
+// saves power when Spindle sits hidden with nothing going out. Before
+// Windows 11 the flag is unknown and the call fails harmlessly (the request
+// was always honoured there).
+void ObsEngine::updateFramePacing()
+{
+	const OutputPhase rec = m_recStatus.phase;
+	const StreamPhase stream = m_streamStatus.phase;
+	const bool busy = rec == OutputPhase::Starting || rec == OutputPhase::Active || rec == OutputPhase::Stopping ||
+			  stream == StreamPhase::Connecting || stream == StreamPhase::Live ||
+			  stream == StreamPhase::Reconnecting || stream == StreamPhase::Stopping;
+	if (busy == m_preciseTimerHeld)
+		return;
+	PROCESS_POWER_THROTTLING_STATE state = {};
+	state.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+	// Held: the mechanism is controlled (ControlMask) and off (StateMask 0).
+	// Released: neither bit, so the system manages it again.
+	state.ControlMask = busy ? PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION : 0;
+	state.StateMask = 0;
+	if (!SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &state, sizeof(state))) {
+		static bool reported = false;
+		if (!reported) {
+			reported = true;
+			log::info("[engine] frame pacing: this Windows does not offer the timer-resolution opt-out "
+				  "(error %lu); the 1 ms timer stays under Windows' control",
+				  GetLastError());
+		}
+		return;
+	}
+	m_preciseTimerHeld = busy;
+	log::info("[engine] frame pacing: %s", busy ? "1 ms timer kept while outputs run, even with the window hidden"
+						     : "timer resolution back under Windows' control");
+}
+
 bool ObsEngine::outputsActive() const
 {
 	return (m_recOutput && obs_output_active(m_recOutput)) ||
 	       (m_streamOutput && (obs_output_active(m_streamOutput) || obs_output_reconnecting(m_streamOutput)));
+}
+
+void ObsEngine::settleAudioFloor(int attempt)
+{
+	// The floor is given on the audio thread right after a mix; libobs takes it
+	// in the next one, 21 ms later. The private source is kept a moment longer
+	// than that, then released.
+	QTimer::singleShot(attempt < 0 ? 500 : 50, this, [this, attempt]() {
+		if (!m_audioFloor)
+			return;
+		if (attempt >= 0 && !m_audioFloor->settled() && attempt < 60) {
+			settleAudioFloor(attempt + 1);
+			return;
+		}
+		if (attempt >= 0) {
+			settleAudioFloor(-1);
+			return;
+		}
+		log::info("[engine] %s", qPrintable(m_audioFloor->summary()));
+		m_audioFloor.reset();
+	});
 }
 
 void ObsEngine::shutdown()
@@ -577,6 +732,7 @@ void ObsEngine::shutdown()
 	if (!m_started || m_shuttingDown)
 		return;
 	m_shuttingDown = true;
+	m_audioFloor.reset();
 
 	stopStreamForShutdown();
 	if (m_recOutput && obs_output_active(m_recOutput)) {
@@ -612,6 +768,8 @@ void ObsEngine::shutdown()
 	m_transitions.clear();
 	m_opaqueTransitions.clear();
 
+	setPreviewSource(nullptr);
+	m_studioMode = false;
 	m_sceneOrder.clear();
 	m_currentScene = nullptr;
 	m_collectionExtras = nullptr;
@@ -649,6 +807,17 @@ void ObsEngine::shutdown()
 	obs_shutdown();
 	m_started = false;
 	m_health = EngineHealth::Stopped;
+	if (m_profilerNames) {
+		// Printed after libobs is gone, while the names still exist.
+		profiler_stop();
+		profiler_snapshot_t *snap = profile_snapshot_create();
+		profiler_print(snap);
+		profiler_print_time_between_calls(snap);
+		profile_snapshot_free(snap);
+		profiler_free();
+		profiler_name_store_free(m_profilerNames);
+		m_profilerNames = nullptr;
+	}
 	log::info("[engine] shut down");
 }
 
@@ -658,35 +827,34 @@ namespace {
 // Shared by collection load, addSource and live updates: see clampBrowserControl.
 bool clampBrowserLevel(obs_data_t *settings, const char *name)
 {
-	if (!settings || !obs_data_has_user_value(settings, "webpage_control_level"))
-		return false;
-	const long long level = obs_data_get_int(settings, "webpage_control_level");
-	if (level <= 1)
-		return false;
-	obs_data_set_int(settings, "spindle_original_webpage_control_level", level);
-	obs_data_set_int(settings, "webpage_control_level", 1);
-	log::warn("[browser] \"%s\": page control level %lld reduced to 1 (read status only)", name ? name : "",
-		  level);
-	return true;
+	return browser::clampControlLevel(settings, name);
 }
 
 bool isBrowserSource(obs_source_t *source)
 {
-	const char *id = obs_source_get_unversioned_id(source);
-	return id && strcmp(id, "browser_source") == 0;
+	return browser::isBrowserSource(source);
 }
 } // namespace
 
 // A properties dialog or settings merge can raise the level after creation;
-// lower it again straight away (the second update sees level 1 and stops).
+// lower it again straight away, in the same call, so the page never runs a
+// script with the higher level. The update this makes signals "update"
+// again on this thread; that nested call is ignored, so the handler never
+// recurses into itself whatever the settings say.
 void ObsEngine::onBrowserUpdate(void *, calldata_t *cd)
 {
+	static thread_local bool inside = false;
+	if (inside)
+		return;
 	obs_source_t *source = static_cast<obs_source_t *>(calldata_ptr(cd, "source"));
 	if (!source)
 		return;
 	OBSDataAutoRelease settings = obs_source_get_settings(source);
-	if (clampBrowserLevel(settings, obs_source_get_name(source)))
+	if (clampBrowserLevel(settings, obs_source_get_name(source))) {
+		inside = true;
 		obs_source_update(source, nullptr);
+		inside = false;
+	}
 }
 
 void ObsEngine::onSourceCreate(void *data, calldata_t *cd)
@@ -704,13 +872,22 @@ void ObsEngine::onSourceCreate(void *data, calldata_t *cd)
 	if (!source || !obs_source_is_scene(source) || obs_source_is_group(source))
 		return;
 	// Take the strong reference synchronously, before libobs' creator drops
-	// its own (same as OBSBasic::SourceCreated with a blocking connection).
+	// its own. A scene made on another thread is handed over with that
+	// reference inside a queued call: never a blocking one, which would
+	// deadlock against a UI thread that is waiting for libobs (a shutdown
+	// or a collection unload waiting on the destroy queue).
 	OBSSource ref(source);
 	if (self->onMainThread()) {
 		self->addSceneRef(ref);
 	} else {
 		QMetaObject::invokeMethod(
-			self, [self, ref]() { self->addSceneRef(ref); }, Qt::BlockingQueuedConnection);
+			self,
+			[self, ref]() {
+				// Removed again before the queue reached it: nothing to keep.
+				if (self->m_started && !self->m_shuttingDown && !obs_source_removed(ref))
+					self->addSceneRef(ref);
+			},
+			Qt::QueuedConnection);
 	}
 }
 
@@ -785,6 +962,8 @@ void ObsEngine::onRecordingStart(void *data, calldata_t *)
 	QMetaObject::invokeMethod(
 		self,
 		[self]() {
+			if (!self->m_started)
+				return; // libobs has shut down
 			self->m_recTimer.start();
 			self->setRecordingPhase(OutputPhase::Active);
 			log::info("[recording] started: %s", self->m_recStatus.path.toUtf8().constData());
@@ -807,6 +986,8 @@ void ObsEngine::onRecordingStop(void *data, calldata_t *cd)
 	QMetaObject::invokeMethod(
 		self,
 		[self, code, lastError]() {
+			if (!self->m_started)
+				return; // libobs has shut down: the output and its counters are gone
 			if (self->m_recOutput) {
 				self->m_recStatus.droppedFrames =
 					uint32_t(std::max(0, obs_output_get_frames_dropped(self->m_recOutput)));
@@ -927,8 +1108,11 @@ void ObsEngine::ensureCurrentSceneValid()
 			if (m_transition)
 				obs_transition_set(m_transition, nullptr);
 			emit currentSceneChanged(QString());
+			if (!m_studioMode)
+				emit editSceneChanged(QString());
 		}
 	}
+	ensurePreviewSceneValid();
 }
 
 QVector<SceneInfo> ObsEngine::scenes() const
@@ -993,7 +1177,9 @@ bool ObsEngine::setCurrentScene(const QString &uuid)
 		const bool noMedia = effective && describeTransition(*effective).mediaMissing;
 		if (noMedia)
 			log::warn("[transition] \"%s\" has no media file; cutting instead", used.toUtf8().constData());
-		if (!hadScene || cut || noMedia) {
+		// Studio Mode's Cut commits Preview without the transition's animation.
+		const bool forceCut = m_forceCut;
+		if (!hadScene || cut || noMedia || forceCut) {
 			obs_transition_set(m_transition, target);
 		} else if (!obs_transition_start(m_transition, OBS_TRANSITION_MODE_AUTO, uint32_t(std::max(0, durationMs)),
 						 target)) {
@@ -1002,11 +1188,24 @@ bool ObsEngine::setCurrentScene(const QString &uuid)
 			log::warn("[transition] \"%s\" could not start; cutting instead", used.toUtf8().constData());
 			obs_transition_set(m_transition, target);
 		}
-		m_lastSwitchTransition = used;
+		m_lastSwitchTransition = forceCut ? QStringLiteral("Cut") : used;
 	}
-	m_selectedItem = 0;
 	emit currentSceneChanged(uuid);
-	emit selectionChanged(uuid, 0);
+	if (m_studioMode) {
+		// Program changed; Preview and its selection did not. A first scene
+		// (an empty collection gaining one) becomes the preview too.
+		if (!m_previewScene) {
+			setPreviewSource(target);
+			m_selectedItem = 0;
+			emit previewSceneChanged(uuid);
+			emit editSceneChanged(uuid);
+			emit selectionChanged(uuid, 0);
+		}
+	} else {
+		m_selectedItem = 0;
+		emit editSceneChanged(uuid);
+		emit selectionChanged(uuid, 0);
+	}
 	rebuildAudioMeters();
 	return true;
 }
@@ -1230,10 +1429,11 @@ QVector<SceneItemInfo> ObsEngine::sceneItems(const QString &sceneUuid) const
 		info.locked = obs_sceneitem_locked(item);
 		info.isGroup = obs_sceneitem_is_group(item);
 		info.isScene = obs_source_is_scene(source) && !info.isGroup;
-		if (obs_missing_files_t *missing = obs_source_get_missing_files(source)) {
-			info.missingFiles = int(obs_missing_files_count(missing));
-			obs_missing_files_destroy(missing);
-		}
+		// From the last fenced scan, never a live plugin query (see
+		// afterGraphicsFrames); filters' files count for their source.
+		for (const MissingAsset &m : m_missing)
+			if (m.owner != MissingAsset::Owner::Transition && m.sourceUuid == info.sourceUuid)
+				info.missingFiles++;
 		out.append(info);
 	}
 	return out;
@@ -1272,6 +1472,35 @@ QVector<SourceTypeInfo> ObsEngine::sourceTypes() const
 bool ObsEngine::isSourceTypeAvailable(const QString &typeId) const
 {
 	return !resolveTypeId(typeId).isEmpty();
+}
+
+QVector<PropertyChoice> ObsEngine::sourceTypeChoices(const QString &typeId, const QString &key) const
+{
+	QVector<PropertyChoice> out;
+	const QString resolved = resolveTypeId(typeId);
+	if (resolved.isEmpty() || key.isEmpty())
+		return out;
+	const QByteArray id = resolved.toUtf8();
+	// The type's properties without an instance, as OBS Studio builds them for
+	// a source's defaults. obs_properties_get also searches groups.
+	obs_properties_t *props = obs_get_source_properties(id.constData());
+	if (!props)
+		return out;
+	obs_property_t *p = obs_properties_get(props, key.toUtf8().constData());
+	if (p && obs_property_get_type(p) == OBS_PROPERTY_LIST &&
+	    obs_property_list_format(p) == OBS_COMBO_FORMAT_STRING) {
+		const size_t n = obs_property_list_item_count(p);
+		for (size_t i = 0; i < n && out.size() < 200; i++) {
+			if (obs_property_list_item_disabled(p, i))
+				continue;
+			const QString value = qstr(obs_property_list_item_string(p, i)).left(200);
+			if (value.isEmpty())
+				continue;
+			out.append({value, qstr(obs_property_list_item_name(p, i)).left(200)});
+		}
+	}
+	obs_properties_destroy(props);
+	return out;
 }
 
 QStringList ObsEngine::registeredTypeIds() const
@@ -1363,6 +1592,15 @@ bool ObsEngine::setItemVisible(const QString &sceneUuid, int64_t itemId, bool vi
 {
 	OBSSceneItem item = itemById(sceneUuid, itemId);
 	return item && obs_sceneitem_set_visible(item, visible);
+}
+
+void ObsEngine::holdSavedVisibility(const QString &sceneUuid, int64_t itemId, std::optional<bool> visible)
+{
+	const QString key = sceneUuid + QLatin1Char('#') + QString::number(itemId);
+	if (visible)
+		m_visibilityHolds.insert(key, *visible);
+	else
+		m_visibilityHolds.remove(key);
 }
 
 bool ObsEngine::setItemLocked(const QString &sceneUuid, int64_t itemId, bool locked)
@@ -1499,9 +1737,9 @@ void ObsEngine::selectItem(const QString &sceneUuid, int64_t itemId)
 	}
 }
 
-void ObsEngine::notifySelectionFromPreview(int64_t itemId)
+void ObsEngine::notifySelectionFromPreview(const QString &sceneUuid, int64_t itemId)
 {
-	selectItem(currentSceneUuid(), itemId);
+	selectItem(sceneUuid, itemId);
 }
 
 void ObsEngine::notifyItemTransformChanged(int64_t itemId)
@@ -1534,6 +1772,7 @@ QString ObsEngine::sourceSettingsJson(const QString &sourceUuid) const
 
 void ObsEngine::clearCollection()
 {
+	m_visibilityHolds.clear();
 	m_meters.clear();
 	m_audioSignals.clear();
 	if (m_transition) {
@@ -1548,11 +1787,16 @@ void ObsEngine::clearCollection()
 		obs_set_output_source(ch, nullptr);
 
 	m_sceneSignals.clear();
+	setPreviewSource(nullptr);
 	m_sceneOrder.clear();
 	m_currentScene = nullptr;
 	m_selectedItem = 0;
 	m_collectionExtras = nullptr;
+	const bool hadMissing = !m_missing.isEmpty();
 	m_missing.clear();
+	m_relinkPending.clear();
+	m_missingScanQueued = false;
+	++m_missingScanGeneration; // a scan still waiting for its fence is dropped
 
 	auto removeAll = [](void *, obs_source_t *source) {
 		obs_source_remove(source);
@@ -1563,7 +1807,13 @@ void ObsEngine::clearCollection()
 
 	emit scenesChanged();
 	emit currentSceneChanged(QString());
+	if (m_studioMode)
+		emit previewSceneChanged(QString());
+	emit editSceneChanged(QString());
+	emit selectionChanged(QString(), 0);
 	emit audioChannelsChanged();
+	if (hadMissing)
+		emit missingAssetsChanged();
 
 	// Same sequence as OBSBasic::ClearSceneData: let queued work and the
 	// libobs destroy queue release every reference before anything new loads.
@@ -1616,7 +1866,7 @@ bool ObsEngine::loadCollection(const QString &file, QString *error)
 {
 	if (outputsActive()) {
 		if (error)
-			*error = QStringLiteral("Stop recording before switching scene collections.");
+			*error = QStringLiteral("%1 before switching scene collections.").arg(stopOutputsFirstText());
 		return false;
 	}
 	const QByteArray path = QDir::toNativeSeparators(file).toUtf8();
@@ -1693,10 +1943,19 @@ bool ObsEngine::loadCollection(const QString &file, QString *error)
 	if (currentUuid.isEmpty() && !m_sceneOrder.empty())
 		currentUuid = qstr(obs_source_get_uuid(m_sceneOrder.front()));
 
-	refreshMissingAssets();
+	// Sources created by the load apply their settings on the next video
+	// tick; the scan waits for that.
+	requestMissingScan();
 	emit scenesChanged();
 	if (!currentUuid.isEmpty())
 		setCurrentScene(currentUuid);
+	if (m_studioMode) {
+		// In Studio Mode OBS Studio saves the preview scene as current_scene.
+		const QString previewName = qstr(obs_data_get_string(data, "current_scene"));
+		for (const auto &s : m_sceneOrder)
+			if (qstr(obs_source_get_name(s)) == previewName)
+				setPreviewScene(qstr(obs_source_get_uuid(s)));
+	}
 	emit audioChannelsChanged();
 	emit collectionLoaded();
 	log::info("[collection] loaded %d scene(s), %d missing file(s)", int(m_sceneOrder.size()),
@@ -1739,15 +1998,21 @@ bool ObsEngine::saveCollection(const QString &file, const QString &name, QString
 		&ctx);
 
 	OBSDataArrayAutoRelease groupsArray = obs_data_array_create();
-	auto pair = std::make_pair(sourcesArray.Get(), groupsArray.Get());
+	struct SceneCtx {
+		obs_data_array_t *scenes;
+		obs_data_array_t *groups;
+		const QHash<QString, bool> *holds;
+	} sceneCtx{sourcesArray.Get(), groupsArray.Get(), &m_visibilityHolds};
 	obs_enum_scenes(
 		[](void *param, obs_source_t *source) {
-			auto *p = static_cast<std::pair<obs_data_array_t *, obs_data_array_t *> *>(param);
+			auto *p = static_cast<SceneCtx *>(param);
 			OBSDataAutoRelease sd = obs_save_source(source);
-			obs_data_array_push_back(obs_source_is_scene(source) ? p->first : p->second, sd);
+			if (!p->holds->isEmpty())
+				applyVisibilityHolds(sd, obs_source_get_uuid(source), *p->holds);
+			obs_data_array_push_back(obs_source_is_scene(source) ? p->scenes : p->groups, sd);
 			return true;
 		},
-		&pair);
+		&sceneCtx);
 
 	restoreUnavailable(save, sourcesArray, groupsArray);
 	obs_data_set_array(save, "sources", sourcesArray);
@@ -1763,7 +2028,10 @@ bool ObsEngine::saveCollection(const QString &file, const QString &name, QString
 
 	OBSSource cur = OBSGetStrongRef(m_currentScene);
 	const char *curName = cur ? obs_source_get_name(cur) : "";
-	obs_data_set_string(save, "current_scene", curName);
+	// current_scene is the scene being edited: the preview in Studio Mode
+	// (as OBS Studio saves it), otherwise the program scene.
+	const char *editName = m_studioMode && m_previewScene ? obs_source_get_name(m_previewScene) : curName;
+	obs_data_set_string(save, "current_scene", editName);
 	obs_data_set_string(save, "current_program_scene", curName);
 	saveTransitions(save);
 	obs_data_set_int(save, "version", 2);
@@ -2062,25 +2330,225 @@ QVector<PreservedData> ObsEngine::preservedData() const
 	return out;
 }
 
-void ObsEngine::refreshMissingAssets()
+namespace {
+
+void appendMissing(QVector<MissingAsset> &list, obs_source_t *target, MissingAsset::Owner owner,
+		   const QString &ownerName, const QString &ownerUuid, const QString &filterName)
 {
-	m_missing.clear();
-	obs_enum_sources(
-		[](void *param, obs_source_t *source) {
-			auto *list = static_cast<QVector<MissingAsset> *>(param);
-			obs_missing_files_t *files = obs_source_get_missing_files(source);
-			if (!files)
-				return true;
-			const size_t count = obs_missing_files_count(files);
-			for (size_t i = 0; i < count; i++) {
-				obs_missing_file_t *f = obs_missing_files_get_file(files, int(i));
-				list->append({qstr(obs_missing_file_get_source_name(f)),
-					      qstr(obs_missing_file_get_path(f))});
-			}
-			obs_missing_files_destroy(files);
-			return true;
+	obs_missing_files_t *files = obs_source_get_missing_files(target);
+	if (!files)
+		return;
+	const size_t count = obs_missing_files_count(files);
+	for (size_t i = 0; i < count; i++) {
+		obs_missing_file_t *f = obs_missing_files_get_file(files, int(i));
+		MissingAsset m;
+		m.sourceName = ownerName;
+		m.path = qstr(obs_missing_file_get_path(f));
+		m.owner = owner;
+		m.sourceUuid = ownerUuid;
+		m.filterName = filterName;
+		list.append(m);
+	}
+	obs_missing_files_destroy(files);
+}
+
+// A source (or scene) and the filters on it.
+bool collectMissing(void *param, obs_source_t *source)
+{
+	auto *list = static_cast<QVector<MissingAsset> *>(param);
+	const QString name = qstr(obs_source_get_name(source));
+	const QString uuid = qstr(obs_source_get_uuid(source));
+	appendMissing(*list, source, MissingAsset::Owner::Source, name, uuid, QString());
+	struct Owner {
+		QVector<MissingAsset> *list;
+		QString name;
+		QString uuid;
+	} owner{list, name, uuid};
+	obs_source_enum_filters(
+		source,
+		[](obs_source_t *, obs_source_t *filter, void *p) {
+			auto *o = static_cast<Owner *>(p);
+			appendMissing(*o->list, filter, MissingAsset::Owner::Filter, o->name, o->uuid,
+				      qstr(obs_source_get_name(filter)));
 		},
-		&m_missing);
+		&owner);
+	return true;
+}
+
+bool sameMissingList(const QVector<MissingAsset> &a, const QVector<MissingAsset> &b)
+{
+	if (a.size() != b.size())
+		return false;
+	for (int i = 0; i < a.size(); i++)
+		if (!a.at(i).sameFile(b.at(i)))
+			return false;
+	return true;
+}
+
+} // namespace
+
+// Missing-file queries call into the plugins, which answer from state their
+// deferred update writes on the graphics thread (obs_source_update on a video
+// source only queues the update for the next video tick). Querying while an
+// update is pending gives stale answers and reads memory the update may be
+// freeing. So scans run here, on the UI thread that issues the updates, and
+// only after the graphics thread has completed whole frames since the request.
+void ObsEngine::afterGraphicsFrames(int frames, std::function<void()> fn)
+{
+	struct Fence {
+		QPointer<ObsEngine> engine;
+		int left;
+		std::function<void()> fn;
+		std::shared_ptr<bool> done;
+	};
+	auto done = std::make_shared<bool>(false);
+	auto finish = [done](std::function<void()> &f) {
+		if (*done)
+			return;
+		*done = true;
+		auto run = std::move(f);
+		run();
+	};
+	// Fallback: video stopped or being reset; nothing is pending then.
+	auto fallback = std::make_shared<std::function<void()>>(fn);
+	QTimer::singleShot(1500, this, [fallback, finish]() mutable { finish(*fallback); });
+	if (!obs_initialized() || !obs_get_video())
+		return;
+	struct Queue {
+		static void post(Fence *f)
+		{
+			obs_queue_task(
+				OBS_TASK_GRAPHICS,
+				[](void *param) {
+					auto *fence = static_cast<Fence *>(param);
+					QMetaObject::invokeMethod(
+						QCoreApplication::instance(),
+						[fence]() {
+							std::unique_ptr<Fence> owned(fence);
+							if (!owned->engine || *owned->done)
+								return;
+							if (--owned->left > 0 && obs_initialized() && obs_get_video()) {
+								post(owned.release());
+								return;
+							}
+							*owned->done = true;
+							auto run = std::move(owned->fn);
+							run();
+						},
+						Qt::QueuedConnection);
+				},
+				f, false);
+		}
+	};
+	Queue::post(new Fence{this, std::max(1, frames), std::move(fn), done});
+}
+
+void ObsEngine::requestMissingScan()
+{
+	if (m_missingScanQueued)
+		return;
+	m_missingScanQueued = true;
+	const quint64 generation = ++m_missingScanGeneration;
+	afterGraphicsFrames(2, [this, generation]() {
+		if (generation == m_missingScanGeneration)
+			finishMissingScan();
+	});
+}
+
+void ObsEngine::finishMissingScan()
+{
+	m_missingScanQueued = false;
+	const bool changed = refreshMissingAssets();
+	// Relinked files the sources have applied are no longer listed.
+	m_relinkPending.removeIf([this](const MissingAsset &p) {
+		return std::none_of(m_missing.cbegin(), m_missing.cend(), [&p](const MissingAsset &m) { return m.sameFile(p); });
+	});
+	if (!m_relinkPending.isEmpty() && ++m_relinkRescanTries < 10) {
+		requestMissingScan(); // a plugin that applies the new path later than its update
+	} else {
+		m_relinkPending.clear();
+		m_relinkRescanTries = 0;
+	}
+	if (changed)
+		emit missingAssetsChanged();
+}
+
+bool ObsEngine::refreshMissingAssets()
+{
+	QVector<MissingAsset> found;
+	obs_enum_sources(collectMissing, &found);
+	obs_enum_scenes(collectMissing, &found); // filters on scenes (LUTs, masks)
+	for (const NamedTransition &t : m_transitions)
+		if (t.source)
+			appendMissing(found, t.source, MissingAsset::Owner::Transition, t.name, QString(), QString());
+	if (sameMissingList(found, m_missing))
+		return false;
+	m_missing = found;
+	return true;
+}
+
+void ObsEngine::rescanMissingAssets()
+{
+	requestMissingScan();
+}
+
+bool ObsEngine::relinkMissingFile(const MissingAsset &asset, const QString &newPath, QString *error)
+{
+	auto fail = [error](const QString &why) {
+		if (error)
+			*error = why;
+		return false;
+	};
+	const QFileInfo info(newPath);
+	if (!info.isFile())
+		return fail(QStringLiteral("The chosen file does not exist."));
+	const QString target = QDir::fromNativeSeparators(info.absoluteFilePath());
+
+	OBSSource owner;
+	OBSSourceAutoRelease filter;
+	obs_source_t *holder = nullptr;
+	switch (asset.owner) {
+	case MissingAsset::Owner::Source:
+		owner = sourceByUuid(asset.sourceUuid);
+		holder = owner;
+		break;
+	case MissingAsset::Owner::Filter:
+		owner = sourceByUuid(asset.sourceUuid);
+		if (owner)
+			filter = obs_source_get_filter_by_name(owner, asset.filterName.toUtf8().constData());
+		holder = filter;
+		break;
+	case MissingAsset::Owner::Transition:
+		if (const NamedTransition *t = findTransition(asset.sourceName))
+			holder = t->source;
+		break;
+	}
+	if (!holder)
+		return fail(QStringLiteral("“%1” is no longer in this collection.").arg(asset.sourceName));
+
+	bool relinked = false;
+	obs_missing_files_t *files = obs_source_get_missing_files(holder);
+	const size_t count = files ? obs_missing_files_count(files) : 0;
+	for (size_t i = 0; i < count && !relinked; i++) {
+		obs_missing_file_t *f = obs_missing_files_get_file(files, int(i));
+		if (QDir::cleanPath(qstr(obs_missing_file_get_path(f))) != QDir::cleanPath(asset.path))
+			continue;
+		obs_missing_file_issue_callback(f, target.toUtf8().constData());
+		relinked = true;
+	}
+	if (files)
+		obs_missing_files_destroy(files);
+	if (!relinked)
+		return fail(QStringLiteral("This file is no longer missing from “%1”.").arg(asset.sourceName));
+
+	m_relinkPending.append(asset);
+	m_relinkRescanTries = 0;
+	requestMissingScan();
+	if (asset.owner == MissingAsset::Owner::Transition)
+		emit transitionsChanged();
+	else
+		emit sceneItemsChanged(currentSceneUuid()); // the collection changed: saved like any edit
+	return true;
 }
 
 // --- audio ----------------------------------------------------------------
@@ -2142,6 +2610,10 @@ QVector<AudioChannelInfo> ObsEngine::audioChannels() const
 		info.volumeDb = obs_mul_to_db(obs_source_get_volume(source));
 		info.monitoring = obs_source_get_monitoring_enabled(source);
 		info.mixers = obs_source_get_audio_mixers(source);
+		info.syncOffsetMs = int(obs_source_get_sync_offset(source) / 1000000);
+		info.forceMono = (obs_source_get_flags(source) & OBS_SOURCE_FLAG_FORCE_MONO) != 0;
+		info.balance = obs_source_get_balance_value(source);
+		info.stereoInput = obs_source_get_speaker_layout(source) == SPEAKERS_STEREO;
 		info.global = global;
 		return info;
 	};
@@ -2246,6 +2718,34 @@ bool ObsEngine::setMixers(const QString &sourceUuid, uint32_t mixers)
 	if (!source)
 		return false;
 	obs_source_set_audio_mixers(source, mixers & 0x3F);
+	return true;
+}
+
+bool ObsEngine::setSyncOffsetMs(const QString &sourceUuid, int ms)
+{
+	OBSSource source = sourceByUuid(sourceUuid);
+	if (!source)
+		return false;
+	obs_source_set_sync_offset(source, int64_t(std::clamp(ms, kSyncOffsetMinMs, kSyncOffsetMaxMs)) * 1000000);
+	return true;
+}
+
+bool ObsEngine::setForceMono(const QString &sourceUuid, bool mono)
+{
+	OBSSource source = sourceByUuid(sourceUuid);
+	if (!source)
+		return false;
+	const uint32_t flags = obs_source_get_flags(source);
+	obs_source_set_flags(source, mono ? (flags | OBS_SOURCE_FLAG_FORCE_MONO) : (flags & ~OBS_SOURCE_FLAG_FORCE_MONO));
+	return true;
+}
+
+bool ObsEngine::setBalance(const QString &sourceUuid, float balance)
+{
+	OBSSource source = sourceByUuid(sourceUuid);
+	if (!source || !std::isfinite(balance))
+		return false;
+	obs_source_set_balance_value(source, std::clamp(balance, 0.0f, 1.0f));
 	return true;
 }
 
@@ -2436,9 +2936,15 @@ bool ObsEngine::startRecording(const RecordingConfig &config, QString *error)
 	if (!dirInfo.isDir() || !dirInfo.isWritable())
 		return fail(QStringLiteral("The recording folder “%1” is not writable.")
 				    .arg(QDir::toNativeSeparators(dir.absolutePath())));
-	const uint64_t freeBytes = os_get_free_disk_space(QDir::toNativeSeparators(dir.absolutePath()).toUtf8().constData());
-	if (freeBytes > 0 && freeBytes < 512ull * 1024 * 1024)
-		return fail(QStringLiteral("Less than 512 MB is free on the recording drive."));
+	const qint64 freeBytes = freeBytesFor(dir.absolutePath());
+	if (freeBytes == 0)
+		return fail(QStringLiteral("The recording drive is full."));
+	if (freeBytes > 0 && freeBytes < kMinRecordFreeBytes)
+		return fail(QStringLiteral("Less than 512 MB is free on the recording drive (%1 MB).")
+				    .arg(freeBytes / (1024 * 1024)));
+	if (freeBytes < 0)
+		log::warn("[recording] Windows could not report the free space on the recording drive; recording "
+			  "anyway");
 
 	const QString encoderId = resolveVideoEncoder(config.videoEncoderId);
 	if (encoderId.isEmpty())
@@ -2572,7 +3078,18 @@ EngineStats ObsEngine::stats(const QString &recordingDirectory)
 		s.encodeSkipped = video_output_get_skipped_frames(video);
 		s.encodeTotal = video_output_get_total_frames(video);
 	}
-	s.cpuPercent = m_cpuInfo ? os_cpu_usage_info_query(m_cpuInfo) : -1.0;
+	// os_cpu_usage_info_query measures since its previous call, so a second
+	// caller (a diagnostics export) would shorten the health monitor's next
+	// interval. Queries closer than 900 ms apart reuse the last reading.
+	if (!m_cpuInfo) {
+		s.cpuPercent = -1.0;
+	} else if (!m_cpuTimer.isValid() || m_cpuTimer.elapsed() >= 900) {
+		m_cpuPercent = os_cpu_usage_info_query(m_cpuInfo);
+		m_cpuTimer.start();
+		s.cpuPercent = m_cpuPercent;
+	} else {
+		s.cpuPercent = m_cpuPercent;
+	}
 	s.residentBytes = os_get_proc_resident_size();
 
 	// Disk space is polled at most every 5 s (a syscall, but not free).
@@ -2587,8 +3104,9 @@ EngineStats ObsEngine::stats(const QString &recordingDirectory)
 				break;
 			probe = parent;
 		}
-		m_diskFree = os_get_free_disk_space(QDir::toNativeSeparators(probe).toUtf8().constData());
-		m_diskKnown = m_diskFree > 0;
+		const qint64 free = freeBytesFor(probe);
+		m_diskKnown = free >= 0;
+		m_diskFree = m_diskKnown ? uint64_t(free) : 0;
 	}
 	s.diskKnown = m_diskKnown;
 	s.diskFreeBytes = m_diskFree;

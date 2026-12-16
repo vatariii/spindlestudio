@@ -7,6 +7,7 @@
 
 #include "core/Log.hpp"
 #include "engine/ObsPropertiesDialog.hpp"
+#include "engine/ObsBrowserEvents.hpp"
 
 #include <QRegularExpression>
 #include <QSet>
@@ -87,6 +88,7 @@ bool ObsEngine::updateSourceSettings(const QString &sourceUuid, const QString &s
 			*error = QStringLiteral("The settings are not valid JSON.");
 		return false;
 	}
+	browser::clampBeforeUpdate(source, patch);
 	obs_source_update(source, patch);
 	emit sceneItemsChanged(currentSceneUuid());
 	return true;

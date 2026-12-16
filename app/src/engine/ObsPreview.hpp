@@ -27,7 +27,13 @@ class ObsPreview final : public QWidget, public PreviewView {
 	Q_OBJECT
 
 public:
-	ObsPreview(ObsEngine *engine, QWidget *parent = nullptr);
+	// Program: the output texture (what is streamed and recorded). It is
+	// editable while Studio Mode is off and read-only while it is on.
+	// StudioPreview: the Studio Mode preview scene, rendered from the scene
+	// itself (never from an output) and always editable.
+	enum class Role { Program, StudioPreview };
+
+	ObsPreview(ObsEngine *engine, QWidget *parent = nullptr, Role role = Role::Program);
 	~ObsPreview() override;
 
 	QPaintEngine *paintEngine() const override { return nullptr; }
@@ -44,6 +50,19 @@ public:
 	bool safeAreas() const override { return m_safeAreas.load(); }
 	void setRenderingEnabled(bool enabled) override;
 	bool renderingEnabled() const override { return m_enabled.load(); }
+
+	// Diagnostics for every preview in the process: how often a display was
+	// resized or moved (each makes the graphics thread resize its swap chain or
+	// re-check its colour space) and how long the draw callbacks took. Read by
+	// the comparison bench.
+	struct Churn {
+		quint64 resizes = 0;
+		quint64 moves = 0;
+		quint64 draws = 0;
+		quint64 slowDraws = 0; // over 2 ms
+		double drawMsTotal = 0.0;
+	};
+	static Churn churn();
 
 signals:
 	void focusChanged(bool focused);
@@ -77,9 +96,15 @@ private:
 	bool canvasPoint(const QPointF &widgetPos, float *x, float *y) const;
 	OBSSceneItem hitTest(float x, float y) const;
 	void setScene(const QString &uuid);
+	OBSScene sceneRef() const;
+	QString sceneUuid() const;
 	void nudge(float dx, float dy);
 
 	ObsEngine *m_engine;
+	const Role m_role;
+	// Program role: false while Studio Mode is on (the program display is
+	// then read-only and draws no selection).
+	std::atomic<bool> m_editable{true};
 	OBSDisplay m_display;
 	bool m_destroying = false;
 
