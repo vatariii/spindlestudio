@@ -1,8 +1,9 @@
 # Roadmap
 
 Spindle Studio is built in stages. Each stage ends with evidence: a build anyone can reproduce,
-scripted QA and a test report. Nothing below is implemented unless the
-[test report](TEST_REPORT.md) says so. The stage names match the upcoming-stage pages in the app.
+scripted QA and a report. Nothing below is implemented unless that stage's report says so:
+[Stage 1](TEST_REPORT_STAGE1.md), [Stage 2](TEST_REPORT.md) and [Stage 2 closeout](STAGE2_CLOSEOUT.md),
+[Stage 3 closeout](STAGE3_CLOSEOUT.md).
 
 Tonearm, Spindle, Kerlo, Liquid Glass and Enchantments keep their own repositories and releases.
 Spindle Studio builds against them, or reads from them, through documented interfaces and never
@@ -15,11 +16,10 @@ absorbs their code.
 - Local recording, verified with ffprobe.
 - Non-destructive OBS discovery, import of copies, opaque preservation and rollback.
 
-## Stage 2: Complete Broadcasting Studio (this stage, in review)
+## Stage 2: Complete Broadcasting Studio (done)
 
-The [Stage 2 closeout](STAGE2_CLOSEOUT.md) and the [test report](TEST_REPORT.md) are the record.
-The closeout matrix (R01–R15) gives the status of every requirement, including what waits on the
-owner.
+The [Stage 2 closeout](STAGE2_CLOSEOUT.md) is the record. Its matrix (R01–R15) gives the status of
+every requirement, including what waits on the owner.
 
 - **Broadcast workspace:**
   - a header with the scene and live/record state;
@@ -40,8 +40,8 @@ owner.
   - the 1440p60 NVENC AV1 studio recording preset.
 - **Music:**
   - artwork-led now playing;
-  - Spindle's request queue: read-only from its database today, with full control through the
-    [Spindle control protocol](SPINDLE_CONTROL_PROTOCOL.md) once Spindle serves it;
+  - Spindle's request queue, read-only from its database, with the
+    [Spindle control protocol](SPINDLE_CONTROL_PROTOCOL.md) specified;
   - Tonearm as a native source with all ten presets and four layouts, an isolated audition and
     explicit apply.
 - **Twitch:**
@@ -54,48 +54,80 @@ owner.
 Twitch Enhanced Broadcasting is not available: Twitch has not published a way for independent
 apps to use it. Spindle Studio sends one video quality. See [decision record D1](DECISIONS.md#d1-twitch-enhanced-broadcasting-one-rendition-not-offered).
 
-## Stage 3: Complete Creator Ecosystem
+## Stage 3: Complete Creator Ecosystem (this stage, in review)
 
-Core creator automation belongs here. Moving any of it to Stage 4 needs the owner's agreement.
+The [Stage 3 closeout](STAGE3_CLOSEOUT.md) is the record. Its matrix (C01–C15) gives the status of
+every gate, including what waits on the owner.
 
-- **Liquid Glass:** on-stream chat and overlays rendered natively, with no browser source needed
-  for first-party overlays.
-- **Enchantments:** alert and visual packs, with licence tags and a bounded alert queue with
-  replay and skip.
-- **Kerlo Bot:**
-  - chat commands and moderation with explicit confirmation;
-  - channel points;
-  - Kerlo diagnostics.
-- **Automation Studio:**
-  - typed events in, reviewed actions out;
-  - channel-point rules mapped to scene and source actions;
-  - a dry run and an audit log for every rule;
-  - no arbitrary shell actions by default;
-  - explicit consent for destructive or broadcast-affecting actions.
-- **Interactive experiences** driven by EventSub.
-- **Activity and creator analytics:**
-  - a local history of stream health and channel metrics;
-  - the Twitch API is used only after the user authorises it;
-  - no telemetry upload.
-- **Extensible integrations:** a versioned interface for companion apps and third-party
-  extensions. Unknown OBS plugins stay preserved, but are not loaded, until that interface exists.
-- **Music:** ducking driven by real meters.
-- **Hotkeys:** editing (Stage 2 shows the fixed shortcuts).
+- **Event bus:** one typed, ordered path from Twitch and Studio events to chat, Activity, alerts,
+  the overlay and automation, with TEST events that can never cause an outside action.
+- **Chat:**
+  - a bounded, searchable chat with badges, Twitch and 7TV emotes and avatars;
+  - deletion and clear handling, and pause with a "new messages" button;
+  - deliberate sending and moderation, each confirmed, never retried when uncertain.
+- **Liquid Glass:**
+  - the owner's own overlay, copied privately and fed by a typed bridge instead of its own
+    Twitch connection;
+  - a private preview, look settings, test messages kept off the program by default;
+  - the imported overlay hidden and restorable.
+- **Enchantments alerts:**
+  - the five alert kinds mapped from the owner's pack, referenced in place;
+  - a private audition stage, playback on the program with picture, sound and caption;
+  - a bounded queue with replay, skip, hold and history, and a switch from Twitch Alerts so
+    nothing alerts twice.
+- **Kerlo:** Insights with the app's and the PC's real readings (CPU, memory, network, disk, GPU
+  engines), shown as unavailable when they cannot be measured, and an optional session history.
+- **Bot and automation:**
+  - rules with typed triggers, conditions and a fixed allowlist of actions, with a dry run, an
+    audit log, cooldowns and explicit arming;
+  - an optional bot account that can only send chat;
+  - Spindle's music commands left to Spindle.
+- **Channel points:** rewards and redemptions, where only rewards this app manages can be changed,
+  each change confirmed.
+- **Transitions:** named transitions and per-scene overrides, and the imported star stinger
+  restored with its exact settings.
+- **Spindle control:** the Music page drives Spindle's opt-in control server (on Spindle's
+  `feature/studio-control` branch) end to end, and stays read-only without it.
+- **Diagnostics:** a one-off hitch is no longer reported as an overload; only recurring lateness
+  is.
 
-## Stage 4: Optimization, Perfection & Release
+## Stage 4: Optimization, Final QA and Personal Packaging
 
-- **Performance:**
-  - soak tests;
-  - the controlled benchmark matrix against OBS Studio on the same machine, run before any
-    efficiency claim.
-- **Accessibility:** measured contrast, screen-reader names on every control and full keyboard paths.
-- **Lean packaging:**
-  - configure upstream without the plugins Spindle Studio never loads;
-  - this changes libobs' compiled-in module list, so it needs its own full QA run.
-- **Capture compatibility updates:** a maintained, reviewed update path for the game-capture
-  compatibility list. It is disabled today; see the maintenance strategy in the test report.
-- **Upstream updates:** move the pinned OBS Studio tag deliberately, and re-run the full QA each
-  time.
-- **Releases:**
-  - signed installers with the corresponding GPL source and every bundled library's licence text;
-  - no release happens without the owner's explicit decision.
+Stage 4 is not further feature work.
+
+- **Optimisation:** measure, then reduce CPU, memory and start-up cost where the measurements show
+  a real gain, with no change in behaviour.
+- **Final personal-use QA:**
+  - the owner's acceptance sequence on the real setup;
+  - accessibility (measured contrast, screen-reader names, full keyboard paths);
+  - a final regression pass across Stages 1–3.
+- **Local packaging:**
+  - a local build the owner can install and roll back, with the corresponding GPL source and
+    every bundled library's licence text;
+  - leaner upstream configuration without the plugins Spindle Studio never loads, with its own
+    full QA run.
+
+Out of scope for Stage 4, and deferred until the owner decides otherwise:
+
+- public releases and code signing;
+- the controlled benchmark matrix against OBS Studio on the same machine (required before any
+  efficiency claim);
+- multi-hour soak tests.
+
+No release happens without the owner's explicit decision.
+
+## Later
+
+These were considered and not built. None is promised.
+
+- Hotkey editing and global hotkeys (Stage 3 shows the fixed shortcuts).
+- Music ducking driven by real meters.
+- A native Liquid Glass renderer (Stage 3 drives the owner's overlay page instead).
+- Interactive experiences driven by EventSub.
+- A versioned extension interface for companion apps and third-party plugins. Unknown OBS plugins
+  stay preserved, but not loaded, until it exists.
+- A visual graph editor for automation.
+- Long-term channel analytics beyond the local session history.
+- Separate windows for docks.
+- A maintained update path for the game-capture compatibility list (disabled today).
+- Moving the pinned OBS Studio tag, with a full QA run each time.

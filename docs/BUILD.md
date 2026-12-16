@@ -185,3 +185,37 @@ on 127.0.0.1 that the app starts itself, uses an isolated config folder and Cred
 namespace, and finishes with ffprobe checks of the stream files, the VOD track and the AV1
 recording (codec, size, frame rate, colour, one distinct tone per track). Nothing is sent to Twitch
 or any other service. The browser fixture URL is never written to logs or results.
+
+Stage 3 QA uses the same ffmpeg and adds creator steps:
+
+```powershell
+powershell -File scripts/run-qa-stage3.ps1                         # star stinger migration and restart
+powershell -File scripts/run-qa-stage3.ps1 -Only chat,alerts,alertsync,automation,insights,pages
+powershell -File scripts/run-qa-stage3.ps1 -Only overlay -LiquidGlassSource <overlay folder>
+powershell -File scripts/run-qa-stage3.ps1 -Only alerts -AlertPack <alert pack folder>
+powershell -File scripts/run-qa-stage3.ps1 -Only spindle-e2e -SpindlePython <python> -SpindleHarness <harness>
+powershell -File scripts/run-qa-stage3.ps1 -Only creator-soak -SoakSeconds 600
+```
+
+- **Owner folders** (`-LiquidGlassSource`, `-AlertPack`) are read only, hashed before and after,
+  and used only when passed. The overlay's `twitch-auth.js` and `.git` are never read. Without
+  them, `overlay` and `alerts` are skipped.
+- **Generated media:** `alertsync` and `creator-soak` use a generated alert pack (a white box and
+  a 1 kHz tone), never the owner's media.
+- **Spindle:** `spindle-e2e` runs Spindle's own control server from its
+  `tools/studio_control_harness.py` (Spindle's `feature/studio-control` branch), on a test pipe
+  with a temporary database and a stub catalog. `-SpindlePython` must be a Python with Spindle's
+  requirements; nothing is installed into it.
+- **Soak:** `creator-soak` drives TEST chat, Activity, alert and dry-run automation load for
+  `-SoakSeconds` while cycling the pages. It writes `creator-soak.json` with memory, handles,
+  GDI/USER objects, threads, frame rate and model sizes every 10 s. A run under 30 minutes is
+  judged after a warm-up of up to 8 minutes. A run of 30 minutes or more is judged on its second
+  half, with tighter limits (12 MB, 0.5 MB/min), because memory outside the heaps (graphics
+  driver, Qt) keeps settling for about an hour. `-SoakParts chat,other,alerts,pages,pause`
+  runs only some of the load, to find which one drives a trend.
+- **Leak probe:** `-Only leak-probe` is a diagnostic, not part of a normal run. It injects events
+  in rounds and reports heap bytes per event, with parts of the app disconnected
+  (`-ProbeCutFirst <n>`, `-ProbeChatCut 1|2`). A store that fills once shows in round 1 only.
+- **Checks:** every run checks that OBS Studio's files, Spindle Studio's own settings and the
+  owner folders are unchanged.
+- **Output:** results go under `%TEMP%\spindle-studio-qa-stage3` (or `-OutRoot`).

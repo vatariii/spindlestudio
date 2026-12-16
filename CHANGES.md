@@ -1,5 +1,58 @@
 # Changes
 
+## 0.3.0: Stage 3 creator ecosystem (`develop`, in review)
+
+Gate-by-gate status, test evidence and owner steps: [docs/STAGE3_CLOSEOUT.md](docs/STAGE3_CLOSEOUT.md).
+Design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#creator-ecosystem-stage-3).
+
+- **Event bus** (`app/src/events`). One typed, ordered path from Twitch and Studio events to every
+  creator feature. TEST events are marked and can never cause an outside action.
+- **Chat** (`app/src/chat`, `ui/chat`):
+  - a bounded history with badges, Twitch and 7TV emotes and avatars;
+  - images only from two allowlisted hosts, held in memory only;
+  - deletion and clear handling;
+  - confirmed sending and moderation, never retried when uncertain.
+- **Liquid Glass** (`app/src/overlay`). The owner's overlay runs from a private copy, fed through
+  a typed bridge. Its token file is never read, and its page has no network access. The imported
+  overlay can be hidden and restored.
+- **Alerts** (`app/src/alerts`, `ui/alerts`):
+  - pack mapping that reads file headers only;
+  - a private audition stage (engine contract 1.9) and program playback with hold, time limits,
+    replay and skip;
+  - a bounded queue and history;
+  - a switch from Twitch Alerts.
+- **Automation and channel points** (`app/src/automation`, `ui/automation`):
+  - rules with an allowlist of actions, dry run, arming, cooldowns, de-duplication and an audit
+    log;
+  - an optional chat-only bot account;
+  - reward and redemption management limited to rewards this app manages.
+- **Insights** (`app/src/app/HealthMonitor`, `core/HostStats`, `ui/insights`). One collector for
+  the status strip and the Insights page: real app and PC readings, unavailable when not
+  measurable, and an optional session history.
+- **Transitions** (engine contract 1.7). Named transitions and per-scene overrides, kept in OBS's
+  own collection keys; star stinger reconciliation from the owner's OBS file. Browser events and
+  reload (contract 1.8) for overlay auditions.
+- **Spindle control** runs end to end against Spindle's opt-in control server, on Spindle's
+  `feature/studio-control` branch. Without it, the Music page hides its controls.
+- **Creator settings** (`core/JsonStore`) are versioned and atomic, with a backup and damaged-file
+  recovery.
+- **Diagnostics.** A one-off render or encode hitch is no longer raised as an overload; only
+  lateness that recurs is.
+- **Collection saves.** A save that would change only the save time no longer writes the file
+  or rotates its `.bak`, so an idle launch writes nothing.
+- **Fixes from visual review:**
+  - encoder display names on Settings › Output;
+  - access-key underlines that follow the Windows setting;
+  - the −60 dB meter label no longer clipped;
+  - disabled styles for every button variant;
+  - honest hotkey text;
+  - the last "upcoming stage" placeholders removed.
+- **QA.** New Stage 3 steps: `star-migration`, `star-persist`, `chat`, `overlay`, `alerts`,
+  `alertsync`, `automation`, `insights`, `spindle-e2e` and `creator-soak`
+  (`scripts/run-qa-stage3.ps1`).
+
+Not a release: no installer, tag or binary is published.
+
 ## 0.2.0: Stage 2 broadcasting, connected services and music (`develop`, in review)
 
 ### Final refinement (2026-12-15)
