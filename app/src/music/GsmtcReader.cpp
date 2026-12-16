@@ -189,6 +189,7 @@ struct Signal {
 	std::mutex mutex;
 	std::condition_variable cv;
 	bool stop = false;
+	bool finished = true; // the reader thread has left run() (or never started)
 	bool dirty = false;
 	bool sessionsChanged = false;
 	bool mediaChanged = false;
@@ -866,21 +867,26 @@ GsmtcReader::~GsmtcReader()
 	stop();
 }
 
-void GsmtcReader::start()
+bool GsmtcReader::start()
 {
 	if (d->thread.joinable()) {
 		{
 			std::lock_guard<std::mutex> lock(d->signal->mutex);
 			if (!d->signal->stop)
-				return; // already running
+				return true; // already running
+			// The last run was asked to stop but may still be inside a
+			// synchronous Windows call that cannot be cancelled: never wait
+			// for it on the caller's (UI) thread (MUS-1). The caller asks
+			// again shortly.
+			if (!d->signal->finished)
+				return false;
 		}
-		// The last run was asked to stop and is ending (its Windows call
-		// was cancelled): wait for it before starting again.
-		d->thread.join();
+		d->thread.join(); // it has left run(): returns at once
 	}
 	{
 		std::lock_guard<std::mutex> lock(d->signal->mutex);
 		d->signal->stop = false;
+		d->signal->finished = false;
 		d->signal->dirty = true;
 		d->signal->sessionsChanged = false;
 		d->signal->mediaChanged = false;
@@ -888,7 +894,12 @@ void GsmtcReader::start()
 		d->signal->inflight = {};
 	}
 	Impl *impl = d.get();
-	d->thread = std::thread([impl] { impl->run(); });
+	d->thread = std::thread([impl] {
+		impl->run();
+		std::lock_guard<std::mutex> lock(impl->signal->mutex);
+		impl->signal->finished = true;
+	});
+	return true;
 }
 
 void GsmtcReader::stop()

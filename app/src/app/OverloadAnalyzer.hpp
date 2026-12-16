@@ -105,6 +105,10 @@ private:
 	struct Reading {
 		OverloadSeverity level = OverloadSeverity::None;
 		bool aboveOff = false; // still above the lower "off" threshold
+		// The output this cause watches is no longer running (the stream or the
+		// recording ended): the issue ends without being called a recovery,
+		// because nothing was fixed (COR-1).
+		bool outputEnded = false;
 		QString evidence;
 	};
 	struct State {

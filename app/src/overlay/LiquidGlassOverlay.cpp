@@ -275,12 +275,20 @@ QString transformIndex(const QString &html, QString *error)
 	bool sawConfig = false, sawScript = false;
 	const qsizetype n = html.size();
 	qsizetype i = 0;
+	// Text or an element before the first <head> makes the browser open the
+	// head (or the body) on its own; the <head> tag that follows is then
+	// ignored and the CSP placed after it could end up outside the head,
+	// where Chromium ignores it. Such a page is refused (MUS-5).
+	const QString beforeHead =
+		QStringLiteral("The overlay page has content before its <head>, which the copy does not support.");
 	while (i < n) {
 		const qsizetype lt = html.indexOf(QLatin1Char('<'), i);
 		if (lt < 0) {
 			out += QStringView(html).mid(i);
 			break;
 		}
+		if (headEnd < 0 && !QStringView(html).mid(i, lt - i).trimmed().isEmpty())
+			return fail(beforeHead);
 		out += QStringView(html).mid(i, lt - i);
 		const QStringView rest = QStringView(html).mid(lt);
 		if (rest.startsWith(u"<!--")) {
@@ -316,6 +324,8 @@ QString transformIndex(const QString &html, QString *error)
 			continue;
 		}
 		if (rest.size() < 2 || !(endTag || rest.at(1).isLetter())) {
+			if (headEnd < 0)
+				return fail(beforeHead);
 			out += QLatin1Char('<'); // a '<' in text
 			i = lt + 1;
 			continue;
@@ -325,6 +335,10 @@ QString transformIndex(const QString &html, QString *error)
 			return fail(QStringLiteral("The overlay page ends inside a tag."));
 		const QString tag = html.mid(lt, end - lt);
 		const QString name = tagName(tag);
+		// Scripts before the head keep their own, clearer message below.
+		if (!endTag && headEnd < 0 && name != QLatin1String("html") && name != QLatin1String("head") &&
+		    name != QLatin1String("script"))
+			return fail(beforeHead);
 		if (endTag) {
 			out += tag;
 			i = end;

@@ -326,6 +326,8 @@ private:
 	AlertItem m_current;
 	quint64 m_loadedId = 0;
 	quint64 m_preparingId = 0; // files being checked for this alert
+	quint64 m_prepareGeneration = 0; // which check owns m_preparingId
+	QElapsedTimer m_prepareClock; // since the current check started
 	quint64 m_preparedId = 0;  // files checked for this alert
 	qint64 m_lastReadyMs = -1;
 	QElapsedTimer m_loadedAt;

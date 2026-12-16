@@ -515,6 +515,11 @@ void TwitchAuth::onValidateReply(QNetworkReply *reply, ValidateReason reason, co
 		emit accountChanged(oldLogin, login);
 	}
 	emit identityChanged(m_identity);
+	// A handler may have refused this account and signed out (the broker
+	// rejects a bot that is the broadcaster): do not report it as connected
+	// afterwards (TWI-1).
+	if (!m_validated || m_accessToken.isEmpty())
+		return;
 	setState(ConnectionState::Connected, connectedDetail());
 	if (reason == ValidateReason::Startup || reason == ValidateReason::SignIn || userChanged)
 		fetchUser();
@@ -574,6 +579,7 @@ void TwitchAuth::refreshNow(std::function<void(bool ok)> done)
 		return;
 	}
 	m_refreshing = true;
+	const quint64 generation = ++m_refreshGeneration;
 	if (m_state == ConnectionState::Connected || m_state == ConnectionState::Authorizing)
 		setState(ConnectionState::Refreshing, QStringLiteral("Renewing the Twitch access token…"));
 	QNetworkReply *reply = postForm(QStringLiteral("/oauth2/token"),
@@ -581,10 +587,19 @@ void TwitchAuth::refreshNow(std::function<void(bool ok)> done)
 							{QStringLiteral("refresh_token"), m_refreshToken},
 							{QStringLiteral("client_id"), client}}));
 	const QString sentRefresh = m_refreshToken;
-	connect(reply, &QNetworkReply::finished, this, [this, reply, sentRefresh]() {
+	connect(reply, &QNetworkReply::finished, this, [this, reply, sentRefresh, generation]() {
 		reply->deleteLater();
-		if (!m_refreshing || sentRefresh != m_refreshToken)
-			return; // signed out or replaced meanwhile
+		// A later refresh owns the flag now, or this one was settled by a sign-out.
+		if (!m_refreshing || generation != m_refreshGeneration)
+			return;
+		if (sentRefresh != m_refreshToken) {
+			// A new sign-in replaced the tokens while this request was out
+			// (TWI-2): its answer is stale, but the refresh must still be
+			// settled, or m_refreshing stays set and every later renewal and
+			// every 401 retry waits for good.
+			finishRefresh(!m_accessToken.isEmpty());
+			return;
+		}
 		onRefreshReply(reply);
 	});
 }
@@ -723,7 +738,9 @@ void TwitchAuth::setTokens(const QString &access, const QString &refresh)
 
 void TwitchAuth::clearTokens()
 {
-	// Old tokens stay registered with the log scrubber for the whole process.
+	// Old tokens stay registered with the log scrubber for the whole process,
+	// which shares their buffers: wipe() only drops this reference here, and
+	// the text stays in memory until exit (TWI-3, accepted residual).
 	secrets::wipe(m_accessToken);
 	secrets::wipe(m_refreshToken);
 	m_expiresAt = QDateTime();
@@ -806,7 +823,9 @@ void TwitchAuth::signOut(bool revoke)
 			reply->deleteLater();
 		});
 	}
-	// Drop this copy first so clearTokens() holds the only reference and can zero it.
+	// Drop this copy. The tokens themselves are not zeroed in memory: the log
+	// scrubber keeps its own reference to every token for the whole run, so
+	// that a late log line can still be redacted (TWI-3).
 	secrets::wipe(token);
 	stopTimers();
 	m_retryTimer.stop();

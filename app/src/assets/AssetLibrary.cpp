@@ -4,6 +4,7 @@
 #include "core/Log.hpp"
 #include "core/Paths.hpp"
 
+#include <QElapsedTimer>
 #include <QCollator>
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -55,6 +56,11 @@ namespace {
 
 constexpr int kMaxVisited = 100000; // directory entries looked at per folder scan
 constexpr int kSaveDelayMs = 1500;
+// A save runs on the UI thread and costs more as the library grows: the next
+// automatic save waits at least this many times as long as the last one took,
+// so saving stays a small share of the UI thread's time (AST-1).
+constexpr int kSaveCostFactor = 30;
+constexpr int kMaxSaveDelayMs = 30000;
 constexpr int kChangeDelayMs = 60;
 constexpr int kMaxTags = 32;
 constexpr int kMaxTagLength = 64;
@@ -356,6 +362,10 @@ ScanOutcome runScan(const QString &root, bool recursive, const QStringList &know
 	for (const ScanFile &f : std::as_const(out.files))
 		seen.insert(AssetLibrary::normalizedKey(f.path));
 	for (const QString &path : known) {
+		// Each stat can block on an offline share, and quitting or reloading
+		// joins this thread: stop as soon as it is cancelled (AST-2).
+		if (cancel.load())
+			return out;
 		const QString key = AssetLibrary::normalizedKey(path);
 		if (seen.contains(key))
 			continue;
@@ -597,7 +607,11 @@ AssetLibrary::AssetLibrary(const QString &storageDir, QObject *parent)
 		if (!m_dirty)
 			return;
 		QString error;
-		if (!save(&error)) {
+		QElapsedTimer cost;
+		cost.start();
+		const bool ok = save(&error);
+		m_saveTimer.setInterval(int(std::clamp<qint64>(cost.elapsed() * kSaveCostFactor, kSaveDelayMs, kMaxSaveDelayMs)));
+		if (!ok) {
 			log::warn("[assets] library save failed: %s", error.toUtf8().constData());
 			emit saveFailed(error);
 		}

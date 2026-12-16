@@ -165,6 +165,7 @@ OverloadAnalyzer::Reading OverloadAnalyzer::evaluate(OverloadCause cause) const
 		return r;
 	}
 	case OverloadCause::Network: {
+		r.outputEnded = !b.streamLive && !b.reconnecting;
 		if (!b.streamLive || b.reconnecting || m_streamStart < 0 || b.tMs - m_streamStart < m_tuning.warmupMs)
 			return r;
 		const uint32_t total = b.streamTotal - a.streamTotal;
@@ -182,6 +183,7 @@ OverloadAnalyzer::Reading OverloadAnalyzer::evaluate(OverloadCause cause) const
 		return r;
 	}
 	case OverloadCause::Reconnect:
+		r.outputEnded = !b.reconnecting && !b.streamLive;
 		if (b.reconnecting) {
 			r.level = OverloadSeverity::Critical;
 			r.aboveOff = true;
@@ -190,6 +192,7 @@ OverloadAnalyzer::Reading OverloadAnalyzer::evaluate(OverloadCause cause) const
 		}
 		return r;
 	case OverloadCause::Disk: {
+		r.outputEnded = !b.recording;
 		if (!b.recording || m_recordStart < 0 || b.tMs - m_recordStart < m_tuning.warmupMs)
 			return r;
 		const uint32_t total = b.recordTotal - a.recordTotal;
@@ -212,6 +215,7 @@ OverloadAnalyzer::Reading OverloadAnalyzer::evaluate(OverloadCause cause) const
 		return r;
 	}
 	case OverloadCause::DiskSpace:
+		r.outputEnded = !b.recording;
 		if (b.recording && b.diskKnown) {
 			r.level = b.diskFreeBytes < 2 * kGiB    ? OverloadSeverity::Critical
 				  : b.diskFreeBytes < 10 * kGiB ? OverloadSeverity::Warning
@@ -284,10 +288,13 @@ void OverloadAnalyzer::apply(OverloadCause cause, const Reading &r, qint64 now)
 		}
 		return;
 	}
-	if (++st.below < m_tuning.clearAfter)
+	// An issue whose output ended closes at once and is never announced as a
+	// recovery: "Recovered: Recording drive almost full" after the user stopped
+	// recording would be false (COR-1).
+	if (!r.outputEnded && ++st.below < m_tuning.clearAfter)
 		return;
 	OverloadIssue recovered = issueFor(cause, st);
-	m_events.append({OverloadEvent::Kind::Recovered, recovered, st.episodeAnnounced});
+	m_events.append({OverloadEvent::Kind::Recovered, recovered, st.episodeAnnounced && !r.outputEnded});
 	st.active = false;
 	st.severity = OverloadSeverity::None;
 	st.above = 0;

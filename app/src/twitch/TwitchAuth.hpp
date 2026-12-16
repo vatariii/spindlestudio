@@ -183,6 +183,7 @@ private:
 
 	// Refresh / validate.
 	bool m_refreshing = false;
+	quint64 m_refreshGeneration = 0; // which refresh request owns m_refreshing
 	QList<std::function<void(bool)>> m_refreshWaiters;
 	QTimer m_validateTimer; // hourly
 	QTimer m_refreshTimer;  // ~5 min before expiry

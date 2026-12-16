@@ -295,7 +295,11 @@ bool AutomationEngine::removeRule(const QString &id)
 		      m_rules.end());
 	if (m_rules.size() == before)
 		return false;
-	// Waiting runs of a removed rule do not run.
+	// Waiting runs of a removed rule do not run, and spend no cooldown
+	// (AUT-6); refunded newest first, as in cancelAll().
+	for (auto it = m_queue.rbegin(); it != m_queue.rend(); ++it)
+		if ((*it)->rule.id == id)
+			refundCooldown(**it);
 	m_queue.erase(std::remove_if(m_queue.begin(), m_queue.end(),
 				     [&id](const std::unique_ptr<Run> &run) { return run->rule.id == id; }),
 		      m_queue.end());
@@ -932,6 +936,7 @@ void AutomationEngine::pump()
 		if (run.dry) {
 			for (const Action &a : run.rule.actions)
 				run.entry.steps.append({describeAction(a), QStringLiteral("would"), QString()});
+			run.next = int(run.rule.actions.size()); // already listed: not "skipped" again (AUT-5)
 			finish(QStringLiteral("not run"), QStringLiteral("Armed, this would not run: ") + problems.join(QLatin1Char(' ')));
 		} else {
 			// Fail closed: nothing of the run happens.
@@ -1054,6 +1059,15 @@ void AutomationEngine::execute(const Action &a)
 							   .arg(a.durationMs / 1000.0, 0, 'g', 3);
 				} else {
 					s.detail = a.visible ? QStringLiteral("Already shown.") : QStringLiteral("Already hidden.");
+					if (a.durationMs == 0 && pending != m_tempVisibility.end()) {
+						// A lasting change also replaces an earlier temporary
+						// one when nothing had to move: the timer must not put
+						// the source back against it (AUT-1).
+						m_tempVisibility.erase(pending);
+						eng->holdSavedVisibility(a.sceneUuid, a.itemId, std::nullopt);
+						armTempTimer();
+						s.detail += QStringLiteral(" Stays that way.");
+					}
 				}
 			} else if (!eng->setItemVisible(a.sceneUuid, a.itemId, a.visible)) {
 				s.result = QStringLiteral("failed");
@@ -1224,6 +1238,10 @@ void AutomationEngine::finish(const QString &outcome, const QString &note)
 void AutomationEngine::cancelAll()
 {
 	const bool any = m_current || !m_queue.empty();
+	// Nothing of these ran: their cooldowns are not spent (AUT-6). Newest
+	// first, so each refund finds the clock its own run set.
+	for (auto it = m_queue.rbegin(); it != m_queue.rend(); ++it)
+		refundCooldown(**it);
 	while (!m_queue.empty()) {
 		AuditEntry e = m_queue.front()->entry;
 		m_queue.pop_front();

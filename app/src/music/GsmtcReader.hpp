@@ -97,12 +97,14 @@ public:
 	GsmtcReader(const GsmtcReader &) = delete;
 	GsmtcReader &operator=(const GsmtcReader &) = delete;
 
-	// idempotent; after requestStop() it first waits for the last run to end
-	// (prompt: the call in flight was cancelled)
-	void start();
+	// Idempotent. After requestStop(), returns false without starting while
+	// the last run is still ending (it may be inside a Windows call that
+	// cannot be cancelled); the caller tries again later and never waits.
+	bool start();
 	void stop(); // idempotent; revokes event handlers and joins the thread
 	// Asks the thread to stop and cancels the call in flight, without waiting:
-	// the thread ends on its own and is joined by the next start() or stop().
+	// the thread ends on its own and is joined by stop() or by the first
+	// start() after it has ended.
 	// For the UI thread, which must not wait for Windows.
 	void requestStop();
 	// True while the thread runs and has not been asked to stop.

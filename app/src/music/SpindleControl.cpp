@@ -19,6 +19,10 @@ namespace spindle::music {
 namespace {
 
 constexpr int kReplyTimeoutMs = 5000;
+// request.add runs Spindle's catalog search before it answers (up to about
+// 10 s when the catalog is slow), so it gets longer before it counts as
+// uncertain (SPD-3).
+constexpr int kAddReplyTimeoutMs = 15000;
 constexpr int kOpenTimeoutMs = 5000;
 constexpr int kDefaultLeaseSeconds = 30;
 constexpr int kRenewMs = 10000;
@@ -66,8 +70,11 @@ QString ControlItem::stateLabel() const
 		return QStringLiteral("Placing");
 	if (state == QLatin1String("confirming"))
 		return QStringLiteral("Confirming");
+	// Spotify only acknowledges an add; Spindle still reports it in_player,
+	// so Studio does not call it confirmed (SPD-2).
+	const bool unconfirmedService = !provider.isEmpty() && provider != QLatin1String("apple_music");
 	if (state == QLatin1String("in_player"))
-		return QStringLiteral("In Play Next");
+		return unconfirmedService ? QStringLiteral("Sent to player") : QStringLiteral("In Play Next");
 	if (state == QLatin1String("needs_look"))
 		return notSent ? QStringLiteral("Set aside") : QStringLiteral("Needs a look");
 	if (state == QLatin1String("uncertain"))
@@ -89,6 +96,9 @@ QString ControlItem::stateDetail() const
 		return QStringLiteral("Spindle is adding it to the player's Play Next.");
 	if (state == QLatin1String("confirming"))
 		return QStringLiteral("Spindle is checking that the player took it.");
+	if (state == QLatin1String("in_player") && !provider.isEmpty() && provider != QLatin1String("apple_music"))
+		return QStringLiteral("The music service accepted it; Spindle cannot confirm it is in that service's queue. "
+				      "Removing it here does not take it out of the player.");
 	if (state == QLatin1String("in_player"))
 		return QStringLiteral("Confirmed in the player's Play Next. Removing it here does not take it out of the player.");
 	if (state == QLatin1String("needs_look") && notSent)
@@ -413,6 +423,14 @@ void SpindleControl::tryConnect()
 	onConnected();
 }
 
+void SpindleControl::fitRenewToLease()
+{
+	// Renew about three times per lease: a fixed 10 s would let a short lease
+	// (10 s or less) lapse before the first renewal goes out (MUS-2).
+	const int byLease = int(std::clamp<qint64>(qint64(m_leaseSeconds) * 1000 / 3, 1000, kRenewMs));
+	m_renew.setInterval(std::min(m_renewBaseMs, byLease));
+}
+
 void SpindleControl::scheduleRetry()
 {
 	if (m_viewers.isEmpty())
@@ -618,6 +636,7 @@ void SpindleControl::handleMessage(const QJsonObject &msg)
 			// Counted from when the request left, so the client never assumes
 			// a lease the owner has already let go.
 			m_leaseValidUntil = m_openSentAt.addSecs(m_leaseSeconds);
+			fitRenewToLease();
 			m_renew.start();
 			setState(State::Connected);
 		} else if (reply.result == QLatin1String("conflict")) {
@@ -626,6 +645,14 @@ void SpindleControl::handleMessage(const QJsonObject &msg)
 							  : reply.reason);
 			// Ask again later; the other client may let go.
 			m_retry.start(15000);
+		} else if (reply.result == QLatin1String("unavailable")) {
+			// Transient by the protocol (no lease to give right now, control
+			// switched off, Spindle closing): ask again with back-off instead of
+			// staying refused until the user retries (MUS-3).
+			setState(State::Unavailable, reply.reason.isEmpty()
+							     ? QStringLiteral("Spindle is not taking control requests right now.")
+							     : reply.reason);
+			scheduleRetry();
 		} else {
 			// The owner refused this client outright; asking again unchanged
 			// would be refused the same way.
@@ -641,6 +668,7 @@ void SpindleControl::handleMessage(const QJsonObject &msg)
 			if (secs > 0)
 				m_leaseSeconds = secs;
 			m_leaseValidUntil = m_renewSentAt.addSecs(m_leaseSeconds);
+			fitRenewToLease();
 		} else {
 			leaseLost(reply.reason.isEmpty() ? reply.result : reply.reason);
 		}
@@ -743,16 +771,20 @@ void SpindleControl::checkTimeouts()
 {
 	const QDateTime now = QDateTime::currentDateTimeUtc();
 	QStringList late;
+	auto limitFor = [](const QString &action) {
+		return action == QLatin1String("request.add") ? kAddReplyTimeoutMs : kReplyTimeoutMs;
+	};
 	for (auto it = m_pending.begin(); it != m_pending.end(); ++it)
-		if (it.value().sentAt.msecsTo(now) > kReplyTimeoutMs)
+		if (it.value().sentAt.msecsTo(now) > limitFor(it.value().action))
 			late << it.key();
 	for (const QString &id : late) {
 		ControlReply r;
 		r.requestId = id;
 		r.action = m_pending.take(id).action;
 		r.result = QStringLiteral("uncertain");
-		r.reason = QStringLiteral("Spindle did not answer within 5 seconds. The change may or may not have "
-					  "happened; check the queue before trying again.");
+		r.reason = QStringLiteral("Spindle did not answer within %1 seconds. The change may or may not have "
+					  "happened; check the queue before trying again.")
+				   .arg(limitFor(r.action) / 1000);
 		m_lastReply = r;
 		emit replied(r);
 	}

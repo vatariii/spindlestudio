@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "core/ProcessStats.hpp"
 
-#include <QSet>
+#include <QHash>
 
 #include <algorithm>
 
@@ -16,6 +16,18 @@ namespace {
 quint64 fileTime100ns(const FILETIME &ft)
 {
 	return (quint64(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+}
+
+// Creation time of a process in 100 ns units, or 0 when it cannot be read.
+quint64 creationTimeOf(quint32 pid)
+{
+	HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+	if (!h)
+		return 0;
+	FILETIME c{}, e{}, k{}, u{};
+	const quint64 created = GetProcessTimes(h, &c, &e, &k, &u) ? fileTime100ns(c) : 0;
+	CloseHandle(h);
+	return created;
 }
 
 } // namespace
@@ -39,30 +51,41 @@ void Sampler::scan()
 		}
 		CloseHandle(snap);
 	}
-	QSet<quint32> family{self};
+	// A parent PID is only a number: once the parent exits, Windows may hand
+	// the same PID to an unrelated process, whose children would then look
+	// like ours (COR-2). A child is accepted only if it was created at or
+	// after the process it names as parent, which a reused PID cannot fake:
+	// the reused process is always younger than the child it "adopted".
+	// Processes whose creation time cannot be read are left out; they could
+	// not be sampled anyway, and keeping them would force a rescan every tick.
+	QHash<quint32, quint64> created;
+	created.insert(self, creationTimeOf(self));
 	bool grew = true;
 	while (grew) {
 		grew = false;
 		for (const Entry &e : all) {
-			if (!family.contains(e.pid) && family.contains(e.parent) && e.pid != e.parent) {
-				family.insert(e.pid);
-				grew = true;
-			}
+			if (created.contains(e.pid) || !created.contains(e.parent) || e.pid == e.parent)
+				continue;
+			const quint64 parentCreated = created.value(e.parent);
+			const quint64 childCreated = creationTimeOf(e.pid);
+			if (parentCreated == 0 || childCreated == 0 || childCreated < parentCreated)
+				continue;
+			created.insert(e.pid, childCreated);
+			grew = true;
 		}
 	}
 
-	// Creation times are learned again on the first open after the scan, so
-	// a PID that was reused while it was out of the family is never confused
-	// with the process it used to name.
+	// The creation time read here is kept, so sample() notices a member whose
+	// PID was reused between scans.
 	m_family.clear();
 	for (const Entry &e : all)
 		if (e.pid == self)
-			m_family.append({e.pid, e.parent, e.name, 0});
+			m_family.append({e.pid, e.parent, e.name, created.value(self)});
 	if (m_family.isEmpty())
-		m_family.append({self, 0, QStringLiteral("spindle-studio.exe"), 0});
+		m_family.append({self, 0, QStringLiteral("spindle-studio.exe"), created.value(self)});
 	for (const Entry &e : all)
-		if (e.pid != self && family.contains(e.pid))
-			m_family.append({e.pid, e.parent, e.name, 0});
+		if (e.pid != self && created.contains(e.pid))
+			m_family.append({e.pid, e.parent, e.name, created.value(e.pid)});
 }
 
 Totals Sampler::sample()

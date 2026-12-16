@@ -32,6 +32,7 @@ constexpr const char *kSceneName = "Studio alerts";
 constexpr int kTickMs = 100;
 constexpr int kReadyPollMs = 15;      // while a loaded alert waits for its clips
 constexpr int kReadyTimeoutMs = 4000; // then it fails instead of playing late
+constexpr int kPrepareTimeoutMs = 30000; // a file check longer than this misses the alert (AUT-2)
 constexpr int kRecheckMs = 5000;      // Alerts page: files checked again at most this often
 constexpr qint64 kUnknownStamp = LLONG_MIN;
 constexpr int kMaxFollowMemory = 5000;
@@ -480,6 +481,8 @@ bool AlertEngine::applyPack(const PackLoad &load, QString *error)
 	m_rules.insert(resub.key, resub);
 	m_mediaCache.clear();
 	m_preparedId = 0;
+	m_preparingId = 0; // a check still running was for the old files (AUT-4)
+	++m_prepareGeneration;
 	applyChecked(load.checked);
 	savePrefs();
 	log::info("Alert pack chosen: %d clip(s) matched.", int(scan.files.size()));
@@ -526,7 +529,9 @@ PackSummary AlertEngine::packSummary() const
 		}
 	}
 	// The page shows this summary: files changed on disk show up within a few seconds.
-	if (!m_lastRecheck.isValid() || m_lastRecheck.elapsed() > kRecheckMs) {
+	// Not while a check is still running: on a slow drive the single worker
+	// would otherwise pile up rechecks ahead of an alert's own check (AUT-2).
+	if (m_checking.isEmpty() && (!m_lastRecheck.isValid() || m_lastRecheck.elapsed() > kRecheckMs)) {
 		m_lastRecheck.start();
 		const_cast<AlertEngine *>(this)->checkInBackground(mappedFiles());
 	}
@@ -557,6 +562,8 @@ void AlertEngine::setRule(const KindRule &in)
 	r.maxSeconds = std::clamp(r.maxSeconds, 0, 120);
 	m_rules.insert(r.key, r);
 	m_preparedId = 0; // its files may have changed: check them again before loading
+	m_preparingId = 0; // and a check already running was for the old ones (AUT-4)
+	++m_prepareGeneration;
 	savePrefs();
 	emit changed();
 }
@@ -1444,6 +1451,10 @@ void AlertEngine::startNext()
 	}
 	if (m_paused || (m_gapClock.isValid() && m_gapClock.elapsed() < m_gapMs)) {
 		m_tick.setInterval(kTickMs);
+		// A loaded alert held here gets its full readiness time once it may
+		// play: the clock counts from when play can resume (AUT-3).
+		if (m_loadedId == m_pending.front().id)
+			m_loadedAt.start();
 		return;
 	}
 	AlertItem &next = m_pending.front();
@@ -1451,6 +1462,8 @@ void AlertEngine::startNext()
 	const bool ready = m_stage && m_stage->valid();
 	if (!ready || !alertsOnProgram()) {
 		m_tick.setInterval(kTickMs);
+		if (m_loadedId == next.id)
+			m_loadedAt.start(); // AUT-3, as above
 		if (age > qint64(m_holdSeconds) * 1000) {
 			AlertItem item = next;
 			m_pending.pop_front();
@@ -1466,11 +1479,29 @@ void AlertEngine::startNext()
 	if (m_loadedId != next.id) {
 		// Files are read on the worker thread first (they may have changed).
 		if (m_preparedId != next.id) {
+			// A file check that hangs (a sleeping network share) must not make
+			// the alert play minutes late (AUT-2). Counted from the start of its
+			// own check, not from when it arrived, so a long queue is not
+			// mistaken for a slow drive.
+			if (m_preparingId == next.id && m_prepareClock.isValid() && m_prepareClock.elapsed() > kPrepareTimeoutMs) {
+				AlertItem item = next;
+				m_pending.pop_front();
+				item.status = AlertStatus::Missed;
+				item.note = QStringLiteral("Its files could not be checked in time.");
+				toHistory(item);
+				log::warn("Alert not played (%s): file check took longer than %d s.", qUtf8Printable(item.kind),
+					  kPrepareTimeoutMs / 1000);
+				emit queueChanged();
+				return;
+			}
 			if (m_preparingId != next.id) {
 				m_preparingId = next.id;
+				m_prepareClock.start();
 				const quint64 id = next.id;
-				prepareMedia(next, this, [this, id]() {
-					if (m_preparingId == id) {
+				const quint64 generation = ++m_prepareGeneration;
+				prepareMedia(next, this, [this, id, generation]() {
+					// A newer check (files remapped meanwhile) owns the result (AUT-4).
+					if (m_preparingId == id && generation == m_prepareGeneration) {
 						m_preparingId = 0;
 						m_preparedId = id;
 					}

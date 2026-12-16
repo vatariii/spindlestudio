@@ -179,7 +179,11 @@ public:
 	static bool serverIsSameUserAndSession(quintptr pipeHandle, QString *why);
 
 	// QA: renew more often than every 10 s so lease checks finish quickly.
-	void setRenewIntervalForTesting(int ms) { m_renew.setInterval(ms); }
+	void setRenewIntervalForTesting(int ms)
+	{
+		m_renewBaseMs = ms;
+		m_renew.setInterval(ms);
+	}
 
 	// Counters for QA and diagnostics.
 	int handshakeTimeouts() const { return m_handshakeTimeouts; }
@@ -211,6 +215,7 @@ private:
 	void failPending(const QString &reason);
 	void checkTimeouts();
 	void scheduleRetry();
+	void fitRenewToLease();
 	void openSession();
 	void onOpenTimeout();
 	void sendRenew();
@@ -243,6 +248,7 @@ private:
 	QByteArray m_buffer;
 	QTimer m_retry;
 	QTimer m_renew;
+	int m_renewBaseMs = 10000; // the usual renew period; shorter when the lease is short
 	QTimer m_timeouts;
 	QTimer m_openTimer;
 	int m_backoffMs = 2000;

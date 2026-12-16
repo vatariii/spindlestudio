@@ -5,6 +5,7 @@
 
 #include <QDateTime>
 #include <QMetaObject>
+#include <QTimer>
 #include <QTimeZone>
 
 #include <cstring>
@@ -56,13 +57,20 @@ NowPlayingService::~NowPlayingService()
 
 void NowPlayingService::start()
 {
-	m_reader->start();
+	if (m_reader->start())
+		return;
+	// The last run is still ending: ask again shortly instead of waiting on
+	// the UI thread (MUS-1).
+	QTimer::singleShot(100, this, [this]() {
+		if (!m_viewers.isEmpty() && !isRunning())
+			start();
+	});
 }
 
 void NowPlayingService::stop()
 {
 	// The reader winds down on its own thread; the UI never waits for
-	// Windows here (the destructor and the next start() join it).
+	// Windows here (the destructor joins it, or the next start() once it ended).
 	m_reader->requestStop();
 }
 
