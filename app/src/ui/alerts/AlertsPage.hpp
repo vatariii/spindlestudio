@@ -5,6 +5,7 @@
 #pragma once
 
 #include <QDialog>
+#include <QElapsedTimer>
 #include <QFrame>
 #include <QPointer>
 #include <QTimer>
@@ -16,13 +17,16 @@ class QCheckBox;
 class QComboBox;
 class QFontComboBox;
 class QGridLayout;
+class QHBoxLayout;
 class QLabel;
 class QLineEdit;
 class QListWidget;
 class QProgressBar;
 class QPushButton;
+class QScrollArea;
 class QSlider;
 class QSpinBox;
+class QTabWidget;
 class QToolButton;
 class QVBoxLayout;
 
@@ -71,6 +75,8 @@ private:
 	void refreshKinds();
 	void refreshPlacement();
 	void pollAudition();
+	void loadAudition(quint64 token, const QString &kindKey);
+	void playAuditionWhenReady(quint64 token);
 	void updateAudible();
 	void choosePack();
 	void toggleOnStream();
@@ -84,6 +90,8 @@ private:
 	QString m_kind = QStringLiteral("follow");
 	bool m_auditionPlaying = false;
 	bool m_auditionPending = false;
+	quint64 m_auditionToken = 0; // a stop or a new audition makes earlier steps give up
+	QElapsedTimer m_auditionLoadedAt;
 	QTimer m_auditionTimer;
 	QTimer m_progressTimer;
 	bool m_soundWhileLive = false;
@@ -93,6 +101,7 @@ private:
 	QLabel *m_chip = nullptr;
 	QPushButton *m_onStream = nullptr;
 	// stage card
+	QScrollArea *m_leftScroll = nullptr;
 	QFrame *m_stageCard = nullptr;
 	QFrame *m_queueCard = nullptr;
 	QFrame *m_stageHost = nullptr;
@@ -104,6 +113,11 @@ private:
 	QPushButton *m_play = nullptr;
 	QPushButton *m_stop = nullptr;
 	QPushButton *m_test = nullptr;
+	// Play, Stop and Test on stream: beside the kinds, or below them when the card is narrow.
+	QWidget *m_auditionActions = nullptr;
+	QHBoxLayout *m_auditionRow = nullptr;
+	QHBoxLayout *m_auditionRow2 = nullptr;
+	bool m_auditionOneRow = true;
 	QCheckBox *m_sound = nullptr;
 	// queue card
 	QLabel *m_nowTitle = nullptr;
@@ -131,6 +145,8 @@ private:
 	QLabel *m_packName = nullptr;
 	QLabel *m_packSummary = nullptr;
 	QLabel *m_packProblems = nullptr;
+	QPushButton *m_choosePack = nullptr;
+	QTabWidget *m_inspector = nullptr;
 	// kinds card
 	QVBoxLayout *m_kindRows = nullptr;
 	// placement card

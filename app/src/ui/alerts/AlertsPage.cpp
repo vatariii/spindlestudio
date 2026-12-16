@@ -27,6 +27,8 @@
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QScrollArea>
+#include <QScrollBar>
+#include <QTabWidget>
 #include <QSlider>
 #include <QSpinBox>
 #include <QStandardPaths>
@@ -46,6 +48,9 @@ namespace {
 
 QElapsedTimer g_auditionClock;
 bool g_auditionSawPlaying = false;
+// How often the stage is asked whether both files are open, and for how long.
+constexpr int kAuditionReadyPollMs = 15;
+constexpr qint64 kAuditionReadyTimeoutMs = 4000;
 
 QFrame *card(QWidget *parent)
 {
@@ -125,6 +130,19 @@ void setColorButton(QPushButton *b, const QColor &c)
 	b->setStyleSheet(QStringLiteral("QPushButton { border-left: 14px solid %1; }").arg(c.name()));
 }
 
+// The settings column: 412 px where there is room, whatever its pages would like,
+// and down to 352 px (never below what its pages need) on a narrow page.
+class InspectorTabs final : public QTabWidget {
+public:
+	using QTabWidget::QTabWidget;
+	QSize sizeHint() const override { return {412, QTabWidget::sizeHint().height()}; }
+	QSize minimumSizeHint() const override
+	{
+		const QSize m = QTabWidget::minimumSizeHint();
+		return {std::max(352, m.width()), m.height()};
+	}
+};
+
 } // namespace
 
 // =============================================================================================
@@ -153,33 +171,56 @@ AlertsPage::AlertsPage(AlertEngine *engine, QWidget *parent) : QFrame(parent), m
 	// --- body ----------------------------------------------------------------------------
 	auto *body = new QHBoxLayout;
 	body->setSpacing(18);
-	auto *left = new QVBoxLayout;
+	// The audition and the queue scroll together only when even the smallest
+	// stage does not fit above a usable queue (a short or scaled window).
+	// Otherwise fitStage sizes the stage so that the column fits exactly.
+	m_leftScroll = new ColumnScrollArea(10, this);
+	m_leftScroll->setObjectName(QStringLiteral("AlertsStageScroll"));
+	m_leftScroll->setStyleSheet(QStringLiteral("QScrollArea#AlertsStageScroll, QScrollArea#AlertsStageScroll > "
+						   "QWidget > QWidget { background: transparent; }"));
+	auto *leftHost = new QWidget(m_leftScroll);
+	auto *left = new QVBoxLayout(leftHost);
+	left->setContentsMargins(0, 0, 0, 0);
 	left->setSpacing(14);
 	m_stageCard = buildStageCard();
 	m_queueCard = buildQueueCard();
 	left->addWidget(m_stageCard);
 	left->addWidget(m_queueCard, 1);
-	body->addLayout(left, 1);
+	m_leftScroll->setWidget(leftHost);
+	body->addWidget(m_leftScroll, 1);
 
-	auto *scroll = new QScrollArea(this);
-	scroll->setObjectName(QStringLiteral("AlertsSettingsScroll"));
-	scroll->setWidgetResizable(true);
-	scroll->setFrameShape(QFrame::NoFrame);
-	scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-	scroll->setFixedWidth(412);
-	scroll->setStyleSheet(QStringLiteral("QScrollArea#AlertsSettingsScroll, QScrollArea#AlertsSettingsScroll > "
-					     "QWidget > QWidget { background: transparent; }"));
-	auto *rightHost = new QWidget(scroll);
-	auto *right = new QVBoxLayout(rightHost);
-	right->setContentsMargins(0, 0, 12, 0);
-	right->setSpacing(14);
-	right->addWidget(buildStreamCard());
-	right->addWidget(buildPackCard());
-	right->addWidget(buildKindsCard());
-	right->addWidget(buildPlacementCard());
-	right->addStretch(1);
-	scroll->setWidget(rightHost);
-	body->addWidget(scroll);
+	// Settings: three short tabs instead of one long column, so each part is
+	// reachable without a long scroll on a small or scaled screen. A tab
+	// scrolls only when even it does not fit (one level of scrolling).
+	m_inspector = new InspectorTabs(this);
+	m_inspector->setObjectName(QStringLiteral("AlertsInspector"));
+	m_inspector->setDocumentMode(true);
+	// 412 px where there is room; on a narrow page it gives up to 60 px before
+	// the stage column would have to cut its cards (InspectorTabs).
+	m_inspector->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
+	m_inspector->setAccessibleName(QStringLiteral("Alert settings"));
+	auto addTab = [this](const QString &title, const QString &key, std::initializer_list<QWidget *> cards) {
+		auto *scroll = new ColumnScrollArea(12, m_inspector);
+		scroll->setObjectName(QStringLiteral("AlertsSettingsScroll"));
+		scroll->setProperty("tabKey", key);
+		scroll->setStyleSheet(QStringLiteral("QScrollArea#AlertsSettingsScroll, QScrollArea#AlertsSettingsScroll > "
+						     "QWidget > QWidget { background: transparent; }"));
+		auto *host = new QWidget(scroll);
+		auto *v = new QVBoxLayout(host);
+		v->setContentsMargins(0, 4, 0, 0);
+		v->setSpacing(14);
+		for (QWidget *c : cards) {
+			c->setParent(host);
+			v->addWidget(c);
+		}
+		v->addStretch(1);
+		scroll->setWidget(host);
+		m_inspector->addTab(scroll, title);
+	};
+	addTab(QStringLiteral("Setup"), QStringLiteral("setup"), {buildStreamCard(), buildPackCard()});
+	addTab(QStringLiteral("Events"), QStringLiteral("events"), {buildKindsCard()});
+	addTab(QStringLiteral("Look"), QStringLiteral("look"), {buildPlacementCard()});
+	body->addWidget(m_inspector);
 	lay->addLayout(body, 1);
 
 	m_auditionTimer.setInterval(100);
@@ -256,6 +297,7 @@ QFrame *AlertsPage::buildStageCard()
 					  f);
 		b->setProperty("toggle", true);
 		b->setCheckable(true);
+		holdCheckedWidth(b);
 		b->setChecked(key == m_kind);
 		b->setProperty("kind", key);
 		b->setAccessibleName(QStringLiteral("Audition the %1 alert").arg(alerts::alertKindLabel(key).toLower()));
@@ -269,6 +311,10 @@ QFrame *AlertsPage::buildStageCard()
 			setStageText(m_stageCaption, why);
 	});
 	row->addStretch(1);
+	m_auditionActions = new QWidget(f);
+	auto *actions = new QHBoxLayout(m_auditionActions);
+	actions->setContentsMargins(0, 0, 0, 0);
+	actions->setSpacing(4);
 	m_play = button(QStringLiteral("Play"), QStringLiteral("primary"), f);
 	m_play->setAccessibleName(QStringLiteral("Play the audition"));
 	connect(m_play, &QPushButton::clicked, this, [this]() {
@@ -276,15 +322,22 @@ QFrame *AlertsPage::buildStageCard()
 		if (!audition(m_kind, &why))
 			setStageText(m_stageCaption, why);
 	});
-	row->addWidget(m_play);
+	actions->addWidget(m_play);
 	m_stop = button(QStringLiteral("Stop"), QString(), f);
 	connect(m_stop, &QPushButton::clicked, this, &AlertsPage::stopAudition);
-	row->addWidget(m_stop);
+	actions->addWidget(m_stop);
 	m_test = button(QStringLiteral("Test on stream…"), QStringLiteral("ghost"), f);
 	m_test->setToolTip(QStringLiteral("Plays this alert as a TEST on your program output, after you confirm."));
 	connect(m_test, &QPushButton::clicked, this, &AlertsPage::testOnStream);
-	row->addWidget(m_test);
+	actions->addWidget(m_test);
+	row->addWidget(m_auditionActions);
 	v->addLayout(row);
+	m_auditionRow = row;
+	// A narrow card puts the actions on their own row (fitStage).
+	m_auditionRow2 = new QHBoxLayout;
+	m_auditionRow2->setContentsMargins(0, 0, 0, 0);
+	m_auditionRow2->addStretch(1);
+	v->addLayout(m_auditionRow2);
 
 	m_stageCaption = label(QString(), "Muted", f);
 	m_stageCaption->setTextFormat(Qt::PlainText);
@@ -537,10 +590,10 @@ QFrame *AlertsPage::buildPackCard()
 	m_packProblems->setWordWrap(true);
 	setTone(m_packProblems, QStringLiteral("warn"));
 	v->addWidget(m_packProblems);
-	auto *choose = button(QStringLiteral("Choose pack folder…"), QString(), f);
-	choose->setToolTip(QStringLiteral("Studio plays the files where they are. Nothing is copied or uploaded."));
-	connect(choose, &QPushButton::clicked, this, &AlertsPage::choosePack);
-	v->addWidget(choose, 0, Qt::AlignLeft);
+	m_choosePack = button(QStringLiteral("Choose pack folder…"), QString(), f);
+	m_choosePack->setToolTip(QStringLiteral("Studio plays the files where they are. Nothing is copied or uploaded."));
+	connect(m_choosePack, &QPushButton::clicked, this, &AlertsPage::choosePack);
+	v->addWidget(m_choosePack, 0, Qt::AlignLeft);
 	return f;
 }
 
@@ -639,8 +692,6 @@ QFrame *AlertsPage::buildPlacementCard()
 	connect(m_fontSize, &QSpinBox::editingFinished, this, &AlertsPage::applyPlacement);
 	compactField(m_fontSize);
 	form->addRow(rowLabel(QStringLiteral("Size"), f, kSideLabel), m_fontSize);
-	auto *colors = new QHBoxLayout;
-	colors->setSpacing(6);
 	m_color = button(QString(), QString(), f);
 	m_color->setAccessibleName(QStringLiteral("Caption colour"));
 	m_outline = button(QString(), QString(), f);
@@ -654,11 +705,14 @@ QFrame *AlertsPage::buildPlacementCard()
 			setColorButton(b, c);
 			applyPlacement();
 		});
-	colors->addWidget(m_color);
-	colors->addWidget(label(QStringLiteral("outline"), "Hint", f));
-	colors->addWidget(m_outline);
-	colors->addStretch(1);
-	form->addRow(rowLabel(QStringLiteral("Colour"), f, kSideLabel), colors);
+	// One swatch per row: side by side they set the narrowest the settings
+	// column can be, and at 1100 px it was wider than the page left for it.
+	for (QPushButton *b : {m_color, m_outline}) {
+		auto *row = new QHBoxLayout;
+		row->addWidget(b);
+		row->addStretch(1);
+		form->addRow(rowLabel(b == m_color ? QStringLiteral("Colour") : QStringLiteral("Outline"), f, kSideLabel), row);
+	}
 	auto *offRow = new QHBoxLayout;
 	m_captionOffset = new QSlider(Qt::Horizontal, f);
 	m_captionOffset->setRange(-40, 20);
@@ -705,6 +759,24 @@ void AlertsPage::fitStage()
 	m_fitPending = false;
 	if (!m_stageHost || !m_stageCard || !m_queueCard)
 		return;
+	// The kinds and the actions share a row only where every button fits whole.
+	if (m_auditionActions && m_stageCard->layout()) {
+		int kinds = 0;
+		for (QAbstractButton *b : m_kindGroup->buttons())
+			kinds += std::max(b->minimumWidth(), b->sizeHint().width()) + m_auditionRow->spacing();
+		const int need = kinds + 12 + m_auditionActions->sizeHint().width();
+		const bool oneRow = need <= m_stageCard->layout()->contentsRect().width();
+		if (oneRow != m_auditionOneRow) {
+			m_auditionOneRow = oneRow;
+			if (oneRow) {
+				m_auditionRow2->removeWidget(m_auditionActions);
+				m_auditionRow->addWidget(m_auditionActions);
+			} else {
+				m_auditionRow->removeWidget(m_auditionActions);
+				m_auditionRow2->insertWidget(0, m_auditionActions);
+			}
+		}
+	}
 	const QSize canvas = m_engine->canvasSize();
 	const int w = m_stageHost->width();
 	if (w <= 0 || canvas.width() <= 0)
@@ -717,8 +789,8 @@ void AlertsPage::fitStage()
 	const int cardH = cardLayout->hasHeightForWidth() ? cardLayout->totalHeightForWidth(cardW)
 							  : cardLayout->totalSizeHint().height();
 	const int chrome = std::max(0, cardH - m_stageHost->minimumHeight());
-	const int bottom = height() - layout()->contentsMargins().bottom();
-	const int room = bottom - m_stageCard->y() - chrome - 14 - m_queueCard->minimumSizeHint().height();
+	const int column = m_leftScroll ? m_leftScroll->viewport()->height() : height();
+	const int room = column - chrome - 14 - m_queueCard->minimumSizeHint().height();
 	const int maxH = std::clamp(std::min(room, int(height() * 0.5)), kMinStageHeight, 560);
 	const int h = std::clamp(int(double(w - 2) * canvas.height() / canvas.width()) + 2, kMinStageHeight, maxH);
 	if (m_stageHost->minimumHeight() != h)
@@ -752,40 +824,79 @@ bool AlertsPage::audition(const QString &kindKey, QString *error)
 		if (b->property("kind").toString() == kindKey)
 			b->setChecked(true);
 	stopAudition();
+	// Problems already known (no clip chosen, a file found missing) are
+	// reported now; the files themselves are checked off the UI thread first.
+	const AlertItem item = m_engine->testItem(kindKey);
 	QString why;
-	const engine::AlertCue cue = m_engine->cueFor(m_engine->testItem(kindKey), &why);
-	if (why.isEmpty())
-		m_stage->load(cue, &why);
+	m_engine->cueFor(item, &why);
 	if (!why.isEmpty()) {
 		if (error)
 			*error = why;
 		return false;
 	}
+	const quint64 token = m_auditionToken;
+	m_auditionPending = true;
+	setStageText(m_stageCaption, QStringLiteral("Getting the clip ready…"));
+	refreshQueue();
+	m_engine->prepareMedia(item, this, [this, token, kindKey]() { loadAudition(token, kindKey); });
+	return true;
+}
+
+void AlertsPage::loadAudition(quint64 token, const QString &kindKey)
+{
+	if (token != m_auditionToken || !m_auditionPending || !m_stage)
+		return;
+	QString why;
+	const engine::AlertCue cue = m_engine->cueFor(m_engine->testItem(kindKey), &why);
+	if (why.isEmpty())
+		m_stage->load(cue, &why);
+	if (!why.isEmpty()) {
+		m_auditionPending = false;
+		setStageText(m_stageCaption, why);
+		refreshQueue();
+		return;
+	}
 	setStageText(m_stageCaption, cue.caption.isEmpty() ? QStringLiteral("No caption for this alert.")
 						     : QStringLiteral("Caption: %1").arg(cue.caption));
 	updateAudible();
-	m_auditionPending = true;
-	// Let both files open (a fraction of a second) so picture and sound start together.
-	QTimer::singleShot(250, this, [this]() {
-		if (!m_auditionPending || !m_stage)
-			return;
-		m_auditionPending = false;
-		QString why;
-		if (!m_stage->play(&why)) {
-			setStageText(m_stageCaption, why);
+	m_auditionLoadedAt.start();
+	playAuditionWhenReady(token);
+}
+
+void AlertsPage::playAuditionWhenReady(quint64 token)
+{
+	if (token != m_auditionToken || !m_auditionPending || !m_stage)
+		return;
+	// Both files must be open, with their first frames decoded, so the picture
+	// and the sound start together; the stage says when that is so.
+	if (!m_stage->ready()) {
+		if (m_auditionLoadedAt.elapsed() < kAuditionReadyTimeoutMs) {
+			QTimer::singleShot(kAuditionReadyPollMs, this, [this, token]() { playAuditionWhenReady(token); });
 			return;
 		}
-		m_auditionPlaying = true;
-		g_auditionClock.start();
-		g_auditionSawPlaying = false;
-		m_auditionTimer.start();
+		stopAudition();
+		setStageText(m_stageCaption, QStringLiteral("The clip was not ready to play within 4 seconds. Check that it "
+							    "opens in a media player."));
 		refreshQueue();
-	});
-	return true;
+		return;
+	}
+	m_auditionPending = false;
+	QString why;
+	if (!m_stage->play(&why)) {
+		setStageText(m_stageCaption, why);
+		refreshQueue();
+		return;
+	}
+	m_auditionPlaying = true;
+	g_auditionClock.start();
+	g_auditionSawPlaying = false;
+	m_auditionTimer.start();
+	refreshQueue();
 }
 
 void AlertsPage::stopAudition()
 {
+	++m_auditionToken;
 	m_auditionPending = false;
 	m_auditionTimer.stop();
 	if (m_stage)
@@ -846,9 +957,12 @@ void AlertsPage::choosePack()
 	const QString folder = QFileDialog::getExistingDirectory(this, QStringLiteral("Choose an alert pack folder"), start);
 	if (folder.isEmpty())
 		return;
-	QString why;
-	if (!m_engine->usePack(folder, &why))
-		showError(this, QStringLiteral("Alert pack not used"), why);
+	// The folder is read and every clip probed off the UI thread; the card
+	// says so meanwhile, and the result arrives here.
+	m_engine->usePack(folder, this, [this](bool ok, const QString &why) {
+		if (!ok)
+			showError(this, QStringLiteral("Alert pack not used"), why);
+	});
 }
 
 void AlertsPage::switchToStudio()
@@ -1081,6 +1195,9 @@ void AlertsPage::refresh()
 
 	// Pack card
 	const alerts::PackSummary pack = m_engine->packSummary();
+	const bool packBusy = m_engine->packBusy();
+	m_choosePack->setEnabled(!packBusy);
+	m_choosePack->setText(packBusy ? QStringLiteral("Reading the folder…") : QStringLiteral("Choose pack folder…"));
 	if (m_engine->packFolder().isEmpty()) {
 		m_packName->setText(QStringLiteral("No pack chosen"));
 		m_packSummary->setText(QStringLiteral("Choose the folder with your alert clips and sounds (for example "
@@ -1089,11 +1206,16 @@ void AlertsPage::refresh()
 	} else {
 		m_packName->setText(pack.name.isEmpty() ? QFileInfo(pack.folder).fileName() : pack.name);
 		m_packName->setToolTip(QDir::toNativeSeparators(pack.folder));
-		m_packSummary->setText(QStringLiteral("%1 of 5 clips ready · %2 transparent")
-					       .arg(pack.mapped)
-					       .arg(pack.transparent == pack.mapped && pack.mapped > 0
-							    ? QStringLiteral("all")
-							    : QString::number(pack.transparent)));
+		QString summary = QStringLiteral("%1 of 5 clips ready · %2 transparent")
+					  .arg(pack.mapped)
+					  .arg(pack.transparent == pack.mapped && pack.mapped > 0
+						       ? QStringLiteral("all")
+						       : QString::number(pack.transparent));
+		if (pack.checking > 0)
+			summary += QStringLiteral(" · checking %1 %2…")
+					   .arg(pack.checking)
+					   .arg(pack.checking == 1 ? QStringLiteral("file") : QStringLiteral("files"));
+		m_packSummary->setText(summary);
 	}
 	m_packProblems->setText(pack.problems.join(QLatin1Char('\n')));
 	m_packProblems->setVisible(!pack.problems.isEmpty());
@@ -1132,8 +1254,9 @@ void AlertsPage::refreshKinds()
 		QString clip;
 		if (!r.video.isEmpty()) {
 			const alerts::MediaInfo info = m_engine->media(r.video);
-			clip = info.ok ? (info.seconds > 0 ? seconds(info.seconds) : QStringLiteral("clip"))
-				       : QStringLiteral("missing");
+			clip = info.ok         ? (info.seconds > 0 ? seconds(info.seconds) : QStringLiteral("clip"))
+			       : info.checking ? QStringLiteral("checking…")
+					       : QStringLiteral("missing");
 			if (r.minAmount > 0)
 				clip += QStringLiteral(" · from %1").arg(QLocale().toString(r.minAmount));
 		} else {
@@ -1287,6 +1410,8 @@ AlertKindDialog::AlertKindDialog(AlertEngine *engine, const QString &kindKey, QW
 	m_audio = r.audio;
 	setWindowTitle(QStringLiteral("%1 alert").arg(alerts::alertKindLabel(kindKey)));
 	setModal(true);
+	// A newly chosen file is checked off the UI thread: show what it is once known.
+	connect(engine, &AlertEngine::changed, this, &AlertKindDialog::updateInfo);
 	setMinimumWidth(520);
 	auto *lay = new QVBoxLayout(this);
 	lay->setContentsMargins(22, 20, 22, 16);
@@ -1468,7 +1593,7 @@ void AlertKindDialog::updateInfo()
 		m_videoName->setToolTip(QDir::toNativeSeparators(video));
 		if (!vi.ok) {
 			m_videoInfo->setText(vi.problem);
-			setTone(m_videoInfo, QStringLiteral("warn"));
+			setTone(m_videoInfo, vi.checking ? QString() : QStringLiteral("warn"));
 		} else {
 			QStringList parts;
 			if (vi.width > 0)
@@ -1490,7 +1615,7 @@ void AlertKindDialog::updateInfo()
 		m_audioName->setToolTip(QDir::toNativeSeparators(audio));
 		if (!ai.ok) {
 			m_audioInfo->setText(ai.problem);
-			setTone(m_audioInfo, QStringLiteral("warn"));
+			setTone(m_audioInfo, ai.checking ? QString() : QStringLiteral("warn"));
 		} else {
 			const QString note = alerts::alignmentNote(vi, ai);
 			m_audioInfo->setText(QStringLiteral("%1 · %2").arg(seconds(ai.seconds).isEmpty() ? ai.format : seconds(ai.seconds),

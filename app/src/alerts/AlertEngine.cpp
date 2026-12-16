@@ -13,9 +13,11 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLocale>
+#include <QPointer>
 #include <QUrl>
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <iterator>
 
@@ -28,7 +30,10 @@ constexpr const char *kStore = "alerts";
 constexpr int kSchema = 1;
 constexpr const char *kSceneName = "Studio alerts";
 constexpr int kTickMs = 100;
-constexpr int kPreloadMs = 300;
+constexpr int kReadyPollMs = 15;      // while a loaded alert waits for its clips
+constexpr int kReadyTimeoutMs = 4000; // then it fails instead of playing late
+constexpr int kRecheckMs = 5000;      // Alerts page: files checked again at most this often
+constexpr qint64 kUnknownStamp = LLONG_MIN;
 constexpr int kMaxFollowMemory = 5000;
 constexpr int kMaxGiftMemory = 512;
 
@@ -245,7 +250,10 @@ AlertEngine::AlertEngine(Studio *studio, events::EventBus *bus, QObject *parent)
 		r.volume = key == QLatin1String("raid") ? 85 : 80;
 		m_rules.insert(key, r);
 	}
+	m_io.setMaxThreadCount(1);
+	m_io.setExpiryTimeout(30000);
 	loadPrefs();
+	checkInBackground(mappedFiles());
 
 	m_tick.setInterval(kTickMs);
 	connect(&m_tick, &QTimer::timeout, this, &AlertEngine::tick);
@@ -272,6 +280,8 @@ AlertEngine::AlertEngine(Studio *studio, events::EventBus *bus, QObject *parent)
 AlertEngine::~AlertEngine()
 {
 	m_tick.stop();
+	*m_cancel = true;
+	m_io.waitForDone(); // a pending result is dropped with this object
 	m_stage.reset();
 	if (g_instance == this)
 		g_instance = nullptr;
@@ -374,9 +384,82 @@ void AlertEngine::savePrefs()
 
 // --- pack and rules ------------------------------------------------------------------------
 
-bool AlertEngine::usePack(const QString &folder, QString *error)
+AlertEngine::Checked AlertEngine::checkFiles(const QVector<QPair<QString, qint64>> &known,
+					      const std::atomic_bool *cancel)
 {
-	const PackScan scan = scanPack(folder);
+	Checked out;
+	for (const auto &k : known) {
+		if (cancel && *cancel)
+			break;
+		CheckedFile f;
+		f.path = k.first;
+		const QFileInfo fi(k.first);
+		f.stamp = fi.exists() ? (fi.lastModified().toMSecsSinceEpoch() ^ fi.size()) : -1;
+		f.unchanged = k.second != kUnknownStamp && k.second == f.stamp;
+		if (!f.unchanged)
+			f.info = probeMedia(k.first);
+		out.append(f);
+	}
+	return out;
+}
+
+AlertEngine::PackLoad AlertEngine::loadPack(const QString &folder, const std::atomic_bool *cancel)
+{
+	PackLoad load;
+	load.scan = scanPack(folder);
+	if (!load.scan.ok)
+		return load;
+	QVector<QPair<QString, qint64>> files;
+	for (const PackFile &f : load.scan.files) {
+		files.append({f.video, kUnknownStamp});
+		if (!f.audio.isEmpty())
+			files.append({f.audio, kUnknownStamp});
+	}
+	load.checked = checkFiles(files, cancel);
+	return load;
+}
+
+void AlertEngine::usePack(const QString &folder, QObject *context,
+			  std::function<void(bool ok, const QString &error)> done)
+{
+	QPointer<QObject> ctx(context);
+	if (m_packBusy) {
+		if (done && ctx)
+			done(false, QStringLiteral("Studio is still reading the folder you chose before."));
+		return;
+	}
+	m_packBusy = true;
+	emit changed();
+	auto cancel = m_cancel;
+	m_io.start([this, cancel, folder, ctx, done]() {
+		if (*cancel)
+			return;
+		const PackLoad load = loadPack(folder, cancel.get());
+		if (*cancel)
+			return;
+		QMetaObject::invokeMethod(
+			this,
+			[this, load, ctx, done]() {
+				m_packBusy = false;
+				QString why;
+				const bool ok = applyPack(load, &why);
+				if (!ok)
+					emit changed(); // no longer busy
+				if (done && ctx)
+					done(ok, why);
+			},
+			Qt::QueuedConnection);
+	});
+}
+
+bool AlertEngine::qaUsePackNow(const QString &folder, QString *error)
+{
+	return applyPack(loadPack(folder, nullptr), error);
+}
+
+bool AlertEngine::applyPack(const PackLoad &load, QString *error)
+{
+	const PackScan &scan = load.scan;
 	if (!scan.ok) {
 		if (error)
 			*error = scan.problem;
@@ -396,6 +479,8 @@ bool AlertEngine::usePack(const QString &folder, QString *error)
 	resub.audio.clear();
 	m_rules.insert(resub.key, resub);
 	m_mediaCache.clear();
+	m_preparedId = 0;
+	applyChecked(load.checked);
 	savePrefs();
 	log::info("Alert pack chosen: %d clip(s) matched.", int(scan.files.size()));
 	emit changed();
@@ -416,6 +501,10 @@ PackSummary AlertEngine::packSummary() const
 			continue;
 		}
 		const MediaInfo v = media(r.video);
+		if (v.checking) {
+			++s.checking;
+			continue;
+		}
 		if (!v.ok) {
 			s.problems << QStringLiteral("%1: %2").arg(alertKindLabel(key), v.problem);
 			continue;
@@ -428,11 +517,18 @@ PackSummary AlertEngine::packSummary() const
 					      .arg(alertKindLabel(key));
 		if (!r.audio.isEmpty()) {
 			const MediaInfo a = media(r.audio);
-			if (!a.ok)
+			if (a.checking)
+				++s.checking;
+			else if (!a.ok)
 				s.problems << QStringLiteral("%1 sound: %2").arg(alertKindLabel(key), a.problem);
 			else if (const QString note = alignmentNote(v, a); !note.isEmpty())
 				s.problems << QStringLiteral("%1: %2").arg(alertKindLabel(key), note);
 		}
+	}
+	// The page shows this summary: files changed on disk show up within a few seconds.
+	if (!m_lastRecheck.isValid() || m_lastRecheck.elapsed() > kRecheckMs) {
+		m_lastRecheck.start();
+		const_cast<AlertEngine *>(this)->checkInBackground(mappedFiles());
 	}
 	return s;
 }
@@ -460,6 +556,7 @@ void AlertEngine::setRule(const KindRule &in)
 	r.caption = r.caption.left(160);
 	r.maxSeconds = std::clamp(r.maxSeconds, 0, 120);
 	m_rules.insert(r.key, r);
+	m_preparedId = 0; // its files may have changed: check them again before loading
 	savePrefs();
 	emit changed();
 }
@@ -494,14 +591,95 @@ void AlertEngine::setHoldSeconds(int seconds)
 
 MediaInfo AlertEngine::media(const QString &file) const
 {
-	const QFileInfo fi(file);
-	const qint64 stamp = fi.exists() ? (fi.lastModified().toMSecsSinceEpoch() ^ fi.size()) : -1;
+	MediaInfo info;
+	if (file.isEmpty()) {
+		info.problem = QStringLiteral("The file is missing.");
+		return info;
+	}
 	auto it = m_mediaCache.constFind(file);
-	if (it != m_mediaCache.constEnd() && it->first == stamp)
+	if (it != m_mediaCache.constEnd())
 		return it->second;
-	const MediaInfo info = probeMedia(file);
-	m_mediaCache.insert(file, {stamp, info});
+	info.checking = true;
+	info.problem = QStringLiteral("Checking the file…");
+	if (!m_checking.contains(file))
+		const_cast<AlertEngine *>(this)->checkInBackground({file});
 	return info;
+}
+
+void AlertEngine::checkInBackground(const QStringList &files, std::function<void()> done)
+{
+	QVector<QPair<QString, qint64>> known;
+	for (const QString &f : files) {
+		if (f.isEmpty())
+			continue;
+		auto it = m_mediaCache.constFind(f);
+		known.append({f, it != m_mediaCache.constEnd() ? it->first : kUnknownStamp});
+		m_checking.insert(f);
+	}
+	auto cancel = m_cancel;
+	m_io.start([this, cancel, known, done]() {
+		if (*cancel)
+			return;
+		const Checked checked = checkFiles(known, cancel.get());
+		if (*cancel)
+			return;
+		QMetaObject::invokeMethod(
+			this,
+			[this, checked, done]() {
+				applyChecked(checked);
+				if (done)
+					done();
+			},
+			Qt::QueuedConnection);
+	});
+}
+
+void AlertEngine::applyChecked(const Checked &checked)
+{
+	bool any = false;
+	for (const CheckedFile &f : checked) {
+		m_checking.remove(f.path);
+		if (f.unchanged)
+			continue;
+		m_mediaCache.insert(f.path, {f.stamp, f.info});
+		any = true;
+	}
+	if (any)
+		emit changed();
+}
+
+QStringList AlertEngine::mediaFilesFor(const AlertItem &item) const
+{
+	KindRule r = rule(item.kind);
+	if (item.kind == QLatin1String("resub") && r.video.isEmpty())
+		r = rule(QStringLiteral("sub"));
+	QStringList files;
+	if (!r.video.isEmpty())
+		files << r.video;
+	if (!r.audio.isEmpty())
+		files << r.audio;
+	return files;
+}
+
+QStringList AlertEngine::mappedFiles() const
+{
+	QStringList files;
+	for (const KindRule &r : m_rules) {
+		if (!r.video.isEmpty() && !files.contains(r.video))
+			files << r.video;
+		if (!r.audio.isEmpty() && !files.contains(r.audio))
+			files << r.audio;
+	}
+	return files;
+}
+
+void AlertEngine::prepareMedia(const AlertItem &item, QObject *context, std::function<void()> done)
+{
+	QPointer<QObject> ctx(context);
+	checkInBackground(mediaFilesFor(item), [ctx, done]() {
+		if (ctx && done)
+			done();
+	});
 }
 
 QSize AlertEngine::canvasSize() const
@@ -525,14 +703,14 @@ engine::AlertCue AlertEngine::cueFor(const AlertItem &item, QString *error) cons
 		return cue;
 	}
 	const MediaInfo v = this->media(media.video);
-	if (!v.ok) {
+	if (!v.ok && !v.checking) {
 		if (error)
 			*error = QStringLiteral("Clip: %1").arg(v.problem);
 		return cue;
 	}
 	if (!media.audio.isEmpty()) {
 		const MediaInfo a = this->media(media.audio);
-		if (!a.ok) {
+		if (!a.ok && !a.checking) {
 			if (error)
 				*error = QStringLiteral("Sound: %1").arg(a.problem);
 			return cue;
@@ -1179,6 +1357,42 @@ bool AlertEngine::playFromRule(const QString &kindKey, const QString &name, int 
 	return true;
 }
 
+QString AlertEngine::replayBlocker(const QString &kindKey) const
+{
+	if (!alertKindKeys().contains(kindKey))
+		return QStringLiteral("This kind of event has no alert.");
+	if (!m_enabled)
+		return QStringLiteral("Studio alerts are turned off.");
+	if (twitchAlertsVisible())
+		return QStringLiteral("Twitch Alerts is in charge of alerts.");
+	if (!alertSceneReady())
+		return QStringLiteral("Create the Studio alerts scene first.");
+	QString why;
+	cueFor(testItem(kindKey), &why);
+	return why;
+}
+
+bool AlertEngine::replayActivity(const QString &kindKey, const QString &name, int amount, const QString &tier, bool test,
+				 QString *error)
+{
+	const QString blocker = replayBlocker(kindKey);
+	if (!blocker.isEmpty()) {
+		if (error)
+			*error = blocker;
+		return false;
+	}
+	AlertItem item = testItem(kindKey);
+	item.test = test;
+	item.replay = true;
+	item.name = cleanName(name);
+	if (item.name.isEmpty())
+		item.name = QStringLiteral("Someone");
+	item.amount = std::max(0, amount);
+	item.tier = cleanName(tier).left(20);
+	enqueue(item, false);
+	return true;
+}
+
 void AlertEngine::tick()
 {
 	if (m_current.id) {
@@ -1225,16 +1439,18 @@ void AlertEngine::startNext()
 {
 	if (m_pending.empty()) {
 		m_tick.stop();
+		m_tick.setInterval(kTickMs);
 		return;
 	}
-	if (m_paused)
+	if (m_paused || (m_gapClock.isValid() && m_gapClock.elapsed() < m_gapMs)) {
+		m_tick.setInterval(kTickMs);
 		return;
-	if (m_gapClock.isValid() && m_gapClock.elapsed() < m_gapMs)
-		return;
+	}
 	AlertItem &next = m_pending.front();
 	const qint64 age = next.received.msecsTo(QDateTime::currentDateTimeUtc());
 	const bool ready = m_stage && m_stage->valid();
 	if (!ready || !alertsOnProgram()) {
+		m_tick.setInterval(kTickMs);
 		if (age > qint64(m_holdSeconds) * 1000) {
 			AlertItem item = next;
 			m_pending.pop_front();
@@ -1248,6 +1464,20 @@ void AlertEngine::startNext()
 		return;
 	}
 	if (m_loadedId != next.id) {
+		// Files are read on the worker thread first (they may have changed).
+		if (m_preparedId != next.id) {
+			if (m_preparingId != next.id) {
+				m_preparingId = next.id;
+				const quint64 id = next.id;
+				prepareMedia(next, this, [this, id]() {
+					if (m_preparingId == id) {
+						m_preparingId = 0;
+						m_preparedId = id;
+					}
+				});
+			}
+			return;
+		}
 		QString why;
 		const engine::AlertCue cue = cueFor(next, &why);
 		if (why.isEmpty())
@@ -1255,6 +1485,7 @@ void AlertEngine::startNext()
 		if (!why.isEmpty()) {
 			AlertItem item = next;
 			m_pending.pop_front();
+			m_preparedId = 0;
 			item.status = AlertStatus::Failed;
 			item.note = why;
 			toHistory(item);
@@ -1265,16 +1496,35 @@ void AlertEngine::startNext()
 		next.caption = cue.caption;
 		m_loadedId = next.id;
 		m_loadedAt.start();
+		m_tick.setInterval(kReadyPollMs);
 		return;
 	}
-	if (m_loadedAt.elapsed() < kPreloadMs)
+	if (!m_stage->ready()) {
+		if (m_loadedAt.elapsed() < kReadyTimeoutMs)
+			return;
+		m_stage->stop();
+		AlertItem item = next;
+		m_pending.pop_front();
+		m_loadedId = 0;
+		m_preparedId = 0;
+		m_tick.setInterval(kTickMs);
+		item.status = AlertStatus::Failed;
+		item.note = QStringLiteral("The clip was not ready to play within %1 seconds.").arg(kReadyTimeoutMs / 1000);
+		toHistory(item);
+		log::warn("Alert not played (%s): not ready after %d ms.", qUtf8Printable(item.kind), kReadyTimeoutMs);
+		emit queueChanged();
 		return;
+	}
+	const qint64 readyMs = m_loadedAt.elapsed();
 	QString why;
 	if (!m_stage->play(&why)) {
 		m_loadedId = 0; // load again on the next tick
+		m_tick.setInterval(kTickMs);
 		log::warn("Alert stage: %s", qUtf8Printable(why));
 		return;
 	}
+	m_tick.setInterval(kTickMs);
+	m_lastReadyMs = readyMs;
 	m_current = next;
 	m_pending.pop_front();
 	m_current.status = AlertStatus::Playing;
@@ -1289,7 +1539,8 @@ void AlertEngine::startNext()
 					mediaRule.audio.isEmpty() ? -1.0 : media(mediaRule.audio).seconds);
 	const qint64 clipMs = seconds > 0 ? qint64(seconds * 1000.0) : 15000;
 	m_limitMs = r.maxSeconds > 0 ? std::min<qint64>(clipMs, qint64(r.maxSeconds) * 1000) : clipMs + 2500;
-	log::info("Alert playing: %s%s.", qUtf8Printable(m_current.kind), m_current.test ? " (test)" : "");
+	log::info("Alert playing: %s%s, ready %lld ms after loading.", qUtf8Printable(m_current.kind),
+		  m_current.test ? " (test)" : "", static_cast<long long>(readyMs));
 	emit queueChanged();
 }
 

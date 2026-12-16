@@ -27,7 +27,14 @@
 // others"). Every alert has a hard time limit.
 //
 // Settings live in <config>/creator/alerts.json (schema 1). Media files are
-// referenced where they are and never copied.
+// referenced where they are and never copied. Files are read on a worker
+// thread only (pack folder scans and header checks); the UI thread works
+// from the results.
+//
+// Start: an alert's files are checked, its cue is loaded into the hidden
+// layers, and it plays when the stage reports ready (both clips open, first
+// frames decoded), polled every 15 ms and limited to 4 s, after which it
+// fails with that reason instead of playing late.
 #pragma once
 
 #include "alerts/AlertPack.hpp"
@@ -42,10 +49,13 @@
 #include <QObject>
 #include <QSet>
 #include <QSize>
+#include <QThreadPool>
 #include <QTimer>
 #include <QVector>
 
+#include <atomic>
 #include <deque>
+#include <functional>
 #include <memory>
 
 namespace spindle {
@@ -133,6 +143,7 @@ struct PackSummary {
 	QString folder;
 	int mapped = 0;
 	int transparent = 0;
+	int checking = 0;     // clips whose files are still being read
 	QStringList problems; // plain text, one per issue
 };
 
@@ -149,7 +160,12 @@ public:
 	Studio *studio() const { return m_studio; }
 
 	// --- pack and rules ---
-	bool usePack(const QString &folder, QString *error);
+	// Reads the folder and checks its files on a worker thread, then applies
+	// the pack here and calls done (unless context is gone by then).
+	void usePack(const QString &folder, QObject *context, std::function<void(bool ok, const QString &error)> done);
+	bool packBusy() const { return m_packBusy; }
+	// QA only: the same, on the calling thread.
+	bool qaUsePackNow(const QString &folder, QString *error);
 	QString packFolder() const { return m_packFolder; }
 	QString packName() const { return m_packName; }
 	PackSummary packSummary() const;
@@ -163,8 +179,15 @@ public:
 	int gapMs() const { return m_gapMs; }
 	int holdSeconds() const { return m_holdSeconds; }
 	void setHoldSeconds(int seconds);
-	// Cached probe of a mapped file (cleared when the file changes).
+	// Cached probe of a mapped file. Never reads the disk: a file not checked
+	// yet reports checking=true and is read on a worker thread (changed()
+	// follows). Files are checked again, against their size and time, before
+	// each alert and audition, and at most every few seconds while the
+	// Alerts page asks for the summary.
 	MediaInfo media(const QString &file) const;
+	// Checks an alert's files on the worker thread, then calls done here
+	// (unless context is gone). Auditions and the queue call it before load.
+	void prepareMedia(const AlertItem &item, QObject *context, std::function<void()> done);
 
 	// The cue for an alert, shared by auditions and the program.
 	engine::AlertCue cueFor(const AlertItem &item, QString *error) const;
@@ -211,11 +234,22 @@ public:
 	// event (not at the front), with the given name and amount. Refuses when
 	// Studio alerts are off, Twitch Alerts is in charge or the kind has no clip.
 	bool playFromRule(const QString &kindKey, const QString &name, int amount, bool test, QString *error);
+	// Why an alert of this kind cannot be played again now ("" when it can):
+	// Studio alerts off, Twitch Alerts in charge, no alert scene, no clip.
+	QString replayBlocker(const QString &kindKey) const;
+	// Plays a channel event from the Activity list again on the program,
+	// marked as a replay (and TEST when the event was a test). Queued like a
+	// channel event; nothing is sent to Twitch.
+	bool replayActivity(const QString &kindKey, const QString &name, int amount, const QString &tier, bool test,
+			    QString *error);
 	// Media state of the on-stream stage (the alert that is playing).
 	engine::AlertPlayback stagePlayback() const;
 	quint64 droppedCount() const { return m_dropped; }
 	quint64 mergedCount() const { return m_merged; }
 	quint64 ignoredCount() const { return m_ignored; }
+
+	// The last program alert's wait from load() to ready(), in ms (-1 before the first).
+	qint64 lastReadyMs() const { return m_lastReadyMs; }
 
 	// QA: runs a bus event through the same intake as a live one, marked TEST.
 	void qaIntake(const events::BusEvent &event);
@@ -242,6 +276,26 @@ private:
 	void setSceneRecord(const QJsonObject &record);
 	void applyProgramMonitoring();
 
+	// Worker-thread file checks (no Qt objects, no engine calls).
+	struct CheckedFile {
+		QString path;
+		qint64 stamp = -1;      // size ^ modification time; -1 when missing
+		bool unchanged = false; // the cached result still holds
+		MediaInfo info;
+	};
+	using Checked = QVector<CheckedFile>;
+	struct PackLoad {
+		PackScan scan;
+		Checked checked;
+	};
+	static Checked checkFiles(const QVector<QPair<QString, qint64>> &known, const std::atomic_bool *cancel);
+	static PackLoad loadPack(const QString &folder, const std::atomic_bool *cancel);
+	bool applyPack(const PackLoad &load, QString *error);
+	void checkInBackground(const QStringList &files, std::function<void()> done = {});
+	void applyChecked(const Checked &checked);
+	QStringList mediaFilesFor(const AlertItem &item) const;
+	QStringList mappedFiles() const;
+
 	Studio *m_studio = nullptr;
 	events::EventBus *m_bus = nullptr;
 
@@ -256,7 +310,12 @@ private:
 	bool m_monitorProgram = false;
 	QJsonObject m_sceneRecords;  // collection -> {scene, video, audio, caption}
 	QJsonObject m_twitchRecords; // collection -> [hide records]
-	mutable QHash<QString, QPair<qint64, MediaInfo>> m_mediaCache;
+	QHash<QString, QPair<qint64, MediaInfo>> m_mediaCache; // touched on this thread only
+	QSet<QString> m_checking;                              // files with a check in flight
+	mutable QElapsedTimer m_lastRecheck; // throttles the recheck packSummary() asks for
+	QThreadPool m_io; // one thread: pack reads and file checks
+	std::shared_ptr<std::atomic_bool> m_cancel = std::make_shared<std::atomic_bool>(false);
+	bool m_packBusy = false;
 
 	QVector<TwitchAlertsSource> m_twitch;
 	QTimer m_scanTimer;
@@ -266,6 +325,9 @@ private:
 	std::deque<AlertItem> m_history;
 	AlertItem m_current;
 	quint64 m_loadedId = 0;
+	quint64 m_preparingId = 0; // files being checked for this alert
+	quint64 m_preparedId = 0;  // files checked for this alert
+	qint64 m_lastReadyMs = -1;
 	QElapsedTimer m_loadedAt;
 	QElapsedTimer m_playClock;
 	qint64 m_limitMs = 0;

@@ -31,6 +31,7 @@ struct MediaInfo {
 	double seconds = -1;  // -1 when the container does not say
 	bool alpha = false;   // video: the track declares an alpha channel
 	bool isVideo = false;
+	bool checking = false; // AlertEngine::media(): not checked yet (a worker thread is reading it)
 };
 
 MediaInfo probeMedia(const QString &file);
