@@ -5,6 +5,7 @@
 // GPL-2.0-or-later. See NOTICE.
 #include "engine/ObsPreview.hpp"
 
+#include "engine/MinimizeWatch.hpp"
 #include "engine/NativeClip.hpp"
 #include "engine/ObsEngine.hpp"
 
@@ -110,6 +111,7 @@ ObsPreview::ObsPreview(ObsEngine *engine, QWidget *parent, Role role)
 	setAttribute(Qt::WA_NativeWindow);
 	// A native window over alien ancestors: keep it inside what they show.
 	new NativeClip(this);
+	m_minimize = new MinimizeWatch(this, [this](bool) { applyEnabled(); });
 	setFocusPolicy(Qt::StrongFocus);
 	setMouseTracking(false);
 	setMinimumSize(160, 90);
@@ -183,7 +185,7 @@ void ObsPreview::createDisplay()
 	if (!m_display)
 		return;
 	obs_display_add_draw_callback(m_display, &ObsPreview::draw, this);
-	obs_display_set_enabled(m_display, m_enabled.load());
+	applyEnabled();
 }
 
 void ObsPreview::destroyDisplay()
@@ -197,8 +199,13 @@ void ObsPreview::destroyDisplay()
 void ObsPreview::setRenderingEnabled(bool enabled)
 {
 	m_enabled.store(enabled);
+	applyEnabled();
+}
+
+void ObsPreview::applyEnabled()
+{
 	if (m_display)
-		obs_display_set_enabled(m_display, enabled);
+		obs_display_set_enabled(m_display, m_enabled.load() && !m_minimize->minimized());
 }
 
 void ObsPreview::setZoom(float zoom)
@@ -360,6 +367,7 @@ void ObsPreview::moveEvent(QMoveEvent *event)
 void ObsPreview::showEvent(QShowEvent *event)
 {
 	QWidget::showEvent(event);
+	m_minimize->attach();
 	createDisplay();
 }
 

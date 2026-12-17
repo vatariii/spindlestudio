@@ -158,6 +158,7 @@ private:
 	// The Activity page: filters, search, details, replay, Show in Chat (QaActivity.cpp).
 	void stepStage4Activity();
 	void stepStage4NativeClip();
+	void stepStage4Minimize();
 	void stepStage4Findings();
 	// The 4-hour active soak: both outputs, GPU load, capture, events, alerts (QaSoak4.cpp).
 	void stepStage4Soak();

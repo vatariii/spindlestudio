@@ -7,6 +7,7 @@
 
 #include "engine/ObsEngine.hpp"
 #include "engine/ObsBrowserEvents.hpp"
+#include "engine/MinimizeWatch.hpp"
 #include "engine/NativeClip.hpp"
 
 #include <graphics/graphics.h>
@@ -58,6 +59,7 @@ ObsAudition::ObsAudition(obs_source_t *source, QWidget *parent) : QWidget(parent
 	setAttribute(Qt::WA_NativeWindow);
 	// A native window over alien ancestors: keep it inside what they show.
 	new NativeClip(this);
+	m_minimize = new MinimizeWatch(this, [this](bool) { applyEnabled(); });
 	setMinimumSize(200, 112);
 	setAccessibleName(QStringLiteral("Overlay audition"));
 	setAccessibleDescription(QStringLiteral("A private copy of the overlay. Not part of the program output."));
@@ -112,7 +114,7 @@ void ObsAudition::createDisplay()
 	if (!m_display)
 		return;
 	obs_display_add_draw_callback(m_display, &ObsAudition::draw, this);
-	obs_display_set_enabled(m_display, m_enabled.load());
+	applyEnabled();
 }
 
 void ObsAudition::destroyDisplay()
@@ -126,8 +128,13 @@ void ObsAudition::destroyDisplay()
 void ObsAudition::setRenderingEnabled(bool enabled)
 {
 	m_enabled.store(enabled);
+	applyEnabled();
+}
+
+void ObsAudition::applyEnabled()
+{
 	if (m_display)
-		obs_display_set_enabled(m_display, enabled);
+		obs_display_set_enabled(m_display, m_enabled.load() && !m_minimize->minimized());
 }
 
 QString ObsAudition::settingsJson() const
@@ -231,6 +238,7 @@ void ObsAudition::resizeEvent(QResizeEvent *event)
 void ObsAudition::showEvent(QShowEvent *event)
 {
 	QWidget::showEvent(event);
+	m_minimize->attach();
 	createDisplay();
 }
 

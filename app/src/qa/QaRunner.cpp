@@ -349,6 +349,7 @@ void QaRunner::runNext()
 		{QStringLiteral("s4flow"), &QaRunner::stepStage4Flow},
 		{QStringLiteral("s4activity"), &QaRunner::stepStage4Activity},
 		{QStringLiteral("s4nativeclip"), &QaRunner::stepStage4NativeClip},
+		{QStringLiteral("s4minimize"), &QaRunner::stepStage4Minimize},
 		{QStringLiteral("s4findings"), &QaRunner::stepStage4Findings},
 		{QStringLiteral("s4soak"), &QaRunner::stepStage4Soak},
 		{QStringLiteral("s4bench"), &QaRunner::stepStage4Bench},

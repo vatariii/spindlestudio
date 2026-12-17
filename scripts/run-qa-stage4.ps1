@@ -494,7 +494,7 @@ $out = Join-Path $OutRoot 'out'
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 $Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 # 'stage4' stands for the Stage 4 checks that need no recording analysis here.
-$Only = @($Only | ForEach-Object { if ($_ -eq 'stage4') { 's4switches', 's4quiet', 's4insights', 's4nowplaying', 's4audioprops', 's4studio', 's4hotkeys', 's4scenes', 's4chat', 's4flow', 's4activity', 's4nativeclip', 's4findings', 's4overlaysync', 's4quit', 's4layout', 's4chatstall' } else { $_ } })
+$Only = @($Only | ForEach-Object { if ($_ -eq 'stage4') { 's4switches', 's4quiet', 's4insights', 's4nowplaying', 's4audioprops', 's4studio', 's4hotkeys', 's4scenes', 's4chat', 's4flow', 's4activity', 's4nativeclip', 's4minimize', 's4findings', 's4overlaysync', 's4quit', 's4layout', 's4chatstall' } else { $_ } })
 $codes = @()
 $checks = [ordered]@{}
 $stress = @()

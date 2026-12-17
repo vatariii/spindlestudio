@@ -21,6 +21,7 @@
 
 namespace spindle::engine {
 
+class MinimizeWatch;
 class ObsEngine;
 
 class ObsPreview final : public QWidget, public PreviewView {
@@ -99,6 +100,8 @@ private:
 	OBSScene sceneRef() const;
 	QString sceneUuid() const;
 	void nudge(float dx, float dy);
+	// Draws only while rendering is on and the window is not minimized.
+	void applyEnabled();
 
 	ObsEngine *m_engine;
 	const Role m_role;
@@ -109,6 +112,7 @@ private:
 	bool m_destroying = false;
 
 	std::atomic<bool> m_enabled{true};
+	MinimizeWatch *m_minimize = nullptr;
 	std::atomic<bool> m_safeAreas{false};
 	std::atomic<float> m_zoom{0.0f};
 	std::atomic<float> m_panX{0.0f};
