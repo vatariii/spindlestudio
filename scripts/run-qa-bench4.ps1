@@ -36,6 +36,8 @@
 # Every recording is decoded in full with ffmpeg right after its run (before the
 # cooldown); a recording that decodes without an error is then deleted unless
 # -KeepRecordings, since 30 runs of 1440p would fill the disk.
+# -NoSpindlePreview (with -SpindleOnly only) pauses Spindle Studio's preview, as its toggle
+# does, to measure what drawing it costs; diagnostics, never part of a comparison.
 # -SpindleOnly runs only the Spindle Studio half, for diagnostics; the comparison is
 # then incomplete by design. -StopIfRunning takes process name patterns, separated
 # by commas: the comparison refuses to start, and stops before the next run, while one
@@ -61,6 +63,7 @@ param(
 	[int]$Seed = 20261216,
 	[switch]$KeepRecordings,
 	[switch]$SpindleOnly,
+	[switch]$NoSpindlePreview,
 	[double]$GpuTarget = 85,
 	[int]$Calibrate = 60,
 	[string]$LiquidGlassSource = '',
@@ -87,6 +90,7 @@ if ($Minutes -le 0 -or $WarmupSec -lt 0 -or $PauseSec -lt 0 -or $ThermalWarmupSe
 # What each app runs for: the warm-up and then the measured minutes.
 $runMinutes = $Minutes + $WarmupSec / 60.0
 if (($wl | Where-Object { $_ -ge 2 }) -and -not $LiquidGlassSource) { throw 'W2 and W3 need -LiquidGlassSource (the overlay folder).' }
+if ($NoSpindlePreview -and -not $SpindleOnly) { throw '-NoSpindlePreview is a diagnostic: use it with -SpindleOnly.' }
 
 if (-not $FFmpeg) {
 	$cmd = Get-Command ffmpeg.exe -ErrorAction SilentlyContinue
@@ -327,6 +331,7 @@ function Invoke-Run([string]$App, [int]$W, [int]$Pass, [int]$Slot = 0, [switch]$
 			syncPack = $syncPack; alertEverySec = 30; rtmpPort = $RtmpPort; ffmpeg = $FFmpeg
 		}
 		if ($LiquidGlassSource) { $script['lgmSource'] = $LiquidGlassSource }
+		if ($NoSpindlePreview) { $script['benchPreview'] = $false }
 		$scriptFile = Join-Path $dir 'qa-script.json'
 		[IO.File]::WriteAllText($scriptFile, ($script | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
 		$argLine = ((@('--config-dir', $cfg, '--qa', $scriptFile, '--qa-out', $out) + $browserSwitches) | ForEach-Object { '"' + $_ + '"' }) -join ' '

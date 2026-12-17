@@ -38,6 +38,7 @@
 #include "overlay/LiquidGlassOverlay.hpp"
 #include "qa/QaGraphicsSampler.hpp"
 #include "twitch/TwitchBroker.hpp"
+#include "ui/BroadcastPage.hpp"
 #include "ui/MainWindow.hpp"
 #include "ui/SettingsPage.hpp"
 
@@ -181,6 +182,12 @@ void QaRunner::stepStage4Bench()
 	};
 	auto d = std::make_shared<QJsonObject>();
 	(*d)[QStringLiteral("workload")] = workload;
+	// Diagnostics only (run-qa-bench4.ps1 -NoSpindlePreview): pause the preview, as its
+	// toggle does, to measure what drawing it costs. The comparison never uses it.
+	const bool previewOn = m_script.value(QStringLiteral("benchPreview")).toBool(true);
+	(*d)[QStringLiteral("preview")] = previewOn;
+	if (!previewOn && m_window && m_window->broadcastPage())
+		m_window->broadcastPage()->setPreviewEnabled(false);
 	(*d)[QStringLiteral("minutes")] = minutes;
 
 	QString err, err2;
