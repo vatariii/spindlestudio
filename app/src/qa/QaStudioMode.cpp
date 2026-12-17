@@ -274,10 +274,37 @@ void QaRunner::stepStage4Studio()
 								QColor prog;
 								(*rec)[QStringLiteral("programDisplayAtEnd")] = centreColour(previewGrab(), &prog);
 								expect(isRed(prog), QStringLiteral("Program display is not red after the cut mid-fade"));
+								// S4-29: when the recording is announced stopped, the
+								// engine must no longer report an active output, or
+								// Settings › Output stays locked.
+								auto activeAtStop = std::make_shared<int>(-1);
+								auto conn = std::make_shared<QMetaObject::Connection>();
+								*conn = connect(eng, &BroadcastEngine::recordingStatusChanged, this,
+										[eng, activeAtStop, conn](const OutputStatus &s) {
+											if (s.phase != OutputPhase::Inactive &&
+											    s.phase != OutputPhase::Failed)
+												return;
+											*activeAtStop = eng->outputsActive() ? 1 : 0;
+											QObject::disconnect(*conn);
+										});
 								m_studio->stopRecording();
 								waitFor([eng]() { return eng->recordingStatus().phase == OutputPhase::Inactive ||
 											 eng->recordingStatus().phase == OutputPhase::Failed; },
 									30000, [=](bool) {
+										QObject::disconnect(*conn);
+										(*rec)[QStringLiteral("outputsActiveWhenStopped")] = *activeAtStop;
+										expect(*activeAtStop == 0,
+										       QStringLiteral("the recording was announced stopped while an "
+												      "output was still active (S4-29)"));
+										QPushButton *preset = nullptr;
+										for (QPushButton *b : m_window->findChildren<QPushButton *>())
+											if (b->text().startsWith(QStringLiteral("Apply studio preset")))
+												preset = b;
+										(*rec)[QStringLiteral("outputSettingsUnlocked")] =
+											preset && preset->isEnabled();
+										expect(preset && preset->isEnabled(),
+										       QStringLiteral("Settings › Output stayed locked after the "
+												      "recording stopped (S4-29)"));
 										const OutputStatus st = eng->recordingStatus();
 										(*rec)[QStringLiteral("recording")] = QDir::toNativeSeparators(st.path);
 										QFile f(QDir(m_out).filePath(QStringLiteral("studio-recording.json")));

@@ -999,6 +999,12 @@ void ObsEngine::onRecordingStop(void *data, calldata_t *cd)
 			if (self->m_recTimer.isValid())
 				self->m_recStatus.elapsedMs = self->m_recTimer.elapsed();
 			self->m_recTimer.invalidate();
+			// libobs sends "stop" before its end-capture thread clears the
+			// output's active flag, so the output is released first: its last
+			// reference waits for that thread, and anyone reading
+			// outputsActive() on the status change below sees it stopped
+			// (S4-29; streaming already did this).
+			self->releaseRecording();
 			if (code == OBS_OUTPUT_SUCCESS) {
 				log::info("[recording] stopped cleanly: %s (%u frames, %u dropped)",
 					  self->m_recStatus.path.toUtf8().constData(), self->m_recStatus.totalFrames,
@@ -1010,7 +1016,6 @@ void ObsEngine::onRecordingStop(void *data, calldata_t *cd)
 				log::error("[recording] failed: %s", err.toUtf8().constData());
 				self->setRecordingPhase(OutputPhase::Failed, err);
 			}
-			self->releaseRecording();
 		},
 		Qt::QueuedConnection);
 }
@@ -2936,8 +2941,8 @@ bool ObsEngine::startRecording(const RecordingConfig &config, QString *error)
 		if (error)
 			*error = message;
 		log::error("[recording] could not start: %s", message.toUtf8().constData());
-		setRecordingPhase(OutputPhase::Failed, message);
 		releaseRecording();
+		setRecordingPhase(OutputPhase::Failed, message);
 		return false;
 	};
 
