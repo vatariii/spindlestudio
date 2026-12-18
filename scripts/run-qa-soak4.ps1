@@ -49,7 +49,13 @@ param(
 	# Process name patterns, separated by commas, that must not be running (for
 	# example a game whose anti-cheat should not share the machine with the soak).
 	[string]$StopIfRunning = '',
-	[string]$Tag = 's4soak'
+	[string]$Tag = 's4soak',
+	# Diagnostic: sample the heap summary every 10 s. It walks every process heap under its
+	# lock and stalls the app (S4-31): leave it off for a qualifying run.
+	[switch]$HeapSummary,
+	# Diagnostic: minutes at which to take a heap census, separated by commas (for example
+	# 30,90); each stalls the app for a few hundred ms.
+	[string]$HeapCensus = ''
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -181,6 +187,8 @@ $script = [ordered]@{
 	gpuWindow = 'Spindle QA GPU load:SpindleQaGpuLoad:gpuload.exe'
 }
 if ($LiquidGlassSource) { $script['lgmSource'] = $LiquidGlassSource }
+if ($HeapSummary) { $script['soakHeapSummary'] = $true }
+if ($HeapCensus) { $script['soakHeapCensus'] = @($HeapCensus -split ',' | ForEach-Object { [double]$_.Trim() }) }
 $scriptFile = Join-Path $OutRoot "$Tag-run1.json"
 [IO.File]::WriteAllText($scriptFile, ($script | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
 $extra = @($AppArgs -split '\s+' | Where-Object { $_ })

@@ -25,7 +25,8 @@
 //     when the owner's Liquid Glass folder is given, its overlay on program
 //     with a page reload every ten minutes.
 //
-// Every 10 s a sample of the process (private bytes, working set, heaps,
+// Every 10 s a sample of the process (private bytes, working set, the heaps
+// only when asked for (S4-31),
 // libobs allocations, handles, GDI and USER objects, threads), the outputs
 // (frames, drops, lag, skips), every bounded model, the UI's timer lateness,
 // the disk and any connection the process family holds to another computer
@@ -64,6 +65,7 @@
 #include "ui/chat/ChatView.hpp"
 #include "ui/twitch/ActivityPage.hpp"
 
+#include <QApplication>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
@@ -79,6 +81,7 @@
 #include <QTimer>
 #include <QUuid>
 
+#include <obs.h>
 #include <util/bmem.h>
 #include <util/profiler.h>
 
@@ -121,6 +124,340 @@ quint64 heapBytes()
 			total += hs.cbAllocated;
 	}
 	return total;
+}
+
+// Committed private memory of this process by region size (S4-31), from a
+// VirtualQuery walk (no heap lock is taken).
+QJsonObject privateRegions()
+{
+	static const quint64 edges[] = {64 * 1024, 1024 * 1024, 16 * 1024 * 1024};
+	static const char *names[] = {"under64K", "64Kto1M", "1Mto16M", "over16M"};
+	quint64 bytes[4] = {}, count[4] = {};
+	quint64 mapped = 0, image = 0;
+	MEMORY_BASIC_INFORMATION mbi{};
+	const char *addr = nullptr;
+	while (VirtualQuery(addr, &mbi, sizeof(mbi)) == sizeof(mbi)) {
+		if (mbi.State == MEM_COMMIT) {
+			if (mbi.Type == MEM_PRIVATE) {
+				int b = 0;
+				while (b < 3 && mbi.RegionSize >= edges[b])
+					++b;
+				bytes[b] += mbi.RegionSize;
+				++count[b];
+			} else if (mbi.Type == MEM_MAPPED) {
+				mapped += mbi.RegionSize;
+			} else if (mbi.Type == MEM_IMAGE) {
+				image += mbi.RegionSize;
+			}
+		}
+		const char *next = static_cast<const char *>(mbi.BaseAddress) + mbi.RegionSize;
+		if (next <= addr)
+			break;
+		addr = next;
+	}
+	QJsonObject o;
+	for (int b = 0; b < 4; ++b)
+		o[QLatin1String(names[b])] = QJsonArray{double(count[b]), std::round(bytes[b] / 1048576.0 * 10) / 10};
+	o[QStringLiteral("mappedMB")] = std::round(mapped / 1048576.0 * 10) / 10;
+	o[QStringLiteral("imageMB")] = std::round(image / 1048576.0 * 10) / 10;
+	return o;
+}
+
+// A heap census (S4-31, opt-in): every busy heap block by size, and the committed
+// private regions. Two censuses show which allocation sizes grow; the later one samples
+// blocks of those sizes, and new regions, so the module addresses and text inside them
+// name the code that made them. Walked under each heap's lock, into memory that is not
+// on any heap (allocating from a heap while walking it would change the walk).
+struct Census {
+	double t = 0;
+	std::map<quint64, std::pair<quint64, quint64>> bySize; // block size -> (count, bytes)
+	std::map<quint64, quint64> regions;                    // committed private region base -> size
+};
+
+struct RawBuf {
+	quint64 *p = nullptr;
+	size_t cap = 0;
+	explicit RawBuf(size_t n) : cap(n)
+	{
+		if (n)
+			p = static_cast<quint64 *>(VirtualAlloc(nullptr, n * sizeof(quint64), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+		if (!p)
+			cap = 0;
+	}
+	~RawBuf()
+	{
+		if (p)
+			VirtualFree(p, 0, MEM_RELEASE);
+	}
+	RawBuf(const RawBuf &) = delete;
+	RawBuf &operator=(const RawBuf &) = delete;
+};
+
+struct ModuleRange {
+	quint64 base, end;
+	QString name;
+};
+
+std::vector<ModuleRange> loadedModules()
+{
+	std::vector<ModuleRange> out;
+	HMODULE mods[1024];
+	DWORD needed = 0;
+	if (!EnumProcessModules(GetCurrentProcess(), mods, sizeof(mods), &needed))
+		return out;
+	const DWORD n = std::min<DWORD>(needed / sizeof(HMODULE), 1024);
+	for (DWORD i = 0; i < n; ++i) {
+		MODULEINFO mi{};
+		wchar_t name[MAX_PATH] = {};
+		if (!GetModuleInformation(GetCurrentProcess(), mods[i], &mi, sizeof(mi)))
+			continue;
+		GetModuleBaseNameW(GetCurrentProcess(), mods[i], name, MAX_PATH);
+		out.push_back({quint64(mi.lpBaseOfDll), quint64(mi.lpBaseOfDll) + mi.SizeOfImage, QString::fromWCharArray(name)});
+	}
+	std::sort(out.begin(), out.end(), [](const ModuleRange &a, const ModuleRange &b) { return a.base < b.base; });
+	return out;
+}
+
+// What a copied block holds: module addresses (vtables, functions) and readable text.
+QJsonObject describeBytes(const unsigned char *bytes, size_t n, const std::vector<ModuleRange> &mods)
+{
+	QJsonArray ptrs;
+	for (size_t i = 0; i + 8 <= n; i += 8) {
+		quint64 v;
+		memcpy(&v, bytes + i, 8);
+		auto it = std::upper_bound(mods.begin(), mods.end(), v,
+					   [](quint64 x, const ModuleRange &m) { return x < m.base; });
+		if (it == mods.begin())
+			continue;
+		--it;
+		if (v < it->end)
+			ptrs.append(QStringLiteral("+%1 %2+0x%3").arg(i).arg(it->name).arg(v - it->base, 0, 16));
+	}
+	QJsonArray text;
+	QByteArray run;
+	for (size_t i = 0; i <= n; ++i) {
+		const unsigned char c = i < n ? bytes[i] : 0;
+		if (c >= 32 && c < 127) {
+			run.append(char(c));
+			continue;
+		}
+		// UTF-16 text: skip the zero byte between characters.
+		if (c == 0 && i > 0 && i + 1 < n && bytes[i - 1] != 0 && bytes[i + 1] >= 32 && bytes[i + 1] < 127 && !run.isEmpty())
+			continue;
+		if (run.size() >= 5)
+			text.append(QString::fromLatin1(run.left(80)));
+		run.clear();
+	}
+	QJsonObject o;
+	o[QStringLiteral("hex")] =
+		QString::fromLatin1(QByteArray(reinterpret_cast<const char *>(bytes), int(std::min<size_t>(n, 64))).toHex(' '));
+	if (!ptrs.isEmpty())
+		o[QStringLiteral("modulePointers")] = ptrs;
+	if (!text.isEmpty())
+		o[QStringLiteral("text")] = text;
+	return o;
+}
+
+Census heapCensus(const QString &file, double t, const Census *before)
+{
+	Census c;
+	c.t = t;
+	QElapsedTimer timer;
+	timer.start();
+	HANDLE heaps[256];
+	const DWORD nh = std::min<DWORD>(GetProcessHeaps(256, heaps), 256);
+	QJsonArray perHeap;
+	// Large busy blocks (64 KiB and up), to tell regions that hold one from others.
+	RawBuf large(2 * 65536);
+	size_t nLarge = 0;
+	for (DWORD h = 0; h < nh; ++h) {
+		if (!HeapLock(heaps[h]))
+			continue;
+		size_t count = 0;
+		PROCESS_HEAP_ENTRY e{};
+		while (HeapWalk(heaps[h], &e))
+			if (e.wFlags & PROCESS_HEAP_ENTRY_BUSY)
+				++count;
+		RawBuf sizes(count + 1024);
+		size_t filled = 0;
+		e = PROCESS_HEAP_ENTRY{};
+		while (sizes.p && HeapWalk(heaps[h], &e)) {
+			if (!(e.wFlags & PROCESS_HEAP_ENTRY_BUSY))
+				continue;
+			if (filled < sizes.cap)
+				sizes.p[filled++] = e.cbData;
+			if (e.cbData >= 65536 && nLarge < 65536 && large.p) {
+				large.p[2 * nLarge] = quint64(e.lpData);
+				large.p[2 * nLarge + 1] = e.cbData;
+				++nLarge;
+			}
+		}
+		HeapUnlock(heaps[h]);
+		quint64 bytes = 0;
+		for (size_t i = 0; i < filled; ++i) {
+			auto &v = c.bySize[sizes.p[i]];
+			++v.first;
+			v.second += sizes.p[i];
+			bytes += sizes.p[i];
+		}
+		perHeap.append(QJsonArray{double(h), double(filled), std::round(bytes / 1048576.0 * 10) / 10});
+	}
+	const double walkMs = double(timer.elapsed());
+	MEMORY_BASIC_INFORMATION mbi{};
+	const char *addr = nullptr;
+	std::map<quint64, DWORD> protect;
+	while (VirtualQuery(addr, &mbi, sizeof(mbi)) == sizeof(mbi)) {
+		if (mbi.State == MEM_COMMIT && mbi.Type == MEM_PRIVATE) {
+			c.regions[quint64(mbi.BaseAddress)] = mbi.RegionSize;
+			protect[quint64(mbi.BaseAddress)] = mbi.Protect;
+		}
+		const char *next = static_cast<const char *>(mbi.BaseAddress) + mbi.RegionSize;
+		if (next <= addr)
+			break;
+		addr = next;
+	}
+
+	QJsonObject out;
+	out[QStringLiteral("t")] = t;
+	out[QStringLiteral("walkMs")] = walkMs;
+	out[QStringLiteral("heaps")] = perHeap; // [index, busy blocks, busy MB]
+	out[QStringLiteral("distinctSizes")] = double(c.bySize.size());
+	if (before) {
+		struct Delta {
+			quint64 size;
+			qint64 dCount, dBytes;
+			quint64 count;
+		};
+		std::vector<Delta> deltas;
+		for (const auto &[size, v] : c.bySize) {
+			auto it = before->bySize.find(size);
+			const quint64 bc = it == before->bySize.end() ? 0 : it->second.first;
+			const quint64 bb = it == before->bySize.end() ? 0 : it->second.second;
+			deltas.push_back({size, qint64(v.first) - qint64(bc), qint64(v.second) - qint64(bb), v.first});
+		}
+		for (const auto &[size, v] : before->bySize)
+			if (!c.bySize.count(size))
+				deltas.push_back({size, -qint64(v.first), -qint64(v.second), 0});
+		qint64 total = 0;
+		for (const Delta &d : deltas)
+			total += d.dBytes;
+		out[QStringLiteral("sinceT")] = before->t;
+		out[QStringLiteral("busyDeltaMB")] = std::round(total / 1048576.0 * 100) / 100;
+		std::sort(deltas.begin(), deltas.end(), [](const Delta &a, const Delta &b) { return a.dBytes > b.dBytes; });
+		QJsonArray top;
+		for (size_t i = 0; i < deltas.size() && i < 60; ++i)
+			top.append(QJsonArray{double(deltas[i].size), double(deltas[i].dCount), double(deltas[i].dBytes),
+					      double(deltas[i].count)});
+		out[QStringLiteral("growthBySize")] = top; // [size, +count, +bytes, count now]
+		// Growth by size band, so many small sizes add up.
+		static const quint64 edges[] = {32, 64, 128, 256, 512, 1024, 4096, 16384, 65536, 1048576, ~0ull};
+		qint64 band[11] = {}, bandN[11] = {};
+		for (const Delta &d : deltas) {
+			int b = 0;
+			while (d.size >= edges[b])
+				++b;
+			band[b] += d.dBytes;
+			bandN[b] += d.dCount;
+		}
+		QJsonObject bands;
+		for (int b = 0; b < 11; ++b)
+			bands[QStringLiteral("under%1").arg(b < 10 ? QString::number(edges[b]) : QStringLiteral("Inf"))] =
+				QJsonArray{double(bandN[b]), double(std::llround(band[b] / 1024.0))};
+		out[QStringLiteral("growthByBandKB")] = bands; // [+count, +KB]
+
+		// Samples of the sizes that grew most: up to 16 blocks each, spread over the heap.
+		const std::vector<ModuleRange> mods = loadedModules();
+		constexpr int kSizes = 16, kPer = 16, kBytes = 512;
+		struct Want {
+			quint64 size, every, seen;
+			int taken;
+		} want[kSizes] = {};
+		int nWant = 0;
+		for (size_t i = 0; i < deltas.size() && nWant < kSizes; ++i)
+			if (deltas[i].dBytes >= 128 * 1024 && deltas[i].dCount > 0)
+				want[nWant++] = {deltas[i].size, std::max<quint64>(1, deltas[i].count / kPer), 0, 0};
+		const size_t slot = 1 + kBytes / 8;
+		RawBuf copies(size_t(kSizes) * kPer * slot);
+		for (DWORD h = 0; h < nh && copies.p && nWant > 0; ++h) {
+			if (!HeapLock(heaps[h]))
+				continue;
+			PROCESS_HEAP_ENTRY e{};
+			while (HeapWalk(heaps[h], &e)) {
+				if (!(e.wFlags & PROCESS_HEAP_ENTRY_BUSY))
+					continue;
+				for (int w = 0; w < nWant; ++w) {
+					if (e.cbData != want[w].size || want[w].taken >= kPer)
+						continue;
+					if (want[w].seen++ % want[w].every != 0)
+						break;
+					quint64 *dst = copies.p + (size_t(w) * kPer + want[w].taken) * slot;
+					dst[0] = quint64(e.lpData);
+					memcpy(dst + 1, e.lpData, std::min<size_t>(e.cbData, kBytes));
+					++want[w].taken;
+					break;
+				}
+			}
+			HeapUnlock(heaps[h]);
+		}
+		QJsonArray samples;
+		for (int w = 0; w < nWant && copies.p; ++w) {
+			QJsonObject sz;
+			sz[QStringLiteral("size")] = double(want[w].size);
+			QJsonArray blocks;
+			for (int k = 0; k < want[w].taken; ++k) {
+				const quint64 *src = copies.p + (size_t(w) * kPer + k) * slot;
+				blocks.append(describeBytes(reinterpret_cast<const unsigned char *>(src + 1),
+							    std::min<size_t>(want[w].size, kBytes), mods));
+			}
+			sz[QStringLiteral("blocks")] = blocks;
+			samples.append(sz);
+		}
+		out[QStringLiteral("samples")] = samples;
+
+		// New or resized committed private regions: does a large heap block sit in it,
+		// and what do the others hold?
+		quint64 newBytes[2] = {}, newCount[2] = {};
+		QJsonArray other;
+		for (const auto &[base, size] : c.regions) {
+			auto it = before->regions.find(base);
+			if (it != before->regions.end() && it->second == size)
+				continue;
+			int kind = 1; // no large heap block in it
+			for (size_t i = 0; i < nLarge; ++i) {
+				const quint64 b = large.p[2 * i];
+				if (b >= base && b < base + size) {
+					kind = 0;
+					break;
+				}
+			}
+			newBytes[kind] += size;
+			++newCount[kind];
+			const DWORD p = protect[base];
+			const bool readable = !(p & (PAGE_GUARD | PAGE_NOACCESS)) &&
+					      (p & (PAGE_READWRITE | PAGE_READONLY | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE));
+			if (kind == 1 && size >= 65536 && other.size() < 40 && readable) {
+				unsigned char buf[512];
+				SIZE_T got = 0;
+				if (ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void *>(base), buf, sizeof(buf), &got) && got) {
+					QJsonObject r = describeBytes(buf, got, mods);
+					r[QStringLiteral("regionKB")] = double(size / 1024);
+					MEMORY_BASIC_INFORMATION m2{};
+					if (VirtualQuery(reinterpret_cast<void *>(base), &m2, sizeof(m2)))
+						r[QStringLiteral("allocBaseOffsetKB")] = double((base - quint64(m2.AllocationBase)) / 1024);
+					other.append(r);
+				}
+			}
+		}
+		out[QStringLiteral("newRegionsMB")] =
+			QJsonObject{{QStringLiteral("withLargeHeapBlock"), QJsonArray{double(newCount[0]), std::round(newBytes[0] / 1048576.0 * 10) / 10}},
+				    {QStringLiteral("other"), QJsonArray{double(newCount[1]), std::round(newBytes[1] / 1048576.0 * 10) / 10}}};
+		out[QStringLiteral("newOtherSamples")] = other;
+	}
+	out[QStringLiteral("totalMs")] = double(timer.elapsed());
+	QFile f(file);
+	if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+		f.write(QJsonDocument(out).toJson(QJsonDocument::Indented));
+	return c;
 }
 
 int threadsOfThisProcess()
@@ -311,6 +648,15 @@ void QaRunner::stepStage4Soak()
 	const QString pack = m_script.value(QStringLiteral("syncPack")).toString();
 	const QString lgm = m_script.value(QStringLiteral("lgmSource")).toString();
 	const QString stopFile = m_script.value(QStringLiteral("soakStopFile")).toString();
+	// Off unless asked for (S4-31): HeapSummary walks every process heap under its lock, and
+	// its cost grows with the heap (11 to 116 ms a sample over 90 minutes), so sampling it
+	// every 10 s stalled the threads that allocate, the render thread among them, and the
+	// soak measured its own lag and skipped frames.
+	const bool sampleHeap = m_script.value(QStringLiteral("soakHeapSummary")).toBool(false);
+	// Minutes at which to take a heap census (see heapCensus); none unless asked for.
+	std::vector<double> censusAt;
+	for (const QJsonValue &v : m_script.value(QStringLiteral("soakHeapCensus")).toArray())
+		censusAt.push_back(v.toDouble() * 60.0);
 	const int port = m_script.value(QStringLiteral("rtmpPort")).toInt(19380);
 	const QString ffmpeg = m_script.value(QStringLiteral("ffmpeg")).toString();
 
@@ -546,6 +892,9 @@ void QaRunner::stepStage4Soak()
 		QElapsedTimer clock;
 		QElapsedTimer sinceTick;
 		std::vector<double> lateMs; // since the last sample (at most 100: reserved, reused)
+		bool sampledLastTick = false; // diagnostic (S4-31)
+		double lateAfterSample = 0;
+		double lateOtherMax = 0;
 		LateHistogram late;
 		procstats::Sampler family{10000};
 		// Largest size each bounded model reached at any sample.
@@ -579,6 +928,8 @@ void QaRunner::stepStage4Soak()
 		int maxReconnects = 0;
 		bool streamFailed = false;
 		bool recordingFailed = false;
+		size_t censusNext = 0;
+		std::shared_ptr<Census> census;
 	};
 	auto st = std::make_shared<State>();
 	st->samples.setFileName(QDir(m_out).filePath(QStringLiteral("s4-soak-samples.jsonl")));
@@ -597,6 +948,7 @@ void QaRunner::stepStage4Soak()
 				     QStringLiteral("redemption"), QStringLiteral("notice")};
 	const int warmupMin = std::min(30, std::max(1, minutes / 4));
 	(*d)[QStringLiteral("minutes")] = minutes;
+	(*d)[QStringLiteral("heapSummary")] = sampleHeap;
 	(*d)[QStringLiteral("warmupMinutes")] = warmupMin;
 	(*d)[QStringLiteral("alertEverySec")] = alertEvery;
 
@@ -609,9 +961,20 @@ void QaRunner::stepStage4Soak()
 			s[QStringLiteral("privateMB")] = std::round(mc.PrivateUsage / 1048576.0 * 100) / 100;
 			s[QStringLiteral("workingSetMB")] = std::round(mc.WorkingSetSize / 1048576.0 * 100) / 100;
 		}
-		s[QStringLiteral("heapMB")] = std::round(heapBytes() / 1048576.0 * 100) / 100;
+		// What each part of the sample costs on the UI thread (S4-31).
+		QElapsedTimer part;
+		QJsonObject cost;
+		auto lap = [&](const char *name) {
+			cost[QLatin1String(name)] = std::round(part.nsecsElapsed() / 1e4) / 100;
+			part.restart();
+		};
+		part.start();
+		if (sampleHeap)
+			s[QStringLiteral("heapMB")] = std::round(heapBytes() / 1048576.0 * 100) / 100;
+		lap("heap");
 		s[QStringLiteral("libobsAllocs")] = double(bnum_allocs());
 		const procstats::Totals tot = st->family.sample();
+		lap("family");
 		s[QStringLiteral("familyPrivateMB")] = std::round(tot.privateBytes / 1048576.0 * 10) / 10;
 		s[QStringLiteral("family")] = tot.processCount;
 		// The same, without the QA step's own RTMP listener (an ffmpeg.exe
@@ -628,7 +991,9 @@ void QaRunner::stepStage4Soak()
 		s[QStringLiteral("gdi")] = double(GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS));
 		s[QStringLiteral("user")] = double(GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS));
 		s[QStringLiteral("threads")] = threadsOfThisProcess();
+		lap("counters");
 		const EngineStats es = e->stats(recDir);
+		lap("stats");
 		s[QStringLiteral("fps")] = r1(es.activeFps);
 		s[QStringLiteral("renderMs")] = std::round(es.avgRenderMs * 1000) / 1000;
 		s[QStringLiteral("renderLagged")] = double(es.renderLagged - st->statsAtStart.renderLagged);
@@ -659,6 +1024,7 @@ void QaRunner::stepStage4Soak()
 		const int history = int(alertsEng->history().size());
 		const QVector<AuditEntry> audit = ae->audit();
 		const int queued = ae->queuedCount();
+		lap("models");
 		st->maxChat = std::max(st->maxChat, chatRows);
 		st->maxLayouts = std::max(st->maxLayouts, layouts);
 		st->maxActivity = std::max(st->maxActivity, activityRows);
@@ -690,11 +1056,36 @@ void QaRunner::stepStage4Soak()
 			lateMax = std::max(lateMax, l);
 		s[QStringLiteral("uiLateMaxMs")] = r1(lateMax);
 		st->lateMs.clear();
+		// The tick right after a sample against every other tick (S4-31): a sample that
+		// stalls the app shows here first.
+		s[QStringLiteral("uiLateAfterSampleMs")] = r1(st->lateAfterSample);
+		s[QStringLiteral("uiLateOtherMaxMs")] = r1(st->lateOtherMax);
+		st->lateOtherMax = 0;
 		QHash<quint32, QString> names;
 		for (const procstats::ProcessInfo &p : tot.processes)
 			names.insert(p.pid, p.name);
 		const QStringList ext = externalConnections(names);
+		lap("external");
 		s[QStringLiteral("external")] = int(ext.size());
+		// Populations that could grow, and private memory by region size, once a minute (S4-31).
+		if (st->samplesWritten % 6 == 0) {
+			s[QStringLiteral("widgets")] = int(QApplication::allWidgets().size());
+			s[QStringLiteral("windowObjects")] = int(m_window->findChildren<QObject *>().size());
+			s[QStringLiteral("appObjects")] = int(qApp->findChildren<QObject *>().size());
+			int sources = 0;
+			obs_enum_sources([](void *p, obs_source_t *) { ++*static_cast<int *>(p); return true; }, &sources);
+			s[QStringLiteral("obsSources")] = sources;
+			s[QStringLiteral("privateRegions")] = privateRegions();
+			lap("populations");
+		}
+		if (st->censusNext < censusAt.size() && t >= censusAt[st->censusNext]) {
+			const QString file =
+				QDir(m_out).filePath(QStringLiteral("heap-census-%1.json").arg(int(std::lround(t / 60.0))));
+			st->census = std::make_shared<Census>(heapCensus(file, r1(t), st->census.get()));
+			++st->censusNext;
+			lap("census");
+		}
+		s[QStringLiteral("sampleCostMs")] = cost;
 		for (const QString &x : ext)
 			if (!st->external.contains(x))
 				st->external << x;
@@ -725,6 +1116,10 @@ void QaRunner::stepStage4Soak()
 			const double late = std::max(0.0, double(st->sinceTick.nsecsElapsed()) / 1e6 - 100.0);
 			if (st->lateMs.size() < 1000)
 				st->lateMs.push_back(late);
+			if (st->sampledLastTick)
+				st->lateAfterSample = late;
+			else
+				st->lateOtherMax = std::max(st->lateOtherMax, late);
 			st->late.add(late);
 		}
 		st->sinceTick.start();
@@ -813,6 +1208,7 @@ void QaRunner::stepStage4Soak()
 			st->framesAtWarmup = frameHistograms();
 			st->warmupMarked = true;
 		}
+		st->sampledLastTick = (i % 100 == 0);
 		if (i % 100 == 0) {
 			const QJsonObject s = takeSample();
 			if (s.value(QStringLiteral("diskFreeGB")).toDouble(100) >= 0 &&
