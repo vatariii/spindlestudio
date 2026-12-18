@@ -1,0 +1,457 @@
+[
+ {
+  "file": "100-1280x760-broadcast.png",
+  "title": "Broadcast",
+  "caption": "the Broadcast workspace. Scale 100 %, window 1280 × 760, image 1282 × 792 px. Build 2773d99, run s4-f1-stage4. Fixture: isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; test scene with the test card.",
+  "sha256": "3706c374dd0e0c89d240a74dd7e680e8e156a844951bc714466f073557dd9dce",
+  "scale_percent": 100,
+  "image_px": [
+   1282,
+   792
+  ],
+  "source_run": "s4-f1-stage4",
+  "fixture": "isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; test scene with the test card"
+ },
+ {
+  "file": "100-studio-mode.png",
+  "title": "Studio Mode",
+  "caption": "Studio Mode with preview and program side by side. Scale 100 %, window default window, image 2560 × 1392 px. Build 2773d99, run s4-f1-stage4. Fixture: isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; two test scenes.",
+  "sha256": "5bf51870e5da87d24f0846d56651b379fe9f4f8706f5141e495435b4f2cbf83a",
+  "scale_percent": 100,
+  "image_px": [
+   2560,
+   1392
+  ],
+  "source_run": "s4-f1-stage4",
+  "fixture": "isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; two test scenes"
+ },
+ {
+  "file": "100-studio-nested.png",
+  "title": "Studio Mode, nested scene",
+  "caption": "a nested scene in preview. Scale 100 %, window default window, image 2560 × 1392 px. Build 2773d99, run s4-f1-stage4. Fixture: isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; test scene nested in another.",
+  "sha256": "6b3b8ecb2d953746427fa66f6a798452892dd1ab9499e0c5d244bc7811d9d38b",
+  "scale_percent": 100,
+  "image_px": [
+   2560,
+   1392
+  ],
+  "source_run": "s4-f1-stage4",
+  "fixture": "isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; test scene nested in another"
+ },
+ {
+  "file": "100-1280x760-scenes.png",
+  "title": "Scenes",
+  "caption": "the Scenes workspace. Scale 100 %, window 1280 × 760, image 1282 × 792 px. Build 2773d99, run s4-f1-stage4. Fixture: isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media.",
+  "sha256": "2ee7ec10e5f4dd00417679a7ffbda04e1a97ef1350f838f379629a1c01a355bc",
+  "scale_percent": 100,
+  "image_px": [
+   1282,
+   792
+  ],
+  "source_run": "s4-f1-stage4",
+  "fixture": "isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media"
+ },
+ {
+  "file": "100-scenes-stage-cards.png",
+  "title": "Scenes stage, cards",
+  "caption": "scene cards in the stage manager. Scale 100 %, window default window, image 2560 × 1392 px. Build 2773d99, run s4-f1-stage4. Fixture: isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media.",
+  "sha256": "18a12114b437d4bd93924b545dc87a3bbeab6df3b3ca760f699a00fc45eae641",
+  "scale_percent": 100,
+  "image_px": [
+   2560,
+   1392
+  ],
+  "source_run": "s4-f1-stage4",
+  "fixture": "isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media"
+ },
+ {
+  "file": "100-scenes-stage-list.png",
+  "title": "Scenes stage, list",
+  "caption": "the stage manager as a list. Scale 100 %, window default window, image 2560 × 1392 px. Build 2773d99, run s4-f1-stage4. Fixture: isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media.",
+  "sha256": "5daca8e7b05aff487d702e8562ad7fe8ba7ab3b234b4c166d2950994daa7d6e0",
+  "scale_percent": 100,
+  "image_px": [
+   2560,
+   1392
+  ],
+  "source_run": "s4-f1-stage4",
+  "fixture": "isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media"
+ },
+ {
+  "file": "100-relink-review.png",
+  "title": "Relink review",
+  "caption": "the relink dialog before applying. Scale 100 %, window default window, image 862 × 552 px. Build 2773d99, run s4-f1-stage4. Fixture: isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; media moved to a new QA folder.",
+  "sha256": "5b68bdf66ccf8642679b90e89d45f372a0bb1673530eaa893bb95af556d8f51e",
+  "scale_percent": 100,
+  "image_px": [
+   862,
+   552
+  ],
+  "source_run": "s4-f1-stage4",
+  "fixture": "isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; media moved to a new QA folder"
+ },
+ {
+  "file": "100-relink-done.png",
+  "title": "Relink done",
+  "caption": "the relink result. Scale 100 %, window default window, image 862 × 552 px. Build 2773d99, run s4-f1-stage4. Fixture: isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; media moved to a new QA folder.",
+  "sha256": "567dc4ea7eb31f0d96f20d5d111d6f061c5f05f9e638b7f3adcd3516ac57fb97",
+  "scale_percent": 100,
+  "image_px": [
+   862,
+   552
+  ],
+  "source_run": "s4-f1-stage4",
+  "fixture": "isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; media moved to a new QA folder"
+ },
+ {
+  "file": "100-1280x760-audio.png",
+  "title": "Audio",
+  "caption": "the Audio workspace and inspector. Scale 100 %, window 1280 × 760, image 1282 × 792 px. Build 2773d99, run s4-f1-stage4. Fixture: isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; generated tone source.",
+  "sha256": "772fdc0aeee9df8a18a821854d9cc6c7b81acf3affb486e3db0f3e926c0078cd",
+  "scale_percent": 100,
+  "image_px": [
+   1282,
+   792
+  ],
+  "source_run": "s4-f1-stage4",
+  "fixture": "isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; generated tone source"
+ },
+ {
+  "file": "100-1280x760-assets.png",
+  "title": "Assets",
+  "caption": "the Assets workspace. Scale 100 %, window 1280 × 760, image 1282 × 792 px. Build 2773d99, run s4-f1-stage4. Fixture: isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; QA media library.",
+  "sha256": "0f1517560a37246b91021280bcb7fbb595e289ca3097653d985b4a38bbc468df",
+  "scale_percent": 100,
+  "image_px": [
+   1282,
+   792
+  ],
+  "source_run": "s4-f1-stage4",
+  "fixture": "isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; QA media library"
+ },
+ {
+  "file": "100-1280x760-chat.png",
+  "title": "Chat",
+  "caption": "the Chat workspace. Scale 100 %, window 1280 × 760, image 1282 × 792 px. Build 2773d99, run s4-f1-stage4. Fixture: isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; Test_Viewer messages.",
+  "sha256": "3300089641a5d39678058896f7c04599769d33cd9691b0275f41aaeed83666e2",
+  "scale_percent": 100,
+  "image_px": [
+   1282,
+   792
+  ],
+  "source_run": "s4-f1-stage4",
+  "fixture": "isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; Test_Viewer messages"
+ },
+ {
+  "file": "100-chat-quick-actions.png",
+  "title": "Chat quick actions",
+  "caption": "the quick actions on a message. Scale 100 %, window default window, image 2560 × 1392 px. Build 2773d99, run s4-f1-stage4. Fixture: isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; Test_Viewer message.",
+  "sha256": "e2fc1963482394ad7390bdab9c5d3d9dfd87304001ad2bb1e1f3ba97d315bf50",
+  "scale_percent": 100,
+  "image_px": [
+   2560,
+   1392
+  ],
+  "source_run": "s4-f1-stage4",
+  "fixture": "isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; Test_Viewer message"
+ },
+ {
+  "file": "100-chat-pointer-hold.png",
+  "title": "Chat paused under the pointer",
+  "caption": "chat held while the pointer is over it. Scale 100 %, window default window, image 2560 × 1392 px. Build 2773d99, run s4-f1-stage4. Fixture: isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; burst of test messages.",
+  "sha256": "788d5427dce54d74ee4f364ebe6ae912aebb963d457d3c87f7be1ac21f703e7a",
+  "scale_percent": 100,
+  "image_px": [
+   2560,
+   1392
+  ],
+  "source_run": "s4-f1-stage4",
+  "fixture": "isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; burst of test messages"
+ },
+ {
+  "file": "100-1280x760-alerts-setup.png",
+  "title": "Alerts, setup",
+  "caption": "the Alerts setup tab. Scale 100 %, window 1280 × 760, image 1282 × 792 px. Build 2773d99, run s4-f1-stage4. Fixture: isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; QA alert media.",
+  "sha256": "235499497dda1f22ed8d00f4df877756c9a998f2faeb2afeed5b97c0af1a67f3",
+  "scale_percent": 100,
+  "image_px": [
+   1282,
+   792
+  ],
+  "source_run": "s4-f1-stage4",
+  "fixture": "isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; QA alert media"
+ },
+ {
+  "file": "100-nativeclip-alerts.png",
+  "title": "Alerts, native clip",
+  "caption": "a native alert clip selected. Scale 100 %, window default window, image 1102 × 712 px. Build 2773d99, run s4-f1-stage4. Fixture: isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; QA alert media.",
+  "sha256": "58bb2ca2f80a112ee2b30ed4a72ba4ba7d2b46bba2f6a60811247788d4435a78",
+  "scale_percent": 100,
+  "image_px": [
+   1102,
+   712
+  ],
+  "source_run": "s4-f1-stage4",
+  "fixture": "isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; QA alert media"
+ },
+ {
+  "file": "100-1280x760-activity.png",
+  "title": "Activity",
+  "caption": "the Activity page. Scale 100 %, window 1280 × 760, image 1282 × 792 px. Build 2773d99, run s4-f1-stage4. Fixture: isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; test events.",
+  "sha256": "9c02f309a26fb83ef368639cc5bf9cc93063b5d1a1e6176d5c2dc0de82337517",
+  "scale_percent": 100,
+  "image_px": [
+   1282,
+   792
+  ],
+  "source_run": "s4-f1-stage4",
+  "fixture": "isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; test events"
+ },
+ {
+  "file": "100-activity-details.png",
+  "title": "Activity, details",
+  "caption": "an event's details. Scale 100 %, window default window, image 2560 × 1392 px. Build 2773d99, run s4-f1-stage4. Fixture: isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; test event.",
+  "sha256": "f798614b93170d39c4f1f9e03754f7625840a90fdbce36896f3e00ba363e66a6",
+  "scale_percent": 100,
+  "image_px": [
+   2560,
+   1392
+  ],
+  "source_run": "s4-f1-stage4",
+  "fixture": "isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; test event"
+ },
+ {
+  "file": "100-activity-no-match.png",
+  "title": "Activity, no match",
+  "caption": "a filter with no results. Scale 100 %, window default window, image 2560 × 1392 px. Build 2773d99, run s4-f1-stage4. Fixture: isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media.",
+  "sha256": "1b81438152ad53f7620a312f30ae2e78d43fb080ba2a3987ceeb7a8f4e6d6353",
+  "scale_percent": 100,
+  "image_px": [
+   2560,
+   1392
+  ],
+  "source_run": "s4-f1-stage4",
+  "fixture": "isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media"
+ },
+ {
+  "file": "100-1280x760-automation.png",
+  "title": "Automation",
+  "caption": "the Automation workspace. Scale 100 %, window 1280 × 760, image 1282 × 792 px. Build 2773d99, run s4-f1-stage4. Fixture: isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; QA rules.",
+  "sha256": "02056d49c73e5a4792093c70c0c249887eaa520040963b9e6bd903834ef306c8",
+  "scale_percent": 100,
+  "image_px": [
+   1282,
+   792
+  ],
+  "source_run": "s4-f1-stage4",
+  "fixture": "isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; QA rules"
+ },
+ {
+  "file": "100-flow-full.png",
+  "title": "Flow editor",
+  "caption": "a rule in the Flow editor. Scale 100 %, window default window, image 2560 × 1392 px. Build 2773d99, run s4-f1-stage4. Fixture: isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; QA rule.",
+  "sha256": "bb451361c9385c5cefb99a66add11f640f18838660ad74484a9b41f34e34e0e6",
+  "scale_percent": 100,
+  "image_px": [
+   2560,
+   1392
+  ],
+  "source_run": "s4-f1-stage4",
+  "fixture": "isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; QA rule"
+ },
+ {
+  "file": "100-flow-traced.png",
+  "title": "Flow editor, traced",
+  "caption": "a dry-run trace through a rule. Scale 100 %, window default window, image 2560 × 1392 px. Build 2773d99, run s4-f1-stage4. Fixture: isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; QA rule.",
+  "sha256": "b7a7cb608731564c7a4561186482179a47ed74ea75790710e7a2ec8712560fc9",
+  "scale_percent": 100,
+  "image_px": [
+   2560,
+   1392
+  ],
+  "source_run": "s4-f1-stage4",
+  "fixture": "isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; QA rule"
+ },
+ {
+  "file": "100-flow-unsaved-question.png",
+  "title": "Flow editor, unsaved changes",
+  "caption": "the unsaved-changes question. Scale 100 %, window default window, image 422 × 184 px. Build 2773d99, run s4-f1-stage4. Fixture: isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; QA rule.",
+  "sha256": "9ee90a6296e44e4fedc2827ce3e5b52a5a428bbc9fe85bec2420d9e72d35790c",
+  "scale_percent": 100,
+  "image_px": [
+   422,
+   184
+  ],
+  "source_run": "s4-f1-stage4",
+  "fixture": "isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; QA rule"
+ },
+ {
+  "file": "100-1280x760-music-playing.png",
+  "title": "Music",
+  "caption": "the Music workspace while playing. Scale 100 %, window 1280 × 760, image 1282 × 792 px. Build 2773d99, run s4-f1-stage4. Fixture: isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; test music owner.",
+  "sha256": "0999fda1407b67f0dedde176e553c40044b716fb2dbf308d57d50826ea06c783",
+  "scale_percent": 100,
+  "image_px": [
+   1282,
+   792
+  ],
+  "source_run": "s4-f1-stage4",
+  "fixture": "isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; test music owner"
+ },
+ {
+  "file": "100-1280x760-music-tonearm.png",
+  "title": "Music, Tonearm",
+  "caption": "the Tonearm preset area. Scale 100 %, window 1280 × 760, image 1282 × 792 px. Build 2773d99, run s4-f1-stage4. Fixture: isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; Tonearm test build.",
+  "sha256": "0d45aa60586b2b4065075d9534c5601a3efee91708096462f595ce6bde051c5c",
+  "scale_percent": 100,
+  "image_px": [
+   1282,
+   792
+  ],
+  "source_run": "s4-f1-stage4",
+  "fixture": "isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; Tonearm test build"
+ },
+ {
+  "file": "100-1280x760-insights.png",
+  "title": "Insights",
+  "caption": "the Insights workspace. Scale 100 %, window 1280 × 760, image 1282 × 792 px. Build 2773d99, run s4-f1-stage4. Fixture: isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media.",
+  "sha256": "eeb4216cd9b4585b4cf6471c5e37d7ca31cfa20956db4fe33593d091fa16189a",
+  "scale_percent": 100,
+  "image_px": [
+   1282,
+   792
+  ],
+  "source_run": "s4-f1-stage4",
+  "fixture": "isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media"
+ },
+ {
+  "file": "100-1280x760-settings-general.png",
+  "title": "Settings, general",
+  "caption": "Settings › General. Scale 100 %, window 1280 × 760, image 1282 × 792 px. Build 2773d99, run s4-f1-stage4. Fixture: isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media.",
+  "sha256": "bfc9678985a6298279b84db5afa82d160c223f9c9a7667afd05920702dc252f2",
+  "scale_percent": 100,
+  "image_px": [
+   1282,
+   792
+  ],
+  "source_run": "s4-f1-stage4",
+  "fixture": "isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media"
+ },
+ {
+  "file": "100-1280x760-settings-output.png",
+  "title": "Settings, output",
+  "caption": "Settings › Output with no output running. Scale 100 %, window 1280 × 760, image 1282 × 792 px. Build 2773d99, run s4-f1-stage4. Fixture: isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media.",
+  "sha256": "f48752c3326b3c2443781f1175b7dcff0834440a1d0a5a8844e601d0432c4a85",
+  "scale_percent": 100,
+  "image_px": [
+   1282,
+   792
+  ],
+  "source_run": "s4-f1-stage4",
+  "fixture": "isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media"
+ },
+ {
+  "file": "100-1280x760-settings-hotkeys.png",
+  "title": "Settings, hotkeys",
+  "caption": "Settings › Hotkeys. Scale 100 %, window 1280 × 760, image 1282 × 792 px. Build 2773d99, run s4-f1-stage4. Fixture: isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; QA hotkey bindings.",
+  "sha256": "2973dc4816b7de9eb180c445023e912f727f4a3b630c8bf9496bbd53f613ff18",
+  "scale_percent": 100,
+  "image_px": [
+   1282,
+   792
+  ],
+  "source_run": "s4-f1-stage4",
+  "fixture": "isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; QA hotkey bindings"
+ },
+ {
+  "file": "100-hotkeys.png",
+  "title": "Hotkeys",
+  "caption": "global hotkeys turned on, with four QA bindings working. Scale 100 %, window default window, image 2560 × 1392 px. Build 2773d99, run s4-f1-stage4. Fixture: isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; QA hotkey bindings.",
+  "sha256": "b8a53c23bcb9daa998511b7cce74a47424e36401774590e1c4f4cc1ffbd58a0d",
+  "scale_percent": 100,
+  "image_px": [
+   2560,
+   1392
+  ],
+  "source_run": "s4-f1-stage4",
+  "fixture": "isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; QA hotkey bindings"
+ },
+ {
+  "file": "100-1280x760-settings-about.png",
+  "title": "Settings, about",
+  "caption": "Settings › About with the build identity. Scale 100 %, window 1280 × 760, image 1282 × 792 px. Build 2773d99, run s4-f1-stage4. Fixture: isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media.",
+  "sha256": "89d31b2b0b1200e859b2a1fe19f7dfe96cdad8e27f884d767b4a2b6fa28db9af",
+  "scale_percent": 100,
+  "image_px": [
+   1282,
+   792
+  ],
+  "source_run": "s4-f1-stage4",
+  "fixture": "isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media"
+ },
+ {
+  "file": "100-1100x680-notice-broadcast.png",
+  "title": "Broadcast, small window with a notice",
+  "caption": "a notice in a 1100 × 680 window. Scale 100 %, window 1100 × 680, image 1102 × 712 px. Build 2773d99, run s4-f1-stage4. Fixture: isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; test notice.",
+  "sha256": "de1d83cc307252c096af245c26b84da293008e20eaa644c189032b2dcc247bd2",
+  "scale_percent": 100,
+  "image_px": [
+   1102,
+   712
+  ],
+  "source_run": "s4-f1-stage4",
+  "fixture": "isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; test notice"
+ },
+ {
+  "file": "125-1100x680-broadcast.png",
+  "title": "Broadcast at 125 %",
+  "caption": "Broadcast in a small window at 125 %. Scale 125 %, window 1100 × 680, image 1377 × 882 px. Build 2773d99, run s4-f1-125. Fixture: isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media.",
+  "sha256": "f4e35dbe0739f72156f265493c4e3b4702c8bd8e7c4724952646f1cbd0e57d6d",
+  "scale_percent": 125,
+  "image_px": [
+   1377,
+   882
+  ],
+  "source_run": "s4-f1-125",
+  "fixture": "isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media"
+ },
+ {
+  "file": "150-1100x680-broadcast.png",
+  "title": "Broadcast at 150 %",
+  "caption": "Broadcast in a small window at 150 %. Scale 150 %, window 1100 × 680, image 1652 × 1052 px. Build 2773d99, run s4-f1-150. Fixture: isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media.",
+  "sha256": "9f43554eb606b9bf544c46cba68e80d6d8c227ef6ca0d9e02dda84d27ef77a9c",
+  "scale_percent": 150,
+  "image_px": [
+   1652,
+   1052
+  ],
+  "source_run": "s4-f1-150",
+  "fixture": "isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media"
+ },
+ {
+  "file": "150-1100x680-chat.png",
+  "title": "Chat at 150 %",
+  "caption": "Chat in a small window at 150 %. Scale 150 %, window 1100 × 680, image 1652 × 1052 px. Build 2773d99, run s4-f1-150. Fixture: isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; Test_Viewer messages.",
+  "sha256": "9e7a8f81d473ca8254dfe860cccc554093b598e68c28f0a9837ee3d3560a533d",
+  "scale_percent": 150,
+  "image_px": [
+   1652,
+   1052
+  ],
+  "source_run": "s4-f1-150",
+  "fixture": "isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media; Test_Viewer messages"
+ },
+ {
+  "file": "150-1100x680-settings-hotkeys.png",
+  "title": "Hotkeys at 150 %",
+  "caption": "Settings › Hotkeys in a small window at 150 %. Scale 150 %, window 1100 × 680, image 1652 × 1052 px. Build 2773d99, run s4-f1-150. Fixture: isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media.",
+  "sha256": "41b48058b14b0057487948551c9dfb7e6fb9c875cec3270239406ca28585e31a",
+  "scale_percent": 150,
+  "image_px": [
+   1652,
+   1052
+  ],
+  "source_run": "s4-f1-150",
+  "fixture": "isolated QA profile under C:\\SpindleQA with synthetic content only: generated test card and tone, Test_Viewer chat lines, QA automation rules, a test music owner; no account, stream key or owner media"
+ }
+]
