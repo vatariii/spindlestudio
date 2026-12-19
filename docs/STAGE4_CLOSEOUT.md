@@ -1,6 +1,7 @@
 # Stage 4 closeout: audit corrections, optimisation and release candidate
 
-Spindle Studio 0.4.0 on `develop`, local commits `684f884` to {{HEAD}}, on top of the Stage 3
+Spindle Studio 0.4.0 on `develop`, local commits `684f884` to `21dae18`, and one later commit that records the re-audit export
+in this file, on top of the Stage 3
 closeout `803e44e`. Nothing is pushed. `main` (`4197ee5`) is unchanged; there is no tag, release,
 installer or public build.
 
@@ -276,7 +277,25 @@ media, account, key or private overlay appears; the chat overlay preview is show
 
 ## Independent re-audit export
 
-{{REAUDIT}}
+Prepared on this computer for a second, independent Gemini audit (log 535). It is **not sent**,
+and no re-audit is claimed. It sits under `C:\SpindleQA\gemini-s4-export`, with a `SHA256SUMS.txt`
+covering every attachment.
+
+- **Scope:** Studio at `21dae18` (every committed source, script, QA and document file: 342 files
+  in 48 numbered bundles of whole files, each line carrying its path and line number), and the
+  files the Spindle `feature/studio-control` branch changes against its merge base with `main`.
+  Upstream OBS Studio (an unmodified pinned submodule), Tonearm and Kerlo (unchanged since the
+  first audit), build output and owner data are left out; the manifest names all 163 exclusions
+  and why.
+- **Batches:** 8, none over ten attachments. The first holds the re-audit prompt as a PDF with the
+  35-screenshot atlas, and notes that summarise what changed since `803e44e`, the comparison and
+  the soak, without asking the auditor to take any of it on trust. The last holds the manifest
+  and the log 530 soak analysis.
+- **Checks:** the private-string scan finds nothing in the export beyond the redaction rule's own
+  placeholder for a user-name path. `twitch-auth.js` is not in the export.
+- **Difference from the final commit:** the commit after `21dae18` changes only this closeout:
+  this section, the commit range in the first paragraph and three owner checklist items (9 to
+  11). No code or other document changes.
 
 ## Residual risks
 
@@ -393,11 +412,19 @@ the time. Studio is tested on copies, and OBS Studio stays the fallback througho
 8. **Broadcast.** Approve one short broadcast with the settings you choose, with a local recording
    running at the same time. Afterwards, check the stream and VOD audio separation, capture,
    alerts, chat, Tonearm, Spindle and the transition, and the clean stop.
-9. **Release decisions.** These are the owner's alone:
-   - `dxil.dll` and the other licence terms;
-   - a code-signing certificate;
-   - an installer and a clean virtual machine;
-   - merging to `main`, tagging and publishing.
+9. **Memory growth (S4-31).** Decide whether to allow an administrator-level heap trace (UMDH
+   with page-heap stack tracing, or a WPR heap trace) of a fresh soak. Without one, the growth
+   that remains after the first hour stays unexplained and the soak's growth gates stay FAIL.
+10. **Earlier closeouts.** `STAGE2_CLOSEOUT.md` and `STAGE3_CLOSEOUT.md`, already on
+    `origin/develop`, name the game. Decide whether to reword them in a new commit (published
+    history would still hold the old text) or leave them.
+11. **Re-audit.** Send the prepared export to Gemini yourself, batch by batch, if you want the
+    second audit. Its findings come back here for verification.
+12. **Release decisions.** These are the owner's alone:
+    - `dxil.dll` and the other licence terms;
+    - a code-signing certificate;
+    - an installer and a clean virtual machine;
+    - merging to `main`, tagging and publishing.
 
-Until steps 2 to 8 pass, Studio is not a validated daily driver. Until step 9 is done, there is no
-public release.
+Until steps 2 to 8 pass, Studio is not a validated daily driver. Until step 12 is done, there is
+no public release.
