@@ -1,0 +1,3 @@
+b5b04dc68e6d21fbe93aa407009f90ecc251f409c7e3fb84b3ae2bcd4d4775f4  spindle-studio-0.4.0-7aceba4-win64-unsigned.zip
+21a33a64208d0c41f2ce824f485156de453740374b8894920d6622def7e59b6b  spindle-studio-0.4.0-7aceba4-win64-symbols.zip
+2a08398db5041ec2f4d37de417f76d39fe3e88f77ff94fc603d346b4c2ecdf2a  spindle-studio-0.4.0-7aceba4-source.zip

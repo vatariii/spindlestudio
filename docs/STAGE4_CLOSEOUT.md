@@ -204,21 +204,67 @@ minute 70 ranged 418.6 to 444.9 MB, not 425 to 441. The Stage 3 document is kept
 
 ## Clean build, version and licences
 
-An offline clone of `046b218` (the last commit that changed code before the closeout; every
-submodule level from the local pinned checkout; the hash-pinned dependency packages copied, nothing
-downloaded) configured and built with no errors and no C4 warnings. The exe reports FileVersion and
-ProductVersion 0.4.0 and build `046b218`, not dirty. On that build `s4switches` and `s4quiet`
-passed, and the licence inventory mapped every loaded module and every shipped binary to a
-component listed in `LICENSES/THIRD_PARTY.md`:
+An offline clone of `7aceba4`, the last commit that changed code, built with no errors and no C4
+warnings (log 531). The clone included every submodule level from the local pinned checkout, and
+the hash-pinned dependency packages were copied, so nothing was downloaded. The exe reports
+FileVersion and ProductVersion 0.4.0 and build `7aceba4`, not dirty. On that build `s4switches`
+and `s4quiet` passed (log 532). The licence inventory (log 533) mapped every loaded module and
+every shipped binary to a component listed in `LICENSES/THIRD_PARTY.md`:
 
-{{LICENSE-TABLE}}
+| Component | Loaded modules | Binaries in the build output | In THIRD_PARTY.md |
+|---|---:|---:|---|
+| Spindle Studio | 1 | 1 | yes |
+| Qt | 7 | 19 | yes |
+| FFmpeg | 7 | 7 | yes |
+| x264 | 1 | 1 | yes |
+| libcurl | 1 | 1 | yes |
+| librist | 1 | 1 | yes |
+| SRT | 1 | 1 | yes |
+| zlib | 1 | 1 | yes |
+| w32-pthreads | 1 | 1 | yes |
+| libdatachannel | 0 | 1 | yes |
+| LuaJIT | 0 | 1 | yes |
+| dxil.dll (Microsoft, bundled with CEF) | 1 | 1 | yes |
+| Chromium Embedded Framework | 5 | 5 | yes |
+| OBS Studio | 20 | 43 | yes |
+
+Windows' own modules loaded (not shipped): obs-browser-page.exe 77, spindle-studio.exe 155.
 
 This is not a clean-machine check: the toolchain, Qt and the dependency cache are this
 workstation's. A clean virtual machine run is BLOCKED.
 
 ## Release candidate package
 
-{{RC}}
+Built from the clean clone of `7aceba4` (log 534). It is **unsigned**, there is no installer, and
+it is not published, tagged or uploaded. The archives stay on this computer under `C:\SpindleQA\rc`.
+The inventory lists every file in every archive with its size and SHA-256, and the commits of
+every submodule: [evidence/stage4/rc1/rc-inventory.md](evidence/stage4/rc1/rc-inventory.md)
+(checksums in `SHA256SUMS.txt`).
+
+| Archive | Files | Size | SHA-256 |
+|---|---:|---:|---|
+| `spindle-studio-0.4.0-7aceba4-win64-unsigned.zip` (program, no symbols) | 1976 | 215.3 MB | `b5b04dc68e6d21fbe93aa407009f90ecc251f409c7e3fb84b3ae2bcd4d4775f4` |
+| `spindle-studio-0.4.0-7aceba4-win64-symbols.zip` (`.pdb` files) | 45 | 105.2 MB | `21a33a64208d0c41f2ce824f485156de453740374b8894920d6622def7e59b6b` |
+| `spindle-studio-0.4.0-7aceba4-source.zip` (corresponding source, every submodule) | 6015 | 31.9 MB | `2a08398db5041ec2f4d37de417f76d39fe3e88f77ff94fc603d346b4c2ecdf2a` |
+
+**Private-string scan.** The scan checks every packaged file for this computer's user name and
+host name, the owner's email address, the game's name and the owner's private folders. It
+matched 21 files, and none of the matches is this computer's or the owner's data:
+
+- **18 upstream third-party files.** Chromium's locale strings, `libcef.dll` and OBS Studio's
+  `AUTHORS` (a contributor's name) contain an ordinary English word that is also this computer's
+  host name. OBS Studio's game-capture compatibility list names the game; it appears twice, once
+  in the program and once in the source.
+- **2 of Studio's own documents.** `STAGE2_CLOSEOUT.md` and `STAGE3_CLOSEOUT.md` name the game in
+  their owner-capture steps. Both are already on `origin/develop` from earlier stages. Rewording
+  them is the owner's decision, because earlier closeouts are kept as they were.
+
+**Not done:**
+- **Signing:** BLOCKED. There is no code-signing certificate, and the package does not claim to be
+  signed.
+- **Installer, clean virtual machine, upgrade and rollback:** BLOCKED, for lack of a VM and an
+  installer toolchain.
+- **`dxil.dll` redistribution terms:** need the owner's review before any public package.
 
 ## Screenshot atlas
 
