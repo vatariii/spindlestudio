@@ -17,20 +17,20 @@ owner, a machine or an account this work does not have) · **DEFERRED** · **FAI
 
 | Group | Items |
 |---|---|
-| Fixed and verified | F-01, F-02, F-04, F-06, F-07, F-08, F-10, F-11, F-12, F-15, F-17, F-19, F-20, F-21, F-22, F-23, F-25, F-26, F-27, F-28; F-03, F-05 and F-18 with the parts noted below; S4-01 to S4-04, S4-07 to S4-26, S4-29, S4-30 (the minimized-window part); the coverage findings marked verified in the register; RV-1 to RV-11, RV-13, RV-14 |
+| Fixed and verified | F-01, F-02, F-04, F-06, F-07, F-08, F-10, F-11, F-12, F-15, F-17, F-19, F-20, F-21, F-22, F-23, F-25, F-26, F-27, F-28; F-03, F-05 and F-18 with the parts noted below; S4-01 to S4-04, S4-07 to S4-26, S4-29, S4-30 (the minimized-window part), S4-31 (the soak harness: lag and skipped frames); the coverage findings marked verified in the register; RV-1 to RV-11, RV-13, RV-14 |
 | Fixture only | F-09, F-13, F-14 (client ID), F-24; the stream case of F-03; MUS-4 (the test owner) |
 | Code review only | the cross-account case of F-05; AUT-4, AUT-5, AST-2; TWI-1 (self-test); RV-6's skip path |
 | Blocked (owner) | A01 in full: real Twitch sign-in and EventSub, real capture and audio hardware, the owner's collection and star transition, live Spindle delivery, a public broadcast |
 | Blocked (machine) | clean virtual machine, installer, upgrade and rollback tests (no VM, no installer toolchain); code signing (no certificate) |
 | Deferred | A04 companion work: SPD-4 to SPD-7, TNK-1 to TNK-6, MUS-4 against the real Spindle |
-| Failed, kept as evidence | log 415 run 1 (S4-27); log 504 run 2 (S4-06); log 458 (the first UIA-1 tooltip check, a QA fault); the Stage 3 60-minute soak (see the QAL-3 erratum) |
+| Failed, kept as evidence | the 240-minute soak, log 530: private memory, process family memory and handle growth (S4-31); log 509, the first full soak (lag, skips and memory, with the old harness); log 415 run 1 (S4-27); log 504 run 2 (S4-06); log 458 (the first UIA-1 tooltip check, a QA fault); the Stage 3 60-minute soak (see the QAL-3 erratum) |
 | Documented, not changed | S4-05, S4-06, S4-27, S4-28; the visible-preview part of S4-30; O-5, O-6; TWI-3; QAX-8; QA4-15, 18, 20, 22; RV-15 to RV-18; the residual risks below |
 
 ## Gates
 
 | Gate | Result | Why |
 |---|---|---|
-| Engineering | {{GATE-ENG}} | all P0 and P1 findings fixed with tests; full regression PASS except one alert timing run (S4-06, kept as a failure); bench W1 and W2 PASS, W3 FAIL on render time only (S4-30); soak {{SOAK-RESULT}}; owner items blocked, not passed |
+| Engineering | **FAIL** | all P0 and P1 findings fixed with tests; full regression PASS except one alert timing run (S4-06, kept as a failure); bench W1 and W2 PASS, W3 FAIL on render time only (S4-30); soak FAIL on private memory, process family memory and handle growth (S4-31), PASS on lag, skips, drops, recording and heat; owner items blocked, not passed |
 | Personal daily driver | **BLOCKED** | needs the owner's real capture, audio routing, current collection, Twitch sign-in, live Spindle and one approved broadcast (A01, the sequence in 06) |
 | Public release | **BLOCKED** | personal gate; clean VM, installer, upgrade and rollback; code signing; an independent re-audit; the owner's approval to merge, tag and publish |
 
@@ -75,7 +75,7 @@ word. The register gives each one's audited location (path:line at `803e44e`) an
 | Item | Result | Notes |
 |---|---|---|
 | A01 owner-gated validation | **BLOCKED** | nothing here signs in to Twitch, captures a game, touches the owner's collection, delivers a real song request or broadcasts. The order of steps and what each must show is the owner checklist below |
-| A02 soak and OBS comparison | {{A02}} | see [Comparison with OBS Studio](#comparison-with-obs-studio) and [Soak](#soak) |
+| A02 soak and OBS comparison | **FAIL** (partial) | soak: lag, skips, drops, recording PASS; memory and handle growth FAIL (S4-31). Comparison: W1, W2 PASS; W3 render FAIL (S4-30). See [Comparison with OBS Studio](#comparison-with-obs-studio) and [Soak](#soak) |
 | A03 workstation features | **PASS** (local) | Studio Mode, sync offset, mono and balance, the Flow editor, scene cards and relink, Chat quick actions, Activity, global hotkeys and the layout matrix at 100, 125 and 150 % (`s4studio`, `s4audioprops`, `s4flow`, `s4scenes`, `s4chat`, `s4activity`, `s4hotkeys`, `s4layout`) |
 | A04 companions, installer, licensing, signing | **DEFERRED / BLOCKED** | companion repositories were read, not changed (SPD, TNK items handed over); licence inventory PASS on a clean build; installer, clean VM, upgrade and rollback BLOCKED (no VM, no installer toolchain); unsigned (no certificate) |
 | A05 full source coverage | **PASS** | all 272 source files read in full by independent read-only reviewers in two rounds, then the fixes reviewed in a third; new bugs carry their own IDs (ENG, UIA, UIB, UIC, QAL, QA4, SPD, TNK, COR, MUS, TWI, AUT, AST, QAX, RV). Manifest: [evidence/stage4/coverage-manifest.md](evidence/stage4/coverage-manifest.md). Upstream OBS Studio is excluded except where Studio calls it; the companions were reviewed for their contract with Studio |
@@ -132,7 +132,67 @@ diagnostic runs that traced S4-30 are listed in its register entry.
 
 ## Soak
 
-{{SOAK}}
+Log 530, build `52d1136` (QA build 528, not dirty), 240 minutes in `C:\SpindleQA\s4-soak-final4`.
+The workload ran the whole time:
+- **Outputs:** the studio preset at 2560 x 1440, 60 fps, streaming NVENC H.264 1080p60 to a local
+  RTMP listener and recording NVENC AV1 to Hybrid MP4.
+- **GPU load:** the QA load tool kept the GPU about 76 % busy (mean; it was calibrated for 85 %).
+- **Events:** chat at ten messages a second, two other events a second, moderation, and an alert
+  every 15 s.
+- **Automation:** armed against a fixture.
+- **UI and overlay:** a scene switch every minute and a page change every 20 s. The Liquid Glass
+  overlay was on program, with a reload every ten minutes.
+
+The gates are computed after a 30-minute warm-up.
+
+| Gate | Result | Value (limit) |
+|---|---|---|
+| Render lag | PASS | 0.001 % (0.1 %); 9 lagged frames of 864,000 |
+| Encode skips | PASS | 0.001 % (0.1 %) |
+| Network drops | PASS | 0 dropped, 0 reconnects |
+| Recording | PASS | 240 min AV1 2560 x 1440 60 fps, three AAC tracks, 0 demux errors, 0 errors in six sampled decodes |
+| GDI, USER objects | PASS | 0.000 and 0.021 a minute (0.1) |
+| Private memory | **FAIL** | +0.221 MB/min, 95 % upper bound 0.229 (0.05, upper 0.08) |
+| Process family memory (without the QA listener) | **FAIL** | +0.466 MB/min, upper 0.601 (0.05, upper 0.08) |
+| Handles | **FAIL** | +0.302 a minute, upper 0.374 (0.1) |
+| Heat guard, functional checks, full length, exit | PASS | 73 °C maximum, 957 of 957 temperature readings valid |
+| Owner files unchanged | not met, not caused by the soak | see below |
+
+**Lag and skipped frames are fixed.** The first full soak (log 509) failed render lag with 1,327
+lagged frames and encode skips with 1,471. The soak harness caused them (S4-31): it walked every
+process heap under its lock every 10 s, and each walk took up to about 116 ms.
+
+**Memory and handles still fail.** The growth is fastest at the start and slows down:
+
+- **Private memory:** 1242 MB at the start and 1440 MB at minute 30. After that it grew 0.30
+  MB/min from minute 60 to 120, and 0.19 MB/min from minute 120 to 215.
+- **Handles:** reached about 5,050 by minute 30. They grew 1.2 a minute from minute 60 to 120,
+  and 0.06 a minute from minute 120 to 215.
+
+Bounded models, libobs allocations, threads, widgets and the working set were flat or falling.
+
+The investigation (S4-31) ruled out the following causes:
+- a per-event leak in any chat, alert or automation consumer;
+- the alert media path;
+- libobs's async frame cache.
+
+It did not find one leaking allocation site. A heap census showed the growth spread over many
+block sizes. Naming the allocating code would need a heap trace (UMDH with gflags, or a WPR heap
+trace), and both need administrator rights: that is an owner decision. The gates were not changed.
+
+**Owner-file guard:** the installed OBS Studio's scene collection (`Untitled.json` and its `.bak`)
+changed. Its own logs show two normal starts (not portable) at 02:47 and 02:57, outside the soak.
+The soak runs only Studio from its QA build folder. The overlap was the run's last 23 minutes.
+Without them, the memory slope is 0.226 MB/min, so the verdict is the same.
+
+**Earlier runs, kept as evidence:**
+
+- **Log 508:** stopped by a Windows Update restart at 66 minutes.
+- **Log 509:** the full run that failed lag, skips and memory with the old harness.
+- **Logs 512 to 526:** the diagnostic runs. 514 and 517 were stopped early, the first for the
+  owner's gaming and the second by a power-off.
+- **Log 529:** a run of the final build stopped at 84 minutes for the owner's gaming. It showed 0
+  lagged frames and private memory growing 0.44 MB/min.
 
 ### Erratum to the Stage 3 closeout (QAL-3)
 
@@ -174,10 +234,16 @@ media, account, key or private overlay appears; the chat overlay preview is show
 
 ## Residual risks
 
-None of these blocks the engineering gate. Each is in the register with its evidence.
+Each is in the register with its evidence. Apart from S4-31's memory and handle growth and S4-30's
+render time, which fail their gates, none of them fails a gate.
 
 **Product**
 
+- **S4-31:** under the soak workload, private memory grows about 0.2 MB/min and handles about
+  0.3 a minute after warm-up. The browser processes grow about 0.47 MB/min. The growth slows over
+  the run (private memory 0.30 MB/min in the second hour, 0.19 MB/min in the third), and no
+  single leak site was found. After warm-up, a four-hour evening adds about 50 MB to
+  Studio's process. A heap trace needs administrator rights and the owner's approval.
 - **F-02:** on quit, a GPU sampler thread that does not stop within 5 s is left to finish on its
   own. It is never destroyed, and a warning is logged.
 - **F-07:** a chat message whose picture is slow appears without it for up to 1.5 s, and the
